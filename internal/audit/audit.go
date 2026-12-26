@@ -25,15 +25,15 @@ func New(locations personal.Locations) *Audit {
 }
 
 type checkRunScope struct {
-	Checkable int `json:"checkableCount"`
-	Succeeded int `json:"succeededCount"`
-	Failed    int `json:"failedCount"`
-	Skipped   int `json:"skippedCount"`
+	Checkable *int `json:"checkableCount"`
+	Succeeded *int `json:"succeededCount"`
+	Failed    *int `json:"failedCount"`
+	Skipped   *int `json:"skippedCount"`
 }
 
 type mappingTarget struct {
 	Source      personal.SourceKey `json:"skillSourceKey"`
-	RelativeDir string             `json:"repositoryRelativePath"`
+	RelativeDir *string            `json:"repositoryRelativePath"`
 }
 
 type record struct {
@@ -57,10 +57,10 @@ func (a *Audit) RecordCheckRun(summary personal.Summary) error {
 		Action:  "check-run",
 		Outcome: string(summary.Outcome),
 		Scope: &checkRunScope{
-			Checkable: summary.Succeeded + summary.Failed,
-			Succeeded: summary.Succeeded,
-			Failed:    summary.Failed,
-			Skipped:   summary.Skipped,
+			Checkable: new(summary.Succeeded + summary.Failed),
+			Succeeded: new(summary.Succeeded),
+			Failed:    new(summary.Failed),
+			Skipped:   new(summary.Skipped),
 		},
 	})
 	if err != nil {
@@ -92,7 +92,7 @@ func (a *Audit) RecordMapping(event MappingEvent) error {
 		Action:  "source-mapping",
 		Outcome: string(event.Outcome),
 		Path:    event.Path,
-		Target:  &mappingTarget{Source: event.Target.Source, RelativeDir: event.Target.RelativeDir},
+		Target:  &mappingTarget{Source: event.Target.Source, RelativeDir: new(event.Target.RelativeDir)},
 	})
 	if err != nil {
 		return fmt.Errorf("来源映射已更改，操作记录未保存。请检查 %s 的内容和写入权限：%w", a.path, err)
@@ -110,20 +110,9 @@ func (a *Audit) append(entry record) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	var doc document
-	data, err := os.ReadFile(a.path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		doc.Version = 1
-	case err != nil:
+	doc, _, err := a.read()
+	if err != nil {
 		return err
-	default:
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return err
-		}
-		if doc.Version != 1 || doc.Records == nil {
-			return errors.New("历史文件格式不受支持")
-		}
 	}
 	entry.ID = rand.Text()
 	entry.RecordedAt = time.Now().UTC().Truncate(time.Second)

@@ -157,13 +157,21 @@ func TestHistoryRetention(t *testing.T) {
 	for i := range 200 {
 		records = append(records, strings.Replace(legacy, "legacy", fmt.Sprint(i), 1))
 	}
-	testkit.Write(t, path, `{"schemaVersion":1,"records":[`+strings.Join(records, ",")+`]}`)
+	plan := `"updateRunPlan":{"skillIdentity":` + skill + `,"checkoutCanonicalPath":"/c","branchName":"main","upstreamRefName":"origin/main"` + versions + `,"affectedSkills":[` + skill + `]}`
+	records[0] = update("0", "run", `"updateRunPhase":"started",`+plan)
+	records[1] = update("1", "run", `"updateRunPhase":"terminal","outcome":"success",`+plan)
+	testkit.Write(t, path, document(records...))
+	items(t, audit.New(loc), 199)
 	if err := audit.New(loc).RecordCheckRun(personal.Summary{Outcome: personal.RunComplete, Succeeded: 1}); err != nil {
 		t.Fatal(err)
 	}
 	got := readHistory(t, path)
 	if len(got) != 200 || got[0]["id"] != "1" || got[198]["id"] != "199" || got[199]["action"] != "check-run" {
 		t.Fatal("应按追加顺序仅保留最近 200 条")
+	}
+	last := items(t, audit.New(loc), 200)[199]
+	if last.ID != "1" || last.Outcome != "success" || last.Update.RunID != "run" {
+		t.Fatalf("淘汰开始后应保留终态 %+v", last)
 	}
 }
 

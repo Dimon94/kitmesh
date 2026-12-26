@@ -76,20 +76,29 @@ func TestProjectRecordsS1S2(t *testing.T) {
 		testkit.Write(t, tc.file, tc.restore)
 	}
 	header := fmt.Sprintf("[projects.%q]", b)
-	for _, tc := range []struct{ config, line string }{
-		{fmt.Sprintf("[projects.%q. ]", b), "第 1 行"},
-		{header + "\ntrust_level =  # 缺值", "第 2 行"},
-		{header + "\n[projects.'" + b + "']", "第 2 行"},
+	for _, tc := range []struct{ config, reason string }{
+		{fmt.Sprintf("[projects.%q. ]", b), "第 1 行项目路径格式有误"},
+		{header + "\ntrust_level =  # 缺值", "第 2 行缺少赋值"},
+		{header + "\n[projects.'" + b + "']", "第 2 行重复定义项目表"},
+		{fmt.Sprintf("[projects.%q..tools]", b), "第 1 行项目路径格式有误"},
+		{fmt.Sprintf("[projects.%q.tools]\n[projects.%q . 'tools']", b, b), "第 2 行重复定义项目表"},
+		{fmt.Sprintf("[projects.%q.tools]\n[projects.%q . tools ]", b, b), "第 2 行重复定义项目表"},
 	} {
 		testkit.Write(t, codex, tc.config)
 		scan = discovery.ScanProjects(home, []p.RegisteredRoot{manual})
 		if scan.Outcome != p.Partial || len(scan.Issues) != 1 || scan.Issues[0].Path != codex ||
-			!strings.Contains(scan.Issues[0].Reason, tc.line) || !strings.Contains(scan.Issues[0].Reason, "重新扫描") ||
+			!strings.Contains(scan.Issues[0].Reason, tc.reason) || !strings.Contains(scan.Issues[0].Reason, "重新扫描") ||
 			len(scan.Projects) != 2 || !scan.Projects[manual.Path].Manual || !slices.Equal(scan.Projects[p.CanonicalPath(a)].Hosts, []p.Host{p.Claude}) {
-			t.Fatalf("未隔离错误的 Codex 项目表 %q %+v", tc.config, scan)
+			t.Errorf("未隔离错误的 Codex 项目表 %q %+v", tc.config, scan)
 		}
 	}
-	testkit.Write(t, codex, header+"\ntrust_level = 'trusted'\n"+fmt.Sprintf("[projects.%q.tools]\nargs = [\n'#=',\n]\n", b))
+	testkit.Write(t, codex, header+"\ntrust_level = 'trusted'\n"+fmt.Sprintf(`[projects.%q.tools]
+args = [
+'#=',
+]
+[projects.%q.tools.release]
+[projects.%q."tools\u002erelease"]
+`, b, b, b))
 	if scan = discovery.ScanProjects(home, nil); scan.Outcome != p.Complete || len(scan.Projects) != 2 {
 		t.Fatal(scan)
 	}

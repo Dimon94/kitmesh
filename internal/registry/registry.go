@@ -63,7 +63,7 @@ func (r *Registry) Load() (personal.Records, error) {
 	r.loaded = false
 	data, err := r.read()
 	if err != nil {
-		return personal.Records{}, err
+		return personal.Records{}, &LoadError{r.path, Unreadable, err}
 	}
 	var records personal.Records
 	if data != nil {
@@ -83,12 +83,12 @@ func (r *Registry) Load() (personal.Records, error) {
 func (r *Registry) read() ([]byte, error) {
 	data, err := os.ReadFile(r.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		// ReadFile 也会跟随失联链接。只有目录项本身不存在才允许首次建档。
+		if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil
+		}
 	}
-	if err != nil {
-		return nil, &LoadError{r.path, Unreadable, err}
-	}
-	return data, nil
+	return data, err
 }
 
 func (r *Registry) decode(data []byte, support string) (personal.Records, error) {

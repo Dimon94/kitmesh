@@ -84,6 +84,7 @@ func codexProjects(data []byte) ([]string, error) {
 		return nil, errors.New("需要 UTF-8 文本。")
 	}
 	var paths []string
+	defined := make(map[[2]string]bool)
 	var multiline string
 	brackets := 0
 	for n, line := range strings.Split(string(data), "\n") {
@@ -97,7 +98,7 @@ func codexProjects(data []byte) ([]string, error) {
 			continue
 		}
 		if !strings.HasPrefix(line, "[") {
-			if !strings.Contains(line, "=") {
+			if !strings.Contains(line, "=") || strings.HasSuffix(line, "=") {
 				return nil, fmt.Errorf("第 %d 行缺少赋值。", n+1)
 			}
 			continue
@@ -111,11 +112,16 @@ func codexProjects(data []byte) ([]string, error) {
 		if !ok || (table != "projects" && table != "'projects'" && table != `"projects"`) {
 			continue
 		}
-		path, err := projectPathKey(strings.TrimSpace(rest))
+		path, suffix, err := projectPathKey(strings.TrimSpace(rest))
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 行项目路径格式有误。", n+1)
 		}
 		if filepath.IsAbs(path) {
+			key := [2]string{path, suffix}
+			if defined[key] {
+				return nil, fmt.Errorf("第 %d 行重复定义项目表。", n+1)
+			}
+			defined[key] = true
 			paths = append(paths, path)
 		}
 	}
@@ -175,19 +181,21 @@ func quotedKey(text string) (string, error) {
 
 var bareProjectKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+(?:\s*\.|$)`)
 
-func projectPathKey(text string) (string, error) {
+func projectPathKey(text string) (string, string, error) {
 	if bareProjectKey.MatchString(text) {
-		return "", nil
+		return "", "", nil
 	}
 	key, err := quotedKey(text)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if tail := strings.TrimSpace(text[len(key):]); tail != "" && !strings.HasPrefix(tail, ".") {
-		return "", errors.New("项目路径尾部有误")
+	tail := strings.TrimSpace(text[len(key):])
+	if tail != "" && (!strings.HasPrefix(tail, ".") || strings.HasSuffix(tail, ".")) {
+		return "", "", errors.New("项目路径尾部有误")
 	}
 	if key[0] == '\'' {
-		return key[1 : len(key)-1], nil
+		return key[1 : len(key)-1], tail, nil
 	}
-	return strconv.Unquote(key)
+	path, err := strconv.Unquote(key)
+	return path, tail, err
 }

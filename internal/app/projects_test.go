@@ -10,6 +10,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -61,6 +62,115 @@ func TestProjectScopeS1S2S3S11(t *testing.T) {
 		t.Fatal("未恢复个人范围")
 	}
 	t.Log("主树与链接树归并，保留两处检出，重扫后只读链接树")
+	if err := a.AddProject(main); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectScope(app.Projects)
+	m = a.Model()
+	auto := readmodel.AutomaticProjects(m.Catalog)
+	if len(auto) != 1 || auto[0].Workspace != p.CanonicalPath(linked) || auto[0].Count != 1 ||
+		len(m.Catalog.Projects[p.CanonicalPath(main)].Hosts) != 0 || len(m.Catalog.Checkouts) != 2 ||
+		m.Library.Count != 1 || m.Library.Groups[0].Workspace != p.CanonicalPath(main) {
+		t.Fatalf("自动来源、展示代表或实际检出错误 %+v %+v", auto, m)
+	}
+}
+
+func TestProjectDanglingRegistryS8(t *testing.T) {
+	l := testkit.New(t)
+	a := app.Open(l)
+	reg := filepath.Join(support(l), "registry.json")
+	if err := os.Mkdir(support(l), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("offline.json", reg); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(l.Home, "Atlas")
+	testkit.Write(t, filepath.Join(root, "SKILL.md"), skill("draft"))
+	err := a.AddProject(root)
+	target, readErr := os.Readlink(reg)
+	if err == nil || !strings.Contains(err.Error(), reg) || !strings.Contains(err.Error(), "重新读取") ||
+		readErr != nil || target != "offline.json" || len(a.Model().Records.ProjectRoots) != 0 || a.Model().Library.Count != 0 {
+		t.Fatal(err, target, readErr, a.Model())
+	}
+	a.Rescan()
+	if a.Model().Blocked == nil {
+		t.Fatal("悬空链接被当作空登记")
+	}
+	if err := os.Remove(reg); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	if m := a.Model(); m.Blocked != nil || len(m.Records.ProjectRoots) != 0 {
+		t.Fatal(m)
+	}
+}
+
+func TestProjectParentAfterLinkS4(t *testing.T) {
+	l := testkit.New(t)
+	leaf := filepath.Join(l.Home, "other", "leaf")
+	if err := os.MkdirAll(leaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(l.Home, "link")
+	if err := os.Symlink(leaf, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{l.Home, filepath.Dir(leaf)} {
+		testkit.Write(t, filepath.Join(base, "source", "SKILL.md"), skill("source"))
+	}
+	chosen := link + "/../source"
+	want, err := os.Stat(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Open(l).AddProject(chosen); err != nil {
+		t.Fatal(err)
+	}
+	m := app.Open(l).Model()
+	if len(m.Records.ProjectRoots) != 1 || m.Library.Count != 1 || m.Library.Groups[0].Workspace != m.Records.ProjectRoots[0].Path {
+		t.Fatal(m)
+	}
+	got, err := os.Stat(string(m.Records.ProjectRoots[0].Path))
+	if err != nil || !os.SameFile(want, got) {
+		t.Fatal(chosen, m.Records.ProjectRoots, err)
+	}
+}
+
+func TestProjectRootSkillAndInstallationS6(t *testing.T) {
+	for _, host := range []string{".claude", ".agents"} {
+		t.Run(host, func(t *testing.T) {
+			l := testkit.New(t)
+			root := filepath.Join(l.Home, "Atlas")
+			testkit.Write(t, filepath.Join(root, "SKILL.md"), skill("build"))
+			testkit.Write(t, filepath.Join(root, host, "skills/release/SKILL.md"), skill("release"))
+			writeJSON(t, filepath.Join(l.Home, ".claude.json"), map[string]any{"projects": map[string]bool{root: true}})
+			a := app.Open(l)
+			check := func(rows int) {
+				t.Helper()
+				m := a.Model()
+				if m.Library.Count != rows || len(m.Catalog.Installations) != 1 || len(m.Projects.Entries) != rows {
+					t.Fatal(m)
+				}
+				a.Search("release")
+				if m := a.Model(); m.Library.Count != 1 || len(m.Library.Groups[0].Rows[0].Hosts) == 0 {
+					t.Fatal(m)
+				}
+				a.Search("")
+			}
+			check(1)
+			if err := a.AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			check(2)
+			a = app.Open(l)
+			check(2)
+			if err := a.RemoveProject(p.CanonicalPath(root)); err != nil {
+				t.Fatal(err)
+			}
+			check(1)
+		})
+	}
 }
 
 func TestProjectSettingsS4S5S6S8S9(t *testing.T) {

@@ -32,61 +32,115 @@ func mainWindow(a *app.App, icon *ui.Bitmap) {
 		t.Font = "PingFang SC, Microsoft YaHei, Noto Sans CJK SC"
 	}
 	ui.Current().SetThemes(&light, &dark)
+	settings := ui.NewSignal(false)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(900), s.AlignSelf(s.Center), s.Padding(20, 24, 0), s.Gap(16)).Children(func() {
+		ui.Show(func() bool { return settings.Get() && a.Model().Blocked == nil }, func() {
+			ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+				projectSettings(a, func() { settings.Set(false) })
+			})
+		}, func() {
+			toolbar(a, icon, func() { settings.Set(true) })
+			ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+				ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
+					ui.ScrollView().Style(s.Grow(1)).Children(func() {
+						ui.Text(ui.Untrack(a.Model).Blocked.Error()).Style(card, s.Padding(16), s.BreakAll(true)).Selectable()
+					})
+				}, func() { library(a) })
+			})
+		})
+	})
+}
+
+func loading() {
+	ui.Text("正在读取技能…").Role(ui.RoleStatus).Style(muted)
+}
+
+func toolbar(a *app.App, icon *ui.Bitmap, settings func()) {
 	query := ui.NewSignal(ui.Untrack(a.Model).Query)
 	ui.Watch(query.Get, func(value, _ string) { a.Search(value) })
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(900), s.AlignSelf(s.Center), s.Padding(20, 24, 0), s.Gap(16)).Children(func() {
-		ui.Row().Style(line).Children(func() {
-			ui.Image(icon).Style(s.Width(32), s.Height(32))
-			ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
-			ui.Box().Style(s.Grow(1))
-			ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
-				search := ui.SearchField(query).Placeholder("搜索名称、简介或仓库").Label("搜索个人技能").Key("lookup").
-					Style(s.Width(340), s.MinWidth(160), s.Height(34)).Disabled(func() bool { return a.Model().Loading })
-				ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
-			})
-			ui.Button("↻  重新扫描").Key("scan").Label("重新扫描").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
+	ui.Row().Style(line, s.Wrap(true)).Children(func() {
+		ui.Image(icon).Style(s.Width(32), s.Height(32))
+		ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
+		ui.Box().Style(s.Grow(1))
+		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
+			search := ui.SearchField(query).Placeholder("搜索个人和项目技能").Label("搜索个人和项目技能").Key("lookup").
+				Style(s.Grow(1), s.MaxWidth(340), s.Basis(130), s.MinWidth(120), s.Height(34)).Disabled(func() bool { return a.Model().Loading })
+			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 		})
-		ui.Show(func() bool { return a.Model().Loading }, func() {
-			ui.Text("正在读取个人技能…").Role(ui.RoleStatus).Style(muted)
-		}, func() {
-			ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
-				ui.ScrollView().Style(s.Grow(1)).Children(func() {
-					ui.Text(func() string { return a.Model().Blocked.Error() }).Style(card, s.Padding(16), s.BreakAll(true)).Selectable()
-				})
-			}, func() { library(a) })
+		ui.Button("↻  重新扫描").Key("scan").Label("重新扫描").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
+		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
+			ui.PrimaryButton("检查更新").Key("check").Style(s.Height(34)).Disabled(func() bool {
+				m := a.Model()
+				return m.Loading || m.Progress != nil || m.CheckBlocked != ""
+			}).OnClick(a.CheckNow)
+			ui.Button("设置").Key("settings").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(settings)
 		})
 	})
 }
 
 func library(a *app.App) {
 	readerDialog(a)
+	searching := func() bool { return a.Model().Query != "" }
 	ui.Row().Style(line).Children(func() {
-		ui.Text("我的技能").Style(s.Grow(1), s.FontSize(21), s.FontWeight(s.Bold))
+		ui.Show(searching, func() {
+			ui.Text("搜索结果").Style(s.FontSize(21), s.FontWeight(s.Bold), s.Grow(1))
+		}, func() {
+			ui.Text("我的技能").Style(s.FontSize(21), s.FontWeight(s.Bold))
+			selected := ui.NewSignal(int(ui.Untrack(a.Model).ActiveScope() - app.Personal))
+			tabs := ui.Segmented(selected, "个人", "项目")
+			tabs.Label("技能范围").OnChange(func() { a.SelectScope(app.Personal + app.Scope(selected.Peek())) })
+			tabs.Choice(0).Key("personal")
+			tabs.Choice(1).Key("projects")
+			ui.Box().Style(s.Grow(1))
+		})
 		ui.Text(func() string {
 			m := a.Model()
 			if m.Query != "" {
 				return fmt.Sprintf("找到 %d 个技能", m.Library.Count)
 			}
+			if m.ActiveScope() == app.Projects {
+				return fmt.Sprintf("%d 个项目 · %d 个技能", len(m.Library.Groups), m.Library.Count)
+			}
 			return fmt.Sprintf("个人 · %d 个技能", m.Library.Count)
 		}).Role(ui.RoleStatus).Style(muted)
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
-		directories(ui.Untrack(a.Model))
-		ui.Dynamic(func() {
-			m := a.Model()
-			if m.Library.Count > 0 || m.Outcome == p.Failed || m.Outcome == p.Partial && m.Query == "" {
-				return
+		checkStatus(a)
+		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Personal }, func() {
+			m := ui.Untrack(a.Model)
+			directories(m)
+			if m.Library.Count == 0 && m.Outcome == p.Complete {
+				emptyMessage("还没有个人技能。添加技能后重新扫描。")
 			}
-			message := "还没有个人技能。添加技能后重新扫描。"
-			if m.Query != "" {
-				message = "没有匹配的技能。试试其他名称或简介。"
-			}
-			ui.Text(message).Style(s.Padding(44, 12), s.TextAlign(s.Center), s.TextColor(s.Palette.TextMuted))
 		})
-		ui.ForStore(func() []readmodel.Group { return a.Model().Library.Groups }, func(g readmodel.Group) p.GroupID { return g.ID }, func(g *ui.Store[readmodel.Group]) {
-			sourceGroup(a, g)
+		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Projects }, func() {
+			projectNotices(ui.Untrack(a.Model).Projects)
+		})
+		ui.Show(func() bool {
+			return searching() && (a.Model().Projects.Outcome != p.Complete || a.Model().Outcome != p.Complete)
+		}, func() {
+			ui.Text("部分目录未能读取。清空搜索后，请在对应范围查看原因。").Style(muted)
+		})
+		ui.Show(func() bool { return searching() && a.Model().Library.Count == 0 }, func() {
+			emptyMessage("没有匹配的技能。试试其他名称或简介。")
+		})
+		for i, label := range []string{"个人", "项目"} {
+			layer := func() readmodel.Library { return a.Model().Library.Layer(i == 1) }
+			ui.Show(func() bool { return searching() && layer().Count > 0 }, func() {
+				ui.Text(func() string { return fmt.Sprintf("%s · %d 个技能", label, layer().Count) }).Style(s.FontWeight(s.Semibold))
+			})
+			ui.ForStore(func() []readmodel.Group { return layer().Groups }, func(g readmodel.Group) p.GroupID { return g.ID }, func(g *ui.Store[readmodel.Group]) {
+				sourceGroup(a, g)
+			})
+		}
+		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Projects }, func() {
+			ui.Text("没有找到项目？在设置里添加项目文件夹。").Style(muted)
 		})
 	})
+}
+
+func emptyMessage(message string) {
+	ui.Text(message).Style(s.Padding(44, 12), s.TextAlign(s.Center), s.TextColor(s.Palette.TextMuted))
 }
 
 func arrow(expanded bool) string {
@@ -154,6 +208,15 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 	count := func() string {
 		group := store.Get()
 		n := fmt.Sprintf("%d 个技能", group.Count)
+		if group.Workspace != "" {
+			project := a.Model().Catalog.Projects[group.Workspace]
+			if len(project.Hosts) > 0 {
+				n += " · " + hostNames(project.Hosts) + " 自动发现"
+			}
+			if project.Manual {
+				n += " · 手动添加"
+			}
+		}
 		if group.Repositories > 0 {
 			return fmt.Sprintf("%d 个仓库 · %s", group.Repositories, n)
 		}
@@ -164,17 +227,25 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 			Disabled(func() bool { return a.Model().Query != "" }).DimDisabled(false).Style(disclosure, s.MinHeight(48)).
 			OnClick(func() { a.Toggle(g.ID) }).Children(func() {
 			ui.Text(func() string { return arrow(expanded()) }).Style(s.Width(12), s.FontSize(17), s.TextColor(s.Palette.TextMuted))
-			if !g.Nested && g.Label != "本机" {
+			if !g.Nested && g.Label != "本机" && g.Workspace == "" {
 				initial, _ := utf8.DecodeRuneInString(g.Label)
 				ui.Box().Style(s.Width(26), s.Height(26), s.Radius(7), s.Background(s.Palette.Text), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					ui.Text(string(initial)).Style(s.TextColor(s.Palette.Surface), s.FontWeight(s.Bold))
 				})
 			}
-			ui.Text(g.Label).Style(s.FontWeight(s.Semibold), s.Grow(1), s.BreakAll(true))
-			ui.Text(count).Style(muted)
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.BreakAll(true)).Children(func() {
+				ui.Text(g.Label).Style(s.FontWeight(s.Semibold))
+				if g.Workspace != "" {
+					ui.Text(string(g.Workspace)).Style(muted)
+				}
+			})
+			ui.Text(count).Style(muted, s.MaxWidth(s.Percent(50)))
 		})
 		ui.For(func() []readmodel.Entry { return store.Get().Rows }, func(row readmodel.Entry) p.RowID { return row.RowID }, func(row readmodel.Entry) {
-			skillRow(a, row)
+			ui.Column().Children(func() {
+				skillRow(a, row)
+				rowResults(a, row)
+			})
 		})
 	})
 }

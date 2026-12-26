@@ -1,4 +1,4 @@
-# 桌面个人目录读合同
+# 桌面目录与登记合同
 
 `personal` 只定义跨包值和函数签名，不持有运行状态，不导入业务包或 MyGo。各实现包以编译期赋值核对签名，例如 `var _ personal.Scan = Scan`。测试才可导入 `testkit`。
 
@@ -16,17 +16,77 @@
 
 ## 共享文件与边界
 
-- `personal/registry.go` 定义 `Locations`、`Records`、`SkillID` 和 `Checkout`。生产入口提供用户 Home 和系统用户配置目录。Registry 从配置目录下的 `com.dimon.kitmesh/registry.json` 只读加载。项目根与个人原件分列，原件保留已有物理锚点。
+- `personal/registry.go` 定义 `Locations`、`Records`、`SkillID` 和 `Checkout`。生产入口提供用户 Home 和系统用户配置目录。Registry 读写配置目录下的 `com.dimon.kitmesh/registry.json`。项目根与个人原件分列，原件保留已有物理锚点。
 - `pathmatch/directory.go` 的 `Directory` 供 Discovery 和 Identity 读取证据时共用。记录与扫描路径仅大小写不同时，逐级核对不同拼写是否指向同一目录。链接改指和区分大小写卷上的独立目录均不匹配。
 - `personal/discovery.go` 定义 `ScanResult` 和 `Document`。只按目录打开登记原件，非目录逐项报告。同根按目录物理身份保留首个原见入口，跨根保留各安装和宿主。`Dir` 使用磁盘实际拼写，非 Git 原件沿用 `Root` 中登记的路径作为来源键。工作树另列，保留无技能的来源根。`Document.Files` 列出可选文本文件名。
 - `personal/identity.go` 定义 `LocalEvidence` 和 `Catalog`。上游关联随行展示和搜索，不赋予 `SkillID`。登记和进度中的副本关联仅用于本轮核准且身份匹配的原件。受管标记按核准的登记根对应到实际目录，再核对技能身份和检出。无批次的副本按登记父目录判断历史匹配资格，按实际目录读取正文。接管完成后，原入口归入该副本行，保留原检出。未接管的库入口沿用自己的明确关联。安装按 `RowID` 关联展示行。
 - `personal/reader.go` 固定 `Open`、`Browse` 和 `Reader` 的参数。App 和读模型各自定义返回类型。
 - `testkit/fixture.go` 提供 `New(t)` 创建隔离目录，`Write(t, path, text)` 写入样本，`Repository(t, root, origin)` 提交本地目录，`Git(t, root, args...)` 操作样本历史。只传测试目录。用 `go test -v ./internal/testkit -run TestIsolatedCheckout` 复跑 `fixture_test.go` 的磁盘与 Git 读回。
 
+## 手动项目、逐检出观察和来源映射
+
+- repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。
+- 同一用户会话共用一个 `registry.New(locations)` 实例。先 `Load()`，再用 repo://internal/registry/commit.go 的 `Commit(change)` 提交 `AddProject(root)`、`RemoveProject(path)` 或 `PutObservation(value)`。移除只认手动项。检查方先核对身份，按 `CheckoutRoot` 交单槽观察。完成时间按旧格式存 UTC 整秒。
+- 来源映射沿用同一 `Commit`。`AddMapping(path, target)` 不覆盖已有目标。`RemoveMapping(path, target)` 按展示时的安装规范路径、来源键和相对目录删除，无需安装仍在。只有 `err == nil` 才发布返回的记录并追加历史。`errors.Is(err, registry.ErrNoChange)` 表示重复同值或移除缺项，未写入。目标不符时重新读取并选择。
+- repo://internal/registry/registry.go 保留已知字节，按来源版本读回。提交检测到外部漂移或替换后未确认持久化时，须重新 `Load` 再选择。repo://internal/registry/replace_unix.go 在替换后同步目录，repo://internal/registry/replace_windows.go 执行同卷写穿替换。
+- 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
+- 运行 `go test -v ./internal/registry -run Mapping`。repo://internal/registry/mapping_test.go 核对逐位置增删、四种旧登记交错提交、无变化零写和拒绝误删。
+
+## 项目发现、展示代表与实际检出
+
+- repo://internal/discovery/records.go 只读取 Claude Code 的 `projects` 和 Codex 项目表头。repo://internal/discovery/projects.go 的 `ScanProjects(home, records.ProjectRoots)` 返回 `ProjectScan`。`Sources` 按 Claude Code、Codex 记录文件位置和缺失情况。`Manual` 与登记同序，`Missing` 表示本次无法使用。`Warnings` 包括预期排除与缺少两份记录的提示。失联、读取失败和深度截断进入 `Issues`，使扫描不完整。
+- Codex 项目表头逐段读取键。同一键序列的重复声明或缺少键段使该来源进入 `Issues`。任一来源登记的项目都独立扫描七种宿主安装入口。纯手动项目从项目根计十层，根技能与宿主安装可并存。
+- 同一次 `Load` 后，执行 `projects := discovery.ScanProjects(home, records.ProjectRoots)` 和 `scan := projects.WithPersonal(discovery.Scan(discovery.Roots(home), records.Originals))`。将 `scan` 传给 `identity.ReadEvidence(locations, scan, records)` 与 `identity.Resolve(scan, records, evidence)`。保留 `projects` 供设置读取。合并结果的 `Roots` 仍为个人目录报告。
+- repo://internal/identity/resolve.go 按实际工作区和技能目录形成项目行。浏览和搜索遍历 `Catalog.Skills` 与 `Catalog.Unattributed`。`Row.Workspace == ""` 为个人。项目仅展示 `catalog.Projects[row.Workspace].Representative == row.Workspace` 的行。`Project.Hosts` 表示记录来源，`Installation.Hosts` 表示实际宿主入口。纯源码没有安装。用 `Reader(catalog, row.RowID, "")` 按 `Dir`、`DirectoryID` 打开原文。
+- 检查范围取 `Catalog.Checkouts`。按 `Skill.ID` 汇集所有行的 `Skill.Checkouts`，按 `Root` 去重，包含非展示工作树。同一身份可以对应多个阅读行。
+- 运行 `go test -v ./internal/discovery ./internal/identity`。repo://internal/discovery/projects_test.go 验证宿主、登记、遍历与共享入口。repo://internal/identity/projects_test.go 核对真实主树、链接树、独立克隆、子项目和跨层同名原文。
+
 ## 主窗口、阅读器与读模型
+
+- #219 在 repo://internal/app/app.go 的 `Open` 创建会话唯一的 Registry。`Rescan` 先 Load，`AddProject` 和 `RemoveProject` 只在 Commit 成功后用返回记录刷新。扫描回传只替换当前模型的 `Scan` 和加载状态，调用 `publish` 更新同一 Signal。后续检查从同一 App 取完整 Catalog，不从列表推断检查范围。
+- `SelectScope` 保留用户选择。初始层由 `ActiveScope` 判定。`Browse` 按工作区挑选代表行，`Library.Layer` 返回该层分组和计数。搜索跨层，清空后恢复选择和展开项。repo://cmd/kitmesh/settings.go 用 `readmodel.AutomaticProjects` 按实际工作区列出自动来源和技能数，另列手动登记和读取问题。选择目录或输入完整路径后提交，失败可重新读取。
+- repo://internal/app/projects_test.go 经 App 验证工作树选择、只读、拒写与重开。repo://internal/app/app_test.go 另验旧版增删和接管。repo://script/verify_desktop.py 复跑 #215 S11、S12，按语义读取范围、同名原文与错误，重启后对照手动清单、宿主记录、项目内容和 Git 状态。
+
 
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。
 - repo://internal/readmodel/browse.go 的 `Browse` 按完整目录确定账号层级，按命中行计数。搜索期间忽略折叠，清空后恢复。repo://internal/readmodel/browse_test.go 核对 S9。
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
+
+## 操作记录
+
+- repo://internal/audit/audit.go 的 `audit.New(locations)` 在同一用户会话中共用。正常检查收尾交 `RecordCheckRun`，映射实际保存后交 `RecordMapping`。追加按原始记录保留最近 200 条。失败单独提示，不重交业务动作。
+- repo://internal/audit/history.go 的 `History()` 按逆追加顺序返回 `History.Items`。缺文件为空。不可读或校验失败时报告历史不可用，尝试隔离原文件，隔离失败原位保留。App 确认后才调用 `ClearHistory()`，只原子写入 v1 空集合。失败后重新读取。
+- 映射和更新的 `Item.Target` 是当时的技能身份。映射的 `Path` 是安装位置。更新还须按 `Update.Checkout` 核对当前检出。repo://internal/audit/update.go 解释原计划和失败码，只有开始的运行显示「结果未知（已中断）」。检查计数与接管摘要不定位技能，备份路径只供查阅。
+- 运行 `go test -count=1 -v ./internal/audit`。repo://internal/audit/audit_test.go 核对追加和原始条数。repo://internal/audit/history_test.go 核对旧格式混排、更新合看、当前 Git 变化、隐私、隔离和清空。更新与接管样本只证明可读。
+
+## 旧版宿主残留
+
+- repo://internal/legacyresidue/residue.go 的 `Inspect(home)` 只读用户主目录。`Report` 分列已核实的 Pi 文件、归属不明的 Pi 路径、共享配置手动指引和各宿主检查错误。四项都为空时 `Empty()` 才返回真。Codex 的 `# kitmesh-project-skills` 项目段不算旧配置。
+- repo://internal/legacyresidue/pi.go 的 `UninstallLegacyPi(home, shown)` 接收本轮展示的 `VerifiedPiArtifacts` 原值。App 负责登记状态、操作互斥和明确意图。卸载按 Reefward、Pagugu 分别复核脚本声明、文件身份和披露范围。同一扩展的文件变化时保留标记，返回新报告供重新选择。先删独占配置及两种精确备份，再删标记脚本，只清腾空目录。失败即停，`UninstallError` 给出失败路径和已移除文件。
+- repo://internal/legacyresidue/residue_test.go 通过两个公开入口检查隔离目录、链接、共享文件和失败后的剩余范围。运行 `go test -v ./internal/legacyresidue`。
+
+## 按 #216 场景定位检查入口
+
+#222 的 repo://internal/personal/check.go 只定义共享值和函数类型。repo://internal/personal/check_test.go 从调用方核对签名。下表列出各实现票的测试归属，测试与实现同包目录。#223–#226 各自依赖 `personal`，无需互相导入。
+
+| 票与测试目录 | 入口及读回 | 场景 |
+| --- | --- | --- |
+| #223 `internal/git` | `Git.Inspect`、`Fetch`、`History`（签名 `ReadHistory`）对照工作树、引用、历史树和子进程 | S3、S4、S5、S10、S12、S13 |
+| #224 `internal/eligibility` | `Evaluate` 核对逐根主状态，`Candidates` 核对成员与版本 | S2、S5、S6、S9、S10 |
+| #225 `internal/identity` | `CompareCopies` 按原件路径核对两版完整树与差异原因 | S12 |
+| #226 `internal/audit` | `Audit.RecordCheckRun` 读回每批一条终态与计数 | S6 |
+| #227 `internal/checkrun` | `Runner.Check` 读回逐项事件、传输起止、登记和历史。仅由 #217 的 Registry 提供 `Commit` 和 `PutObservation` | S1、S3–S8、S10、S11、S13、S14 |
+| #228 `internal/app`、`internal/readmodel`、`cmd/kitmesh` | `WindowOpened`、`WindowClosed`、`CheckNow`、`DismissCheckSummary`、`TerminateInFlight` 和 `Model` 核对窗口与逐项结果。S13 另用 repo://script/verify_desktop.py 验三端实窗 | S1–S14 |
+
+- 运行 `go test -v ./internal/personal ./internal/testkit`。repo://internal/testkit/check_test.go 的 `TestCheckoutsAndControlledFetch` 经 Scan 和 Resolve 读回同源两根，并核对别名、HEAD 和跟踪引用。
+- repo://internal/testkit/check.go 的 `NewCheckouts(t)` 返回临时用户目录和本地上游。`NewTransport(f.Remote).Fetch` 只用文件协议。调用 `Pause(root)` 后等待开始信号，再释放该根。`Events()` 按发生顺序记录开始和结束。
+- `Digest` 取实际检出和 origin 的身份。`GitUpstream` 取分支上游，`Upstream` 仍指技能文件关联。检查失败或未完成时，空事件和空摘要均不表示成功。只有登记保存成功后才能发布新观察。
+
+## 主窗口检查与退出
+
+- repo://internal/app/check.go 在 `WindowOpened` 后消费一次开窗意图。个人和项目扫描都完整、登记和 Git 可用时，按全部观察的最晚完成时间和本地阻塞状态判断。手动 `CheckNow` 忽略间隔。两者共用 App 的 `inFlight`，项目设置仍可提交。
+- `Model().CheckView` 与浏览共用 Signal。`Progress.Completed` 和 `Total` 不计跳过，`Pending` 标识未完成的根。逐项结果只改当前模型对应的观察和判断。重扫在途时先发布新范围，再合并检查事件。用 `Candidates()` 读取检出成员和版本，`Copies` 单列完整目录比对。检查不执行更新。
+- repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。后台投递不等 UI 回调。
+- repo://cmd/kitmesh/check.go 显示目录结果和恢复动作。repo://internal/app/check_test.go 核对开窗、同源多根、项目交错和副本。repo://internal/app/check_unix_test.go 读取真实传输进程。repo://script/verify_desktop.py 使用隔离的本地上游，核对搜索、检查、收起摘要、原文、关窗以及引用与文件。

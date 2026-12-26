@@ -12,7 +12,7 @@ import (
 //go:embed tray.png
 var templatePNG []byte
 
-func attachDesktop(a *app.App, window *mygo.Window) {
+func attachDesktop(a *app.App, window *mygo.Window) *mygo.Tray {
 	open := func() { showMain(window) }
 	menu := func() *mygo.Menu { return trayMenu(a.Model(), open, mygo.App.Quit) }
 	opts := mygo.TrayOptions{Icon: iconPNG, ToolTip: "KitMesh", Menu: menu()}
@@ -22,7 +22,7 @@ func attachDesktop(a *app.App, window *mygo.Window) {
 	tray, err := mygo.NewTray(opts)
 	if err != nil {
 		log.Print("系统托盘不可用，关闭主窗口将退出 KitMesh。", err)
-		return
+		return nil
 	}
 	tray.OnMenuWillOpen(func() { tray.SetMenu(menu()) })
 	window.OnClose(func(e *mygo.CloseEvent) {
@@ -31,12 +31,7 @@ func attachDesktop(a *app.App, window *mygo.Window) {
 			window.Hide()
 		}
 	})
-	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
-		tray.Destroy()
-		if runtime.GOOS == "windows" && e.SessionEnding {
-			mygo.App.Quit()
-		}
-	})
+	return tray
 }
 
 func showMain(window *mygo.Window) {

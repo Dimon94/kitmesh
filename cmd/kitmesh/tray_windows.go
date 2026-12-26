@@ -13,7 +13,7 @@ func trayAvailable(tray *mygo.Tray) bool {
 		return false
 	}
 	// MyGo 的 Visible 不反映 Explorer 拒收，折叠区的图标也可能没有 Bounds。
-	// beta.16 用本进程的 MyGoApp 窗口和从 1 起的编号注册图标。NIM_MODIFY 不带标志时不改变内容。
+	// MyGo 用本进程的 MyGoApp 窗口和从 1 起的编号注册图标。NIM_MODIFY 不带标志时不改变内容。
 	user := syscall.NewLazyDLL("user32.dll")
 	find := user.NewProc("FindWindowExW")
 	owner := user.NewProc("GetWindowThreadProcessId")

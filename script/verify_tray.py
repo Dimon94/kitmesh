@@ -84,10 +84,10 @@ def exercise(process, stream, home, registry, resident, unfocused):
         native("quit")
         return
 
-    expect("正在读取个人技能…")
+    expect("正在读取技能…")
     native("close")
     window(False)
-    menu("正在读取个人技能…")
+    menu("正在读取技能…")
     registry.write_text('{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}')
     registry.unlink()
     deadline = time.monotonic() + 10

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"io/fs"
@@ -8,19 +9,24 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 type Registry struct {
-	path string
+	mu      sync.Mutex
+	path    string
+	loaded  bool
+	known   []byte
+	replace func(from, to string) (bool, error)
 }
 
 var _ personal.Registry = (*Registry)(nil)
 
 func New(locations personal.Locations) *Registry {
-	return &Registry{path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
+	return &Registry{replace: replaceFile, path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
 }
 
 type Reason string
@@ -52,14 +58,41 @@ func (e *LoadError) Error() string {
 
 // Load 每次读取当前文件。保留来源版本，只在内存中转换旧档位。受限恢复时不返回部分记录。
 func (r *Registry) Load() (personal.Records, error) {
-	data, err := os.ReadFile(r.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return personal.Records{}, nil
-	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.loaded = false
+	data, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
 	}
+	var records personal.Records
+	if data != nil {
+		support, err := filepath.EvalSymlinks(filepath.Dir(r.path))
+		if err != nil {
+			return personal.Records{}, &LoadError{r.path, Unreadable, err}
+		}
+		records, err = r.decode(data, support)
+		if err != nil {
+			return personal.Records{}, err
+		}
+	}
+	r.known, r.loaded = data, true
+	return records, nil
+}
 
+func (r *Registry) read() ([]byte, error) {
+	data, err := os.ReadFile(r.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// ReadFile 也会跟随失联链接。只有目录项本身不存在才允许首次建档。
+		if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	return data, err
+}
+
+func (r *Registry) decode(data []byte, support string) (personal.Records, error) {
+	var err error
 	var header struct {
 		Version int `json:"schemaVersion"`
 	}
@@ -86,10 +119,6 @@ func (r *Registry) Load() (personal.Records, error) {
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Corrupt, err}
 	}
-	support, err := filepath.EvalSymlinks(filepath.Dir(r.path))
-	if err != nil {
-		return personal.Records{}, &LoadError{r.path, Unreadable, err}
-	}
 	records, err := doc.records(header.Version, support)
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Corrupt, err}
@@ -98,28 +127,34 @@ func (r *Registry) Load() (personal.Records, error) {
 }
 
 type v1 struct {
-	Roots []struct {
-		Path    personal.CanonicalPath `json:"canonicalPath"`
-		AsFound string                 `json:"asFoundPath"`
-		Local   *struct {
-			Volume  *uint64  `json:"volume"`
-			Inode   *uint64  `json:"inode"`
-			Created *float64 `json:"created"`
-		} `json:"localSkillDirectory"`
-	} `json:"projectScanRoots"`
-	Mappings     map[personal.CanonicalPath]skill `json:"sourceMappings"`
-	Observations map[personal.CanonicalPath]struct {
-		Result      string     `json:"result"`
-		CompletedAt *time.Time `json:"completedAt"`
-		RemoteTip   *string    `json:"remoteTipSHA"`
-		Digest      struct {
-			Root        personal.CanonicalPath `json:"checkoutCanonicalPath"`
-			CommonDirID string                 `json:"gitCommonDirIdentifier"`
-			Remote      string                 `json:"normalizedRemoteURL"`
-			Branch      string                 `json:"branchName"`
-			Upstream    string                 `json:"upstreamRefName"`
-		} `json:"identityDigest"`
-	} `json:"checkoutObservations"`
+	Roots        []rootRecord                                 `json:"projectScanRoots"`
+	Mappings     map[personal.CanonicalPath]skill             `json:"sourceMappings"`
+	Observations map[personal.CanonicalPath]observationRecord `json:"checkoutObservations"`
+}
+
+type rootRecord struct {
+	Path    personal.CanonicalPath `json:"canonicalPath"`
+	AsFound string                 `json:"asFoundPath"`
+	Local   *struct {
+		Volume  *uint64  `json:"volume"`
+		Inode   *uint64  `json:"inode"`
+		Created *float64 `json:"created"`
+	} `json:"localSkillDirectory,omitzero"`
+}
+
+type observationRecord struct {
+	Result      string     `json:"result"`
+	CompletedAt *time.Time `json:"completedAt"`
+	RemoteTip   *string    `json:"remoteTipSHA,omitzero"`
+	Digest      struct {
+		Root        personal.CanonicalPath `json:"checkoutCanonicalPath"`
+		CommonDirID string                 `json:"gitCommonDirIdentifier"`
+		Remote      string                 `json:"normalizedRemoteURL"`
+		Branch      string                 `json:"branchName"`
+		Upstream    string                 `json:"upstreamRefName"`
+		Extra       jsontext.Value         `json:",embed"`
+	} `json:"identityDigest"`
+	Extra jsontext.Value `json:",embed"`
 }
 
 type skill struct {
@@ -182,6 +217,12 @@ func (doc *v3) decodeV2(data []byte) error {
 
 var checkoutID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+func retainedCheckout(support string, path personal.CanonicalPath) bool {
+	suffix, retained := strings.CutPrefix(string(path), filepath.Join(support, "Sources")+string(filepath.Separator))
+	first, _, _ := strings.Cut(suffix, string(filepath.Separator))
+	return retained && checkoutID.MatchString(first)
+}
+
 func (doc v3) records(version int, support string) (personal.Records, error) {
 	var out personal.Records
 	if doc.Roots == nil || doc.Mappings == nil || doc.Observations == nil ||
@@ -191,22 +232,19 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 	}
 	out.SchemaVersion = version
 	seen := make(map[personal.CanonicalPath]bool)
-	prefix := filepath.Join(support, "Sources") + string(filepath.Separator)
 	for _, r := range doc.Roots {
 		if !absolute(string(r.Path)) || !absolute(r.AsFound) || seen[r.Path] {
 			return out, errors.New("projectScanRoots")
 		}
 		seen[r.Path] = true
 		root := personal.RegisteredRoot{Path: r.Path, AsFound: r.AsFound}
-		suffix, retained := strings.CutPrefix(string(r.Path), prefix)
-		first, _, _ := strings.Cut(suffix, string(filepath.Separator))
 		if a := r.Local; a != nil {
 			if a.Volume == nil || a.Inode == nil || a.Created == nil {
 				return out, errors.New("localSkillDirectory")
 			}
 			anchor := &personal.DirectoryAnchor{Volume: *a.Volume, Inode: *a.Inode, Created: *a.Created}
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root, Anchor: anchor})
-		} else if retained && checkoutID.MatchString(first) {
+		} else if retainedCheckout(support, r.Path) {
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root})
 		} else {
 			out.ProjectRoots = append(out.ProjectRoots, root)

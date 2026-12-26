@@ -136,7 +136,6 @@ def exercise(stream, home, config, output, phase):
         if directory == demo:
             key("Tab")
             key("Tab")
-            key("Tab")
         request("idle")
         tree = request("tree")
         focused = next(n for n in tree["nodes"] if n["id"] == tree["focus"])

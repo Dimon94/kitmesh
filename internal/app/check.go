@@ -27,6 +27,7 @@ type CheckView struct {
 	Errors       map[p.CanonicalPath]error
 	HistoryError error
 	inspectedAt  map[p.CanonicalPath]time.Time
+	copyHistory  map[p.SkillID]p.History
 }
 
 type operation struct {
@@ -190,6 +191,7 @@ func (a *App) applyCheck(e p.Event, inspected time.Time, copies copyBatch) {
 	m := a.model.Peek()
 	if e.Summary != nil {
 		if m.CheckBlocked == "" {
+			m.copyHistory = copies.history
 			m.Copies = copies.results
 			if a.inFlight.rescanned {
 				m.Copies = copies.compare(m.Scan)
@@ -248,6 +250,16 @@ func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 		errs[root] = e.Err
 		m.Errors = errs
 	}
+}
+
+// reuseCheck 只沿用已发布的历史和摘要。副本以本轮扫描和本地完整目录为准。
+func (v *CheckView) reuseCheck(s Scan, previous CheckView) {
+	if v.CheckBlocked != "" {
+		return
+	}
+	v.Summary, v.HistoryError = previous.Summary, previous.HistoryError
+	v.copyHistory = previous.copyHistory
+	v.Copies = copyBatch{history: v.copyHistory}.compare(s)
 }
 
 type copyBatch struct {

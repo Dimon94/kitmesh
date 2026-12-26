@@ -164,7 +164,8 @@ func (r *Registry) save(data []byte) error {
 
 	current, err := r.read()
 	if err != nil {
-		return err
+		r.loaded = false
+		return fmt.Errorf("无法核对登记 %s。请检查文件和链接后重新读取。%w", r.path, err)
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
 		r.loaded = false

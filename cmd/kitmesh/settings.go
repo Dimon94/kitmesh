@@ -65,13 +65,12 @@ func projectSettings(a *app.App, done func()) {
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
 		ui.Text("自动发现").Style(s.FontWeight(s.Semibold))
-		for _, group := range readmodel.Browse(m.Catalog, "", nil).Layer(true).Groups {
-			if hosts := m.Catalog.Projects[group.Workspace].Hosts; len(hosts) > 0 {
-				ui.Row().Style(line, card, s.Padding(12)).Children(func() {
-					folder(string(group.Workspace))
-					ui.Text(fmt.Sprintf("%s · %d 个技能", hostNames(hosts), group.Count)).Style(muted)
-				})
-			}
+		for _, group := range readmodel.AutomaticProjects(m.Catalog) {
+			hosts := m.Catalog.Projects[group.Workspace].Hosts
+			ui.Row().Style(line, card, s.Padding(12)).Children(func() {
+				folder(string(group.Workspace))
+				ui.Text(fmt.Sprintf("%s · %d 个技能", hostNames(hosts), group.Count)).Style(muted)
+			})
 		}
 		ui.Row().Style(line).Children(func() {
 			ui.Text("手动添加").Style(s.FontWeight(s.Semibold), s.Grow(1))

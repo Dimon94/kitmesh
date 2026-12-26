@@ -71,6 +71,8 @@ func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
 			r.root.Path = string(workspace)
 			r.seen = make(map[p.FileID]bool)
 			r.visit(r.root.Path, os.ModeDir, "", 0)
+		}
+		if len(candidates[workspace].Hosts) == 0 {
 			continue
 		}
 		for _, folder := range folders {
@@ -132,8 +134,8 @@ func (r *rootScan) enterProject(path, dir string, depth int, isLink bool) bool {
 	folder := filepath.Dir(path)
 	hosts := projectFolders[filepath.Base(folder)]
 	if filepath.Base(path) == "skills" && hosts != nil {
-		// 自动子项目会单独扫描这条入口。父目录仍可发现其余源码。
-		if !r.projects[r.workspace].Manual && filepath.Dir(folder) == string(r.workspace) {
+		// 宿主入口独立扫描一次，手动遍历可能在根 SKILL.md 处停止。
+		if len(r.projects[r.workspace].Hosts) > 0 && filepath.Dir(folder) == string(r.workspace) {
 			return false
 		}
 		r.root = p.PersonalRoot{Path: path, Hosts: hosts}

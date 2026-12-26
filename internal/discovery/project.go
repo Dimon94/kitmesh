@@ -14,8 +14,7 @@ func ProjectRoot(home, path string) (personal.RegisteredRoot, error) {
 	if !filepath.IsAbs(path) {
 		return empty, fmt.Errorf("项目路径 %q 不是绝对路径。请选择项目文件夹。", path)
 	}
-	found := filepath.Clean(path)
-	dir, err := openDirectory(found)
+	dir, err := openDirectory(path)
 	if err != nil {
 		return empty, fmt.Errorf("无法打开项目文件夹 %s。请选择存在且可读取的目录。%w", path, err)
 	}
@@ -24,12 +23,19 @@ func ProjectRoot(home, path string) (personal.RegisteredRoot, error) {
 	if err != nil {
 		return empty, fmt.Errorf("无法定位项目文件夹 %s。请检查链接后再选。%w", path, err)
 	}
-	if filepath.Dir(found) == found || filepath.Dir(actual) == actual {
-		return empty, fmt.Errorf("%s 是卷根目录。请选择具体项目文件夹。", path)
-	}
 	info, err := dir.Stat()
 	if err != nil {
 		return empty, fmt.Errorf("无法读取目录信息 %s。请检查访问权限。%w", path, err)
+	}
+	// 登记要求规范化的绝对路径。折叠链接后的 .. 可能选中另一个目录。
+	found := filepath.Clean(path)
+	if found != path {
+		if clean, err := os.Stat(found); err != nil || !os.SameFile(info, clean) {
+			found = actual
+		}
+	}
+	if filepath.Dir(found) == found || filepath.Dir(actual) == actual {
+		return empty, fmt.Errorf("%s 是卷根目录。请选择具体项目文件夹。", path)
 	}
 	matches := func(p string) bool {
 		if found == p || actual == p {

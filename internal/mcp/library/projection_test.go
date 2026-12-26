@@ -27,6 +27,17 @@ func problem(code mcp.FailureCode) *mcp.Failure {
 }
 
 func (p *projection) Inspect(target mcp.PersonalTarget) (mcp.HostFact, error) {
+	if target.Operation.ID == "" && target.Operation.RestoreOf != "" {
+		probe := p.request
+		probe.Operation = mcp.OperationID{RestoreOf: probe.Operation.ID}
+		if target != probe {
+			p.t.Fatal("未按原目标和子操作预检回执")
+		}
+		if p.reject != "" {
+			return mcp.HostFact{Target: target}, problem(p.reject)
+		}
+		return p.fact, nil
+	}
 	if target.Operation.ID != "" {
 		if target != p.request {
 			p.t.Fatal("未按原请求目标、归属及操作核对")

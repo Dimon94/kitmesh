@@ -68,6 +68,7 @@ func TestS8S12HostChanges(t *testing.T) {
 				loc, p := isolated(t), host(t)
 				l := library.New(loc, p)
 				a := save(t, l, add("A", true)).Entries[0]
+				original := p.keys["A"]
 				p.keys["neighbor"] = mcp.PersonalTarget{Name: "updated"}
 				switch code {
 				case mcp.TargetChanged:
@@ -91,10 +92,16 @@ func TestS8S12HostChanges(t *testing.T) {
 					if s.Entries[0].Version != a.Version || !s.Entries[0].Server.Enabled || p.writes != 1 {
 						t.Fatal("漂移后推进了登记")
 					}
-					op := pending(t, s, mcp.NotWritten, mcp.Cancel, mcp.Retry)
+					actions := []mcp.ResolutionKind{mcp.Retry}
+					if code == mcp.FileChanged {
+						actions = []mcp.ResolutionKind{mcp.Cancel, mcp.Retry}
+					}
+					op := pending(t, s, mcp.NotWritten, actions...)
 					p.reject = ""
 					p.readErr = ""
 					if code == mcp.TargetChanged {
+						p.keys["A"] = original
+						pending(t, read(t, l), mcp.NotWritten, mcp.Cancel, mcp.Retry)
 						resolve(t, l, mcp.Cancel, op)
 						return
 					}
@@ -350,10 +357,9 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 						t.Fatal("登记不匹配仍向宿主交付恢复")
 					}
 				}
-				if s.Pending == nil || s.LastWrite != nil || s.Pending.Hosts[personal.Claude].Evidence != mcp.NotWritten {
-					t.Fatal("拒绝恢复后无法取消")
+				if s.Pending != nil || s.LastWrite == nil || p.restores != 0 {
+					t.Fatal("恢复预检失败改动了待办、恢复槽或个人入口")
 				}
-				resolve(t, l, mcp.Cancel, s.Pending.Change.Operation)
 				s = read(t, library.New(loc, p))
 				if s.Pending != nil || len(p.keys) != 0 || len(s.Entries) != 2 {
 					t.Fatal("取消改变了现场")

@@ -1,171 +1,407 @@
 package library
 
 import (
-	"reflect"
+	"crypto/rand"
+	"maps"
+	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
-func (db *registry) matches(c mcp.RegistrationChange) bool {
-	if c.After != nil && !db.available(c.After.Server) {
-		return false
+func (p *intent) id() string {
+	if p.Change.Before != nil {
+		return p.Change.Before.Server.ID
 	}
-	if c.Before == nil {
-		return db.find(c.After.Server.ID) == nil
-	}
-	old := db.find(c.Before.Server.ID)
-	return old != nil && reflect.DeepEqual(old.Entry, *c.Before)
+	return p.Change.After.Server.ID
 }
 
-// 交付前先落盘原登记与请求。Projection 可能无法保存停止阶段，随待办保留本次明确未写的结果。
-func (l *library) execute(db *registry, c mcp.RegistrationChange) (mcp.Snapshot, error) {
-	p := &intent{Change: c}
-	if !db.matches(c) {
-		p.Problem = registrationChanged()
-		if c.Operation.RestoreOf != "" {
-			p.Problem.Reason = "上次写入关联的服务器已编辑、已移除或原名称已被占用。"
-			p.Problem.Remedy = "请取消恢复，按当前登记重新编辑或启用。"
+func (p *intent) matches(db *registry) bool {
+	if p.Change.After != nil && !db.available(p.Change.After.Server) {
+		return false
+	}
+	rec := db.find(p.id())
+	if rec == nil {
+		return p.Expected == nil
+	}
+	return sameEntry(&rec.Entry, p.Expected)
+}
+
+func planIntent(db *registry, change registrationChange) *intent {
+	change.Operation = mcp.OperationID{ID: rand.Text()}
+	p := &intent{Change: change, Expected: change.Before, Hosts: map[mcp.AgentHost]*step{}}
+	for _, host := range hostOrder {
+		before, after := wants(change.Before, host), wants(change.After, host)
+		if !before && !after || before && after && sameDefinition(change.Before.Server, change.After.Server) {
+			continue
 		}
-	} else if active(c.Before) || active(c.After) {
-		if active(c.Before) {
-			p.Target = target(c.Before, db.find(c.Before.Server.ID).Ownership)
+		var req mcp.PersonalTarget
+		if before {
+			rec := db.find(p.id())
+			req = target(rec.Server, host, rec.Personal[host])
 		} else {
-			p.Target = target(c.After, "")
+			req = target(change.After.Server, host, placement{})
 		}
-		p.Target.Operation = c.Operation
-		p.Delivered = true
+		req.Operation = mcp.OperationID{ID: rand.Text()}
+		p.Hosts[host] = &step{Target: req}
 	}
-	previous := db.Pending
-	db.Pending = p
-	if f := l.store(db); f != nil {
-		db.Pending = previous
-		return db.entries(), f
-	}
-	if p.Problem != nil {
-		return l.blocked(db, p.Problem)
-	}
-	if !p.Delivered {
-		return l.complete(db, mcp.HostFact{})
-	}
-
-	var result mcp.HostFact
-	var err error
-	if c.Operation.RestoreOf != "" {
-		result, err = l.host.RestoreLastWrite(personal.Claude, c.Operation)
-	} else {
-		request := mcp.PersonalChange{Target: p.Target}
-		if active(c.After) {
-			request.Desired = &c.After.Server
+	if len(p.Hosts) == 1 {
+		for _, item := range p.Hosts {
+			item.Target.Operation = change.Operation
 		}
-		result, err = l.host.Apply(request)
 	}
-	if err != nil {
-		p.Problem = hostProblem(err)
-		p.ConfirmedNotWritten = result.Evidence == mcp.NotWritten && result.Target == p.Target
-	}
-	pending, fact := l.assess(db)
-	if err == nil && pending.Hosts[personal.Claude].Evidence == mcp.Written {
-		return l.complete(db, fact)
-	}
-	if err == nil && result.Evidence == mcp.NotWritten && pending.Hosts[personal.Claude].Evidence == mcp.NotWritten && p.matchesTarget(result) {
-		return l.complete(db, result)
-	}
-	if p.Problem == nil {
-		p.Problem = pending.Hosts[personal.Claude].Problem
-	}
-	s := db.entries()
-	s.Pending = pending
-	if f := l.store(db); f != nil {
-		return s, f
-	}
-	return s, p.Problem
+	return p
 }
 
-// 归属只取本次读回。改名时查验请求仍指向旧键，回执必须指向新键。
-func (p *intent) matchesTarget(f mcp.HostFact) bool {
-	t := f.Target
-	if t.Operation != p.Change.Operation || t.Host != p.Target.Host || t.ServerID != p.Target.ServerID {
+func (p *intent) matchesResult(item *step, fact mcp.HostFact) bool {
+	t, req := fact.Target, item.Target
+	if t.Host != req.Host || t.ServerID != req.ServerID || t.Operation != req.Operation {
 		return false
 	}
-	if active(p.Change.After) {
-		return t.Name == p.Change.After.Server.Name && f.State == mcp.Managed && t.Ownership != ""
+	if wants(p.Change.After, t.Host) {
+		return t.Name == p.Change.After.Server.Name && fact.State == mcp.Managed && t.Ownership != ""
 	}
-	return t.Name == p.Target.Name && f.State == mcp.Missing
+	return t.Name == req.Name && fact.State == mcp.Missing && t.Ownership == ""
 }
 
-func (l *library) assess(db *registry) (*mcp.Pending, mcp.HostFact) {
+func (l *library) deliver(db *registry, hosts []mcp.AgentHost, retry bool) (mcp.Snapshot, error) {
 	p := db.Pending
-	delivery := mcp.Delivery{Target: p.Target, Problem: p.Problem}
-	fact := mcp.HostFact{Evidence: mcp.NotWritten}
-	if p.Delivered && !p.ConfirmedNotWritten {
+	var first *mcp.Failure
+	for _, host := range hosts {
+		item := p.Hosts[host]
+		if item == nil || item.Done {
+			continue
+		}
+		if retry {
+			item.Target.Operation.ID = rand.Text()
+		}
+		item.Attempted, item.Evidence, item.Problem = true, mcp.WriteUnknown, nil
+		if f := l.store(db); f != nil {
+			return l.failedStore(f)
+		}
+
+		var fact mcp.HostFact
 		var err error
-		fact, err = l.host.Inspect(p.Target)
-		if fact.Evidence == mcp.NotWritten && fact.Target != p.Target {
-			fact.Evidence = mcp.WriteUnknown
-		}
-		if err != nil {
-			delivery.Problem = hostProblem(err)
-			if fact.Evidence != mcp.NotWritten {
-				fact.Evidence = mcp.WriteUnknown
+		if item.Target.Operation.RestoreOf != "" {
+			fact, err = l.host.RestoreLastWrite(host, item.Target.Operation)
+		} else {
+			request := mcp.PersonalChange{Target: item.Target}
+			if wants(p.Change.After, host) {
+				request.Desired = &p.Change.After.Server
 			}
+			fact, err = l.host.Apply(request)
 		}
-		if fact.Evidence == mcp.Written {
-			switch {
-			case !p.matchesTarget(fact):
-				fact.Evidence = mcp.WriteUnknown
-				delivery.Problem = unverified()
-			case !db.matches(p.Change):
-				fact.Evidence = mcp.WriteUnknown
-				delivery.Problem = registrationChanged()
+		switch {
+		case err == nil && (fact.Evidence == mcp.Written || fact.Evidence == mcp.NotWritten) && p.matchesResult(item, fact):
+			p.finished(db, host, fact)
+		case err != nil && fact.Evidence == mcp.NotWritten && fact.Target == item.Target:
+			item.Evidence, item.Problem = mcp.NotWritten, hostProblem(err)
+		case err != nil:
+			item.Problem = hostProblem(err)
+		default:
+			item.Problem = unverified()
+		}
+		if first == nil && item.Problem != nil {
+			first = item.Problem
+		}
+		p.finalize(db)
+		if f := l.store(db); f != nil {
+			return l.failedStore(f)
+		}
+	}
+	s, _ := l.snapshot(db)
+	if first != nil {
+		return s, first
+	}
+	return s, nil
+}
+
+func (p *intent) written() bool {
+	for _, item := range p.Hosts {
+		if item.Done && item.Evidence == mcp.Written {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *intent) finished(db *registry, host mcp.AgentHost, fact mcp.HostFact) {
+	item := p.Hosts[host]
+	item.Done, item.Evidence, item.Problem = true, fact.Evidence, nil
+	if fact.Evidence != mcp.Written {
+		return
+	}
+	entry := p.Change.After
+	if entry == nil {
+		entry = p.Change.Before
+	}
+	rec := db.set(entry, p.id())
+	if fact.State == mcp.Managed {
+		if rec.Personal == nil {
+			rec.Personal = map[mcp.AgentHost]placement{}
+		}
+		rec.Personal[host] = placement{Name: fact.Target.Name, Ownership: fact.Target.Ownership}
+	} else {
+		delete(rec.Personal, host)
+	}
+	for other, done := range p.Hosts {
+		if done.Done && done.Evidence == mcp.WriteUnknown {
+			p.markDispute(rec, other)
+		}
+	}
+	p.remember(rec)
+}
+
+func (p *intent) remember(rec *record) {
+	expected := rec.Entry
+	p.Expected = &expected
+}
+
+func (p *intent) markDispute(rec *record, host mcp.AgentHost) {
+	rec.Hosts = maps.Clone(rec.Hosts)
+	if rec.Hosts == nil {
+		rec.Hosts = map[mcp.AgentHost]mcp.HostStatus{}
+	}
+	rec.Hosts[host] = mcp.HostStatus{Unverified: true}
+	rec.Server.Assignments = maps.Clone(rec.Server.Assignments)
+	if p.Change.Before != nil {
+		if _, assigned := p.Change.Before.Server.Assignments[host]; assigned {
+			rec.Server.Assignments[host] = struct{}{}
+		} else {
+			delete(rec.Server.Assignments, host)
+		}
+	} else {
+		delete(rec.Server.Assignments, host)
+	}
+	ref := placement{Name: p.Hosts[host].Target.Name}
+	if wants(p.Change.After, host) && p.Change.After.Server.Name != ref.Name {
+		ref.Alternate = p.Change.After.Server.Name
+	}
+	if rec.Personal == nil {
+		rec.Personal = map[mcp.AgentHost]placement{}
+	}
+	rec.Personal[host] = ref
+}
+
+func (p *intent) finalize(db *registry) {
+	disputed := false
+	for _, item := range p.Hosts {
+		if !item.Done {
+			return
+		}
+		disputed = disputed || item.Evidence == mcp.WriteUnknown
+	}
+	switch {
+	case disputed:
+		db.LastWrite = nil
+	case p.Change.Operation.RestoreOf != "" || p.written():
+		if p.Change.After == nil {
+			db.set(nil, p.id())
+		}
+		if p.Change.Operation.RestoreOf != "" {
+			db.LastWrite = nil
+		} else {
+			last := p.Change
+			last.Targets = map[mcp.AgentHost]mcp.PersonalTarget{}
+			for host, item := range p.Hosts {
+				if item.Evidence == mcp.Written {
+					last.Targets[host] = item.Target
+				}
 			}
+			db.LastWrite = &last
+		}
+	default:
+		db.set(p.Change.After, p.id())
+	}
+	db.Pending = nil
+}
+
+func (l *library) evidence(p *intent, item *step, valid bool) (mcp.Delivery, mcp.HostFact) {
+	delivery := mcp.Delivery{Target: item.Target, Problem: item.Problem}
+	fact := mcp.HostFact{Evidence: mcp.NotWritten}
+	if item.Attempted && item.Evidence != mcp.NotWritten {
+		var err error
+		fact, err = l.host.Inspect(item.Target)
+		switch {
+		case fact.Evidence == mcp.NotWritten && fact.Target == item.Target:
+		case err != nil:
+			fact.Evidence, delivery.Problem = mcp.WriteUnknown, hostProblem(err)
+		case fact.Evidence == mcp.Written && !valid:
+			fact.Evidence, delivery.Problem = mcp.WriteUnknown, registrationChanged()
+		case fact.Evidence != mcp.Written || !p.matchesResult(item, fact):
+			fact.Evidence, delivery.Problem = mcp.WriteUnknown, unverified()
 		}
 	}
 	delivery.Evidence = fact.Evidence
 	switch fact.Evidence {
 	case mcp.NotWritten:
-		delivery.Actions = []mcp.ResolutionKind{mcp.Cancel, mcp.Retry}
-		if !db.matches(p.Change) {
-			delivery.Actions = []mcp.ResolutionKind{mcp.Cancel}
-		} else if delivery.Problem == nil {
-			delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置尚未写入。", Remedy: "请重试或取消本次操作。"}
+		if valid {
+			delivery.Actions = []mcp.ResolutionKind{mcp.Retry}
+		}
+		if delivery.Problem == nil {
+			delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置尚未写入。", Remedy: "请核对配置后重试。"}
 		}
 	case mcp.Written:
 		delivery.Actions = []mcp.ResolutionKind{mcp.CompleteRegistration}
-		delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置已写入，资源库登记尚未完成。", Remedy: "请完成登记，无需再次写入个人配置。"}
+		delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置已写入，资源库登记尚未完成。", Remedy: "请完成登记。"}
 	default:
 		delivery.Actions = []mcp.ResolutionKind{mcp.KeepHost}
-		if delivery.Problem == nil || delivery.Problem.Code == mcp.WriteFailed {
+		if delivery.Problem == nil {
 			delivery.Problem = unverified()
 		}
 	}
-	return &mcp.Pending{Change: p.Change, Hosts: map[mcp.AgentHost]mcp.Delivery{personal.Claude: delivery}}, fact
+	return delivery, fact
 }
 
-func (l *library) complete(db *registry, fact mcp.HostFact) (mcp.Snapshot, error) {
-	c := db.Pending.Change
-	var owner mcp.Ownership
-	if active(c.After) {
-		owner = fact.Target.Ownership
-	}
-	db.replace(c, owner)
-	if c.Operation.RestoreOf != "" {
-		db.LastWrite = nil
-	} else if fact.Evidence == mcp.Written {
-		db.LastWrite = &c
-	}
-	db.Pending = nil
-	return l.commit(db)
-}
-
-func (l *library) commit(db *registry) (mcp.Snapshot, error) {
-	if f := l.store(db); f != nil {
-		original, readErr := l.load()
-		if readErr != nil {
-			return mcp.Snapshot{}, readErr
+func (l *library) assess(db *registry) (*mcp.Pending, map[mcp.AgentHost]mcp.HostFact) {
+	p := db.Pending
+	view := &mcp.Pending{Change: mcp.RegistrationChange(p.Change), Hosts: map[mcp.AgentHost]mcp.Delivery{}}
+	facts := map[mcp.AgentHost]mcp.HostFact{}
+	valid := p.matches(db)
+	cancel := valid
+	for _, host := range hostOrder {
+		item := p.Hosts[host]
+		if item == nil {
+			continue
 		}
-		return l.blocked(original, f)
+		if item.Done {
+			cancel = cancel && item.Evidence == mcp.NotWritten
+			continue
+		}
+		delivery, fact := l.evidence(p, item, valid)
+		view.Hosts[host], facts[host] = delivery, fact
+		cancel = cancel && delivery.Evidence == mcp.NotWritten
 	}
-	s, _ := l.snapshot(db)
-	return s, nil
+	if cancel && l.originalMatches(p) {
+		for host, delivery := range view.Hosts {
+			delivery.Actions = append([]mcp.ResolutionKind{mcp.Cancel}, delivery.Actions...)
+			view.Hosts[host] = delivery
+		}
+	}
+	return view, facts
+}
+
+func (l *library) originalMatches(p *intent) bool {
+	for _, item := range p.Hosts {
+		req := item.Target
+		if req.Ownership == "" {
+			continue
+		}
+		req.Operation = mcp.OperationID{}
+		fact, err := l.host.Inspect(req)
+		if err != nil || fact.Target != req || fact.State != mcp.Managed {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *library) Resolve(r mcp.Resolution) (mcp.Snapshot, error) {
+	operations.Lock()
+	defer operations.Unlock()
+	lock, f := l.lockWriter(false)
+	if f != nil {
+		return mcp.Snapshot{}, f
+	}
+	defer lock.Close()
+	db, f := l.load()
+	if f != nil {
+		return mcp.Snapshot{}, f
+	}
+	if r.Kind == mcp.Restore && db.Pending == nil && db.LastWrite != nil && db.LastWrite.Operation == r.Operation {
+		return l.restore(db)
+	}
+	p := db.Pending
+	if p == nil {
+		return l.blocked(db, registrationChanged())
+	}
+	view, facts := l.assess(db)
+	if r.Kind == mcp.Cancel && r.Operation == p.Change.Operation {
+		for _, delivery := range view.Hosts {
+			if slices.Contains(delivery.Actions, mcp.Cancel) {
+				db.Pending = nil
+				return l.flush(db, nil)
+			}
+		}
+	}
+	delivery, ok := view.Hosts[r.Host]
+	if !ok || delivery.Target.Operation != r.Operation || !slices.Contains(delivery.Actions, r.Kind) {
+		s, _ := l.snapshot(db)
+		return s, registrationChanged()
+	}
+	switch r.Kind {
+	case mcp.Retry:
+		return l.deliver(db, []mcp.AgentHost{r.Host}, true)
+	case mcp.CompleteRegistration:
+		p.finished(db, r.Host, facts[r.Host])
+	case mcp.KeepHost:
+		item := p.Hosts[r.Host]
+		item.Done, item.Evidence = true, mcp.WriteUnknown
+		if rec := db.find(p.id()); rec != nil {
+			p.markDispute(rec, r.Host)
+			if !p.written() {
+				rec.Version++
+			}
+			p.remember(rec)
+		}
+	default:
+		return l.blocked(db, registrationChanged())
+	}
+	p.finalize(db)
+	return l.flush(db, nil)
+}
+
+func (l *library) restore(db *registry) (mcp.Snapshot, error) {
+	last := db.LastWrite
+	p := &intent{
+		Change:   registrationChange{Operation: mcp.OperationID{ID: rand.Text(), RestoreOf: last.Operation.ID}, Before: last.After, After: last.Before},
+		Expected: last.After,
+		Hosts:    map[mcp.AgentHost]*step{},
+	}
+	if !p.matches(db) {
+		return l.blocked(db, registrationChanged())
+	}
+	for _, host := range hostOrder {
+		_, participates := last.Targets[host]
+		legacy := len(last.Targets) == 0 && host == personal.Claude
+		if p.Change.Before != nil && p.Change.Before.Hosts[host].Unverified &&
+			(participates || legacy || p.Change.After == nil || !p.Change.After.Hosts[host].Unverified) {
+			return l.blocked(db, unverified())
+		}
+	}
+	for _, host := range hostOrder {
+		original, ok := last.Targets[host]
+		if !ok {
+			continue
+		}
+		probe := original
+		probe.Operation = mcp.OperationID{RestoreOf: original.Operation.ID}
+		fact, err := l.host.Inspect(probe)
+		if err != nil {
+			return l.blocked(db, hostProblem(err))
+		}
+		req := fact.Target
+		if fact.Evidence != mcp.Written || req.Host != host || req.ServerID != p.id() || req.Operation != original.Operation {
+			return l.blocked(db, unverified())
+		}
+		req.Operation = mcp.OperationID{ID: rand.Text(), RestoreOf: original.Operation.ID}
+		p.Hosts[host] = &step{Target: req}
+	}
+	if len(last.Targets) == 0 {
+		// 单宿主旧恢复槽仍由 Projection 在替换前核对其原归属和完整回执。
+		var req mcp.PersonalTarget
+		if rec := db.find(p.id()); rec != nil {
+			req = target(rec.Server, personal.Claude, rec.Personal[personal.Claude])
+		} else {
+			req = target(last.Before.Server, personal.Claude, placement{})
+		}
+		req.Operation = p.Change.Operation
+		p.Hosts[personal.Claude] = &step{Target: req}
+	} else if len(p.Hosts) == 1 {
+		for _, item := range p.Hosts {
+			item.Target.Operation.ID = p.Change.Operation.ID
+		}
+	}
+	db.Pending = p
+	return l.deliver(db, hostOrder[:], false)
 }

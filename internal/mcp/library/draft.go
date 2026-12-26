@@ -3,14 +3,12 @@ package library
 import (
 	"crypto/rand"
 	"maps"
-	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
-	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 var (
@@ -85,31 +83,26 @@ func splitCommand(line string) ([]string, bool) {
 	return words, quote == 0 && !escaped
 }
 
-func (db *registry) plan(c mcp.Change, added mcp.LocalServer) (mcp.RegistrationChange, *mcp.Failure) {
-	var change mcp.RegistrationChange
+func (db *registry) plan(c mcp.Change, added mcp.LocalServer) (registrationChange, *mcp.Failure) {
+	var change registrationChange
 	next := mcp.Entry{Version: 1}
 	if c.Kind == mcp.Add {
 		next.Server = added
 		next.Server.ID = rand.Text()
 		next.Server.Enabled = true
-		next.Server.Assignments = make(map[mcp.AgentHost]struct{})
-		if _, assigned := c.Draft.Assigned[personal.Claude]; assigned {
-			next.Server.Assignments[personal.Claude] = struct{}{}
-		}
+		next.Server.Assignments = make(map[mcp.AgentHost]struct{}, len(c.Draft.Assigned))
+		maps.Copy(next.Server.Assignments, c.Draft.Assigned)
 	} else {
 		old := db.find(c.ServerID)
-		// 恢复会重用版本号。核对用户所见的登记，排除读回时才生成的宿主状态和提示。
-		seen := c.Before
-		if old == nil || seen == nil || old.Version != seen.Version ||
-			old.Hosts[personal.Claude].Unverified != seen.Hosts[personal.Claude].Unverified ||
-			!reflect.DeepEqual(old.Server, seen.Server) {
+		if old == nil || !sameEntry(&old.Entry, c.Before) {
 			return change, registrationChanged()
 		}
 		before := old.Entry
 		change.Before = &before
-		next = old.Entry
+		next = before
 		next.Version++
 		next.Server.Assignments = maps.Clone(old.Server.Assignments)
+		next.Hosts = maps.Clone(old.Hosts)
 		if c.Kind == mcp.Edit {
 			if f := parse(c.Draft, &next.Server); f != nil {
 				return change, f
@@ -126,10 +119,10 @@ func (db *registry) plan(c mcp.Change, added mcp.LocalServer) (mcp.RegistrationC
 	case mcp.Resume:
 		next.Server.Enabled = true
 	case mcp.Assign:
-		next.Hosts = nil
-		next.Server.Assignments[personal.Claude] = struct{}{}
+		delete(next.Hosts, c.Host)
+		next.Server.Assignments[c.Host] = struct{}{}
 	case mcp.Revoke:
-		delete(next.Server.Assignments, personal.Claude)
+		delete(next.Server.Assignments, c.Host)
 	case mcp.Remove:
 		return change, nil
 	default:

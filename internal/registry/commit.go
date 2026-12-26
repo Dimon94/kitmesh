@@ -63,6 +63,14 @@ type document struct {
 	Other        jsontext.Value                            `json:",embed"`
 }
 
+func emptyDocument() document {
+	return document{
+		Mappings:     make(map[personal.CanonicalPath]mappingRecord),
+		Observations: make(map[personal.CanonicalPath]jsontext.Value),
+		Other:        jsontext.Value(`{"schemaVersion":3,"managedSkills":[],"visibilityClaims":[]}`),
+	}
+}
+
 func (d *document) apply(c Change, support string) error {
 	if m := c.mapping; m != nil {
 		old, exists := d.Mappings[m.path]
@@ -164,9 +172,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	}
 	var doc document
 	if r.known == nil {
-		doc.Mappings = make(map[personal.CanonicalPath]mappingRecord)
-		doc.Observations = make(map[personal.CanonicalPath]jsontext.Value)
-		doc.Other = jsontext.Value(`{"schemaVersion":3,"managedSkills":[],"visibilityClaims":[]}`)
+		doc = emptyDocument()
 	} else if err := json.Unmarshal(r.known, &doc); err != nil {
 		return empty, err
 	}
@@ -191,6 +197,41 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	return records, nil
 }
 
+// Reset 只接受最近一次受限 Load 后对该原件的明确确认。重读时调用方须取消旧确认。
+// 保全后即使写入失败也返回保留路径。只有 err 为 nil 才能恢复扫描。
+func (r *Registry) Reset(confirmed bool) (preservedPath string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !confirmed {
+		return "", fmt.Errorf("未确认重置，登记 %s 保持原状。", r.path)
+	}
+	if r.loaded {
+		return "", fmt.Errorf("登记 %s 可用，无需重置。", r.path)
+	}
+	if r.restricted == nil {
+		return "", fmt.Errorf("无法核实受限登记 %s。请检查原文件和读取权限后重新读取。", r.path)
+	}
+	defer func() { r.restricted = nil }()
+	if err := r.checkCurrent(); err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(emptyDocument(), json.Deterministic(true))
+	if err != nil {
+		return "", r.writeError(err)
+	}
+	// 保留原路径直到原子替换，避免写入失败后重开误判为首次使用。
+	preservedPath, err = r.writeSynced("registry.reset-*.json", r.known)
+	if err != nil {
+		return "", fmt.Errorf("无法保留原登记 %s。请检查目录权限和磁盘空间后重新读取。%w", r.path, err)
+	}
+	if err := r.save(data); err != nil {
+		r.failedResetPath = preservedPath
+		return preservedPath, fmt.Errorf("重置未完成，原件保留在 %s。请核对 %s 后重新读取。%w", preservedPath, r.path, err)
+	}
+	r.known, r.loaded, r.failedResetPath = data, true, ""
+	return preservedPath, nil
+}
+
 func (r *Registry) writeError(err error) error {
 	return fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)
 }
@@ -203,7 +244,16 @@ func (r *Registry) noChange() error {
 }
 
 func (r *Registry) checkCurrent() error {
-	current, err := r.read()
+	if r.restricted != nil {
+		info, err := os.Lstat(r.path)
+		if err != nil {
+			return fmt.Errorf("无法核实原登记 %s。请检查文件位置和权限后重新读取。%w", r.path, err)
+		}
+		if !os.SameFile(info, r.restricted) {
+			return fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)
+		}
+	}
+	current, _, err := r.read()
 	if err != nil {
 		return err
 	}
@@ -214,24 +264,33 @@ func (r *Registry) checkCurrent() error {
 	return nil
 }
 
-func (r *Registry) save(data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(r.path), ".registry-*")
+func (r *Registry) writeSynced(pattern string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(r.path), pattern)
 	if err != nil {
-		return r.writeError(err)
+		return "", err
 	}
-	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+func (r *Registry) save(data []byte) error {
+	tmp, err := r.writeSynced(".registry-*", data)
+	if err != nil {
 		return r.writeError(err)
 	}
+	defer os.Remove(tmp)
 
 	if err := r.checkCurrent(); err != nil {
 		return err
 	}
-	replaced, err := r.replace(tmp.Name(), r.path)
+	replaced, err := r.replace(tmp, r.path)
 	if err != nil {
 		if replaced {
 			r.loaded = false

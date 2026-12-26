@@ -26,6 +26,8 @@ repo://internal/legacyresidue 独占旧版宿主残留检查和已披露的 Pi �
 
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。
 
+受限读取保留登记原件，阻止常规提交。同一 Registry 的 `Reset` 只接受对本次损坏或未来版原件的明确确认。核对文件身份和字节后，先在同目录独立保留原字节，再沿用常规原子写入路径保存空 v3。失败保持受限，调用方按实际保留位置和登记路径引导修复、重读。重置不写操作记录。
+
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 
 ```sh

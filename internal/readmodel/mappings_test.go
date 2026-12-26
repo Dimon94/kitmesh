@@ -1,6 +1,8 @@
 package readmodel_test
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -76,4 +78,77 @@ func TestMappingTargetsAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("映射副本替代了实际来源 %+v", got)
 	}
 	t.Logf("两处安装 %v，按来源和所选名称排序 %v，实际检出 %v", c.Installations, ids, targets[2].Checkouts)
+}
+
+func TestMappingTargetsWithUnreadableProjectOrigin(t *testing.T) {
+	l := testkit.New(t)
+	const body = "---\nname: release\ndescription: 示例\n---\n"
+	copyDir := filepath.Join(l.Home, ".codex", "skills", "release")
+	testkit.Write(t, filepath.Join(copyDir, "SKILL.md"), body)
+	good, broken := filepath.Join(l.Home, "local"), filepath.Join(l.Home, "broken")
+	var roots []p.RegisteredRoot
+	for _, dir := range []string{good, broken} {
+		testkit.Write(t, filepath.Join(dir, "SKILL.md"), body)
+		root, err := discovery.ProjectRoot(l.Home, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, root)
+	}
+	testkit.Repository(t, good, "")
+	testkit.Repository(t, broken, "https://example.invalid/org/broken.git")
+	testkit.Write(t, filepath.Join(broken, ".git", "config"), "[broken\n")
+	scan := discovery.ScanProjects(l.Home, roots).WithPersonal(discovery.Scan(discovery.Roots(l.Home), nil))
+	c := identity.Resolve(scan, p.Records{}, p.LocalEvidence{})
+	targets := readmodel.MappingTargets(c, p.CanonicalPath(copyDir))
+	if scan.Outcome != p.Partial || len(targets) != 1 || targets[0].ID != (p.SkillID{Source: p.SourceKey(good)}) {
+		t.Fatalf("候选应只包含已核实无 origin 的本地仓库，扫描问题 %v，候选 %+v", scan.Issues, targets)
+	}
+}
+
+func TestMappedProjectReaderKeepsBothHostEntrances(t *testing.T) {
+	for _, hosts := range [][2]p.Host{{p.Claude, p.Codex}, {p.Codex, p.Claude}} {
+		aliasHost, copyHost := hosts[0], hosts[1]
+		t.Run(string(aliasHost), func(t *testing.T) {
+			l := testkit.New(t)
+			project := filepath.Join(l.Home, "project")
+			source := filepath.Join(l.Home, ".agents", "skills", "book")
+			folders := map[p.Host]string{p.Claude: ".claude", p.Codex: ".codex"}
+			copyDir := filepath.Join(project, folders[copyHost], "skills", "release")
+			alias := filepath.Join(project, folders[aliasHost], "skills", "release")
+			const body = "---\nname: release\ndescription: 示例\n---\n"
+			testkit.Write(t, filepath.Join(source, "tools", "release", "SKILL.md"), body+"来源")
+			testkit.Repository(t, source, "")
+			testkit.Write(t, filepath.Join(copyDir, "SKILL.md"), body+"本地副本")
+			testkit.Write(t, filepath.Join(l.Home, ".claude.json"), fmt.Sprintf(`{"projects":{%q:true}}`, project))
+			if err := os.MkdirAll(filepath.Dir(alias), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(copyDir, alias); err != nil {
+				t.Fatal(err)
+			}
+			scan := discovery.ScanProjects(l.Home, nil).WithPersonal(discovery.Scan(discovery.Roots(l.Home), nil))
+			initial := identity.Resolve(scan, p.Records{}, p.LocalEvidence{})
+			if len(initial.BindableCopies) != 1 || initial.BindableCopies[0].AsFound != copyDir ||
+				len(readmodel.MappingTargets(initial, p.CanonicalPath(alias))) != 0 {
+				t.Fatalf("软链接进入了可绑定位置 %+v", initial.BindableCopies)
+			}
+			install := initial.BindableCopies[0]
+			id := p.SkillID{Source: p.SourceKey(source), RelativeDir: "tools/release"}
+			records := p.Records{Mappings: map[p.CanonicalPath]p.SkillID{install.Dir: id}}
+			c := identity.Resolve(scan, records, p.LocalEvidence{})
+			r, err := readmodel.Reader(c, install.RowID, "")
+			if err != nil || c.Mappings[install.Dir].State != p.Valid || r.ID != id || r.Path != filepath.Join(copyDir, "SKILL.md") ||
+				r.Text != body+"本地副本" || len(r.Installations) != 2 {
+				t.Fatalf("项目行未读取已绑定副本 %+v，映射 %v，错误 %v", r, c.Mappings, err)
+			}
+			for path, host := range map[string]p.Host{alias: aliasHost, copyDir: copyHost} {
+				if !slices.ContainsFunc(r.Installations, func(i p.Installation) bool {
+					return i.AsFound == path && i.Dir == install.Dir && slices.Equal(i.Hosts, []p.Host{host})
+				}) {
+					t.Fatalf("丢失 %s 的原见路径或宿主 %v", path, r.Installations)
+				}
+			}
+		})
+	}
 }

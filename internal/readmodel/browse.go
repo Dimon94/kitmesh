@@ -13,12 +13,24 @@ import (
 var _ p.Browse[Library] = Browse
 
 type Library struct {
-	Groups []Group
-	Count  int
+	Groups                      []Group
+	Count                       int
+	projectGroups, projectCount int
+}
+
+// Layer 只裁剪展示分组，保留 Catalog 中各工作树和安装的实际身份。
+func (lib Library) Layer(projects bool) Library {
+	split := len(lib.Groups) - lib.projectGroups
+	if projects {
+		lib.Groups, lib.Count = lib.Groups[split:], lib.projectCount
+		return lib
+	}
+	return Library{Groups: lib.Groups[:split], Count: lib.Count - lib.projectCount}
 }
 
 type Group struct {
 	ID                  p.GroupID
+	Workspace           p.CanonicalPath
 	Label               string
 	Expanded, Nested    bool
 	Repositories, Count int
@@ -58,15 +70,24 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 			}
 		}
 	}
+	projects := map[p.CanonicalPath][]Entry{}
 	accounts := map[string]map[string][]Entry{}
 	add := func(skill p.Skill) {
+		entry := Entry{Row: skill.Row, Hosts: hosts[skill.RowID]}
+		hit := matches(skill.Name) || matches(skill.Description)
+		if path := skill.Workspace; path != "" {
+			if catalog.Projects[path].Representative == path && (hit || matches(filepath.Base(string(path)))) {
+				projects[path] = append(projects[path], entry)
+			}
+			return
+		}
 		owner, label := repository(skill)
 		if accounts[owner] == nil {
 			accounts[owner] = map[string][]Entry{}
 		}
 		rows := accounts[owner][label]
-		if query == "" || matches(label) || matches(string(skill.ID.Source)) || matches(skill.Name) || matches(skill.Description) {
-			rows = append(rows, Entry{Row: skill.Row, Hosts: hosts[skill.RowID]})
+		if hit || matches(label) || matches(string(skill.ID.Source)) {
+			rows = append(rows, entry)
 		}
 		accounts[owner][label] = rows
 	}
@@ -79,6 +100,13 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 	group := func(prefix, label string) Group {
 		id := p.GroupID(prefix + label)
 		return Group{ID: id, Label: label, Expanded: query != "" || slices.Contains(expanded, id)}
+	}
+	setRows := func(g *Group, rows []Entry) {
+		g.Count = len(rows)
+		if g.Expanded {
+			slices.SortStableFunc(rows, func(a, b Entry) int { return cmp.Compare(a.Name, b.Name) })
+			g.Rows = rows
+		}
 	}
 	var lib Library
 	owners := slices.Sorted(maps.Keys(accounts))
@@ -95,12 +123,8 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 				continue
 			}
 			g := group("repo:", label)
-			g.Count = len(rows)
 			g.Nested = len(repos) > 1
-			if g.Expanded {
-				slices.SortStableFunc(rows, func(a, b Entry) int { return cmp.Compare(a.Name, b.Name) })
-				g.Rows = rows
-			}
+			setRows(&g, rows)
 			parent.Count += g.Count
 			children = append(children, g)
 		}
@@ -114,5 +138,16 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 		}
 		lib.Groups = append(lib.Groups, children...)
 	}
+	paths := slices.Sorted(maps.Keys(projects))
+	slices.SortStableFunc(paths, func(a, b p.CanonicalPath) int { return cmp.Compare(filepath.Base(string(a)), filepath.Base(string(b))) })
+	for _, path := range paths {
+		g := group("workspace:", string(path))
+		g.Workspace, g.Label = path, filepath.Base(string(path))
+		setRows(&g, projects[path])
+		lib.Groups = append(lib.Groups, g)
+		lib.projectCount += g.Count
+	}
+	lib.projectGroups = len(paths)
+	lib.Count += lib.projectCount
 	return lib
 }

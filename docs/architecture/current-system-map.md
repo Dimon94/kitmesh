@@ -24,6 +24,8 @@ repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://i
 
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。
 
+repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
+
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 
 ```sh

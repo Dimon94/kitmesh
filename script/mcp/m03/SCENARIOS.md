@@ -8,7 +8,7 @@
 | #282 | `internal/mcp/transport/` | `Open` 消费同一份已校验 `definition.Definition`。在同一次 `Session` 内使用 `ListTools`、`CallTool` 和 `Close`。 |
 | #283 | `script/mcp/m03/` | `samples` 生成合成单服务器输入。`start` 接收一个样本及调用者提供的隔离目录。`Endpoint.server` 返回实际的环回地址或隔离命令配置，`events` 提供内存观察，`close` 释放端点。 |
 
-每条调用路径使用新样本和新连接。`Endpoint.connection` 是本轮受控对端绑定的连接标识。`Event` 依次记录运行、连接、协议、列举、调用及结果。列举阶段汇总真实工具名，调用和结果用同一调用标识配对。失败事件带阶段和固定错误类别。`judge` 的 `Verdict` 是对外可存的脱敏结果，只含协议、阶段、匹配、次数和错误类别。合成变量值、挑战及原始响应留在内存。
+每条调用路径使用新样本和新连接。`Endpoint.connection` 是本轮受控对端绑定的连接标识。`Event` 依次记录运行、连接、协议、列举、调用及结果。列举阶段汇总真实工具名，调用和结果用同一调用标识配对。调用方从实际收到的结果构造 `Stage.RESULT`，再传给 `judge_receipt` 核对。同一工具的多条路径各自产生回执。`Verdict` 只记录协议、阶段、匹配、次数和错误类别。合成变量值、挑战及原始响应留在内存。
 
 ## S1–S8 对应的签版观察
 
@@ -23,4 +23,4 @@
 | S7 | 分阶段记录负向结果。拒绝错连接、错调用和旧挑战，修正后分别核对新会话与 stdio。 | #282、#283、#290 |
 | S8 | 不兼容时首写前指出宿主与字段，兼容后两端读回，无分配切换清掉旧分支字段。 | #281、#287、#288、#290 |
 
-仓库根目录运行 `go test -v ./internal/mcp/definition/... ./internal/mcp/transport/...` 和 `python3 -I -B -m unittest discover -s script/mcp/m03 -p check_contract.py -v`，将 HOME、配置和临时工作目录指向隔离目录。检查只使用合成输入及事件。真实连接和双路径回执归后续票验收。
+仓库根目录运行 `go test -v ./internal/mcp/definition/... ./internal/mcp/transport/...` 和 `python3 -I -B -m unittest discover -s script/mcp/m03 -p check_contract.py -v`，将 HOME、配置和临时工作目录指向隔离目录。Python 检查通过环回连接和受控 stdio 子进程读取合成回执。原生窗口和真实 Claude Code 双路径回执由 #290 验收。

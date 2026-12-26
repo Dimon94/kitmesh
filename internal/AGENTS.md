@@ -47,3 +47,17 @@
 - 运行 `go test -v ./internal/personal ./internal/testkit`。repo://internal/testkit/check_test.go 的 `TestCheckoutsAndControlledFetch` 经 Scan 和 Resolve 读回同源两根，并核对别名、HEAD 和跟踪引用。
 - repo://internal/testkit/check.go 的 `NewCheckouts(t)` 返回临时用户目录和本地上游。`NewTransport(f.Remote).Fetch` 只用文件协议。调用 `Pause(root)` 后等待开始信号，再释放该根。`Events()` 按发生顺序记录开始和结束。
 - `Digest` 取实际检出和 origin 的身份。`GitUpstream` 取分支上游，`Upstream` 仍指技能文件关联。检查失败或未完成时，空事件和空摘要均不表示成功。只有登记保存成功后才能发布新观察。
+
+## 按 #220 场景定位来源与安装入口
+
+#240 在 repo://internal/personal/source.go 定义共享值和调用签名。运行 `go test -v ./internal/personal ./internal/testkit -run Source`，由 repo://internal/personal/source_test.go 核对调用和读回状态，由 repo://internal/testkit/source_test.go 核对 repo://internal/testkit/source.go 的 `NewSource` 与 `SourceHosts`。下表列出各票的场景验收入口。
+
+| 票与模块 | 入口及读回 | 场景 |
+| --- | --- | --- |
+| #241 Git | `ParsePublic`、`StagePublic`、`Retain`、`Discard` 核对分支、完整检出和取消清理 | S1、S2、S3、S6、S15 |
+| #242 Discovery、Identity | `ScanSource`、`OriginalAt`、`Resolve` 核对原件、物理根和内容 | S1、S2、S4、S5、S6、S7、S15 |
+| #243 Host Profile | `Available` 核对可执行宿主、专属根、档位与共享读者 | S1、S4、S5、S8、S10、S11、S12、S13、S15 |
+| #244 Registry | `RegisterOriginals`、`Commit`、`Load` 核对仅入库、主张、升级与失败保全 | S4、S5、S9、S10、S11、S13 |
+| #245 Projection、Skill Index | `PreviewInstallation`、`Install`、`InspectInstallation` 核对目标、入口、资源、索引和规则 | S1、S5、S7、S8、S10、S11、S12、S13、S14、S15 |
+| #246 主窗口 | `PreviewSource`、`PreviewRetained`、`CancelPreview`、`Model` 核对输入、候选与取消 | S1、S2、S3、S4、S5、S6、S7、S8、S10、S15 |
+| #247 主窗口 | `SelectInstall`、`ConfirmInstall`、`CancelPreview`、`Model` 核对确认、逐项结果、重开和补齐 | S1–S15 |

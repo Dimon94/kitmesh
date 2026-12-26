@@ -76,7 +76,7 @@ def linux_setup():
         subprocess.Popen(["xfce4-panel", "--disable-wm-check"])
         wait("StatusNotifierWatcher", lambda: watcher in run("busctl", "--user", "list"))
         assert panel_state()["IsStatusNotifierHostRegistered"]["data"]
-        print("面板", xwindows())
+        print("面板", xwindows(), run("xfconf-query", "-c", "xfce4-panel", "-lv"))
         capture("panel-before")
     else:
         assert watcher not in run("busctl", "--user", "list")
@@ -129,7 +129,8 @@ def windows_setup():
 
 
 def explorer_menu(action):
-    from pywinauto import keyboard
+    from ctypes import wintypes
+    from pywinauto import mouse
     user = ctypes.windll.user32
 
     def icon():
@@ -155,10 +156,19 @@ def explorer_menu(action):
     pid = ctypes.c_uint()
     user.GetWindowThreadProcessId(popup, ctypes.byref(pid))
     assert pid.value == process.pid
-    print("原生菜单", popup, pid.value, action)
-    keyboard.send_keys("{HOME}" if action == opening else "{END}")
+    menu = user.SendMessageW(popup, 0x01E1, 0, 0)
+    labels = []
+    for index in range(user.GetMenuItemCount(menu)):
+        title = ctypes.create_unicode_buffer(256)
+        user.GetMenuStringW(menu, index, title, len(title), 0x400)
+        labels.append(title.value)
+    print("原生菜单", popup, pid.value, labels, action)
+    rect = wintypes.RECT()
+    assert user.GetMenuItemRect(None, menu, labels.index(action), ctypes.byref(rect))
+    point = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+    mouse.move(coords=point)
     capture("explorer-open" if action == opening else "explorer-quit")
-    keyboard.send_keys("{ENTER}")
+    mouse.click(coords=point)
 
 
 def mac(command, reply=False):
@@ -226,6 +236,7 @@ def assert_focus(action, reading):
         current = state()
         if current["visible"] and current["focused"]:
             return current
+    print("操作后", state())
     print(action, "前置", wait("未恢复焦点", focused))
     if sys.platform == "linux":
         assert xid(process.pid) == window_id and int(run("xdotool", "getactivewindow")) == int(window_id, 16)

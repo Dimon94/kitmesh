@@ -4,6 +4,7 @@ export HOME="$XDG_RUNTIME_DIR/desktop" GDK_BACKEND=x11
 export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$XDG_CONFIG_HOME"
 if [[ "$SCENARIO" == panel ]]; then
+  dbus-update-activation-environment HOME XDG_CONFIG_HOME
   dpkg-query -W xfce4-panel libdbusmenu-gtk3-4
   dir="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
   mkdir -p "$dir"

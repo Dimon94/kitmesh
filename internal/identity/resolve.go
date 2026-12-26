@@ -13,6 +13,9 @@ import (
 var _ p.Resolve = Resolve
 
 func sourceKey(tree p.Worktree) p.SourceKey {
+	if tree.OriginUnreadable {
+		return ""
+	}
 	raw := strings.TrimSpace(tree.Origin)
 	local := p.SourceKey(tree.Root)
 	if !strings.Contains(raw, "://") {
@@ -78,6 +81,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 			continue
 		}
 		key := sourceKey(tree)
+		if key == "" {
+			continue
+		}
 		roots[tree.Root], sources[key] = key, true
 		c.Checkouts = append(c.Checkouts, p.Checkout{Root: tree.Root, Source: key})
 	}
@@ -108,6 +114,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 		if e.Workspace != "" {
 			if e.WorktreeRoot != "" && e.Projection == nil {
 				id := skillID(e, roots)
+				if id.Source == "" {
+					continue
+				}
 				checkout := p.Checkout{Source: id.Source, Root: e.WorktreeRoot}
 				if !slices.Contains(projectTargets[id], checkout) {
 					projectTargets[id] = append(projectTargets[id], checkout)
@@ -126,6 +135,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 			continue
 		}
 		id := skillID(target, roots)
+		if id.Source == "" {
+			continue
+		}
 		byDir[e.Dir], sources[id.Source] = id, true
 		i, exists := index[id]
 		if !exists {
@@ -157,6 +169,18 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 	}
 	c.Mappings = validateMappings(scan, records.Mappings, byDir, sources, index, projectTargets)
 
+	type projectLocation struct {
+		workspace, dir p.CanonicalPath
+	}
+	// 同一项目行的映射来自实际复制安装。软链接可以先出现，但只贡献自己的原见入口。
+	projectMapped := make(map[projectLocation]bool)
+	for _, e := range entries {
+		if e.Workspace != "" && c.Mappings[e.Dir].State == p.Valid {
+			if _, known := byDir[e.Dir]; isCopy(e, known) {
+				projectMapped[projectLocation{e.Workspace, e.Dir}] = true
+			}
+		}
+	}
 	type location struct {
 		workspace p.CanonicalPath
 		root      string
@@ -166,15 +190,18 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 	groups := make(map[p.RowID]bool)
 	for _, e := range entries {
 		loc := location{e.Workspace, e.Root, e.Dir}
-		if e.Original || seen[loc] {
+		id, known := byDir[e.Dir]
+		if seen[loc] || e.Original && known {
 			continue
 		}
-		seen[loc] = true
-		id, known := byDir[e.Dir]
+		if !e.Original {
+			seen[loc] = true
+		}
 		copyInstallation := isCopy(e, known)
 		mapping, claimed := c.Mappings[e.Dir]
 		if e.Workspace != "" && e.WorktreeRoot != "" {
-			id, known = skillID(e, roots), true
+			id = skillID(e, roots)
+			known = id.Source != ""
 		}
 		if marker := e.Projection; marker != nil {
 			id = marker.ID
@@ -192,6 +219,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 			if !groups[rowID] {
 				groups[rowID] = true
 				target := row(e, rowID, evidence)
+				if projectMapped[projectLocation{e.Workspace, e.Dir}] {
+					id, known = mapping.Target, true
+				}
 				if known {
 					checkouts := projectTargets[id]
 					if e.WorktreeRoot != "" {
@@ -203,9 +233,6 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 				} else {
 					c.Unattributed = append(c.Unattributed, target)
 				}
-			}
-			if len(e.Hosts) == 0 {
-				continue
 			}
 		} else if known {
 			i, ok := index[id]
@@ -224,6 +251,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 				groups[rowID] = true
 				c.Unattributed = append(c.Unattributed, row(e, rowID, evidence))
 			}
+		}
+		if e.Original || e.Workspace != "" && len(e.Hosts) == 0 {
+			continue
 		}
 		install := p.Installation{Workspace: e.Workspace, RowID: rowID, Name: e.Name, Root: e.Root, AsFound: e.AsFound, Dir: e.Dir, Hosts: e.Hosts}
 		c.Installations = append(c.Installations, install)

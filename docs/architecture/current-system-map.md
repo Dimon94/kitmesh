@@ -26,6 +26,8 @@ repo://internal/discovery/project.go 统一判定项目目录资格。repo://int
 
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
 
+`Resolve` 从同一轮扫描得出可绑定安装和旧映射的核实结果。repo://internal/readmodel/mappings.go 的 `MappingTargets` 按安装规范路径从完整目录列出候选。浏览范围、搜索和展示合组不改变映射资格。
+
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 
 ```sh

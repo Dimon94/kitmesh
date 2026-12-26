@@ -17,11 +17,17 @@ import (
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
-func fingerprint(dir string) (string, error) {
+func fingerprint(dir, boundary string) (string, error) {
 	var paths []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if boundary != "" && path == filepath.Join(dir, ".git") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if !d.IsDir() {
 			rel, err := filepath.Rel(dir, path)
@@ -57,6 +63,11 @@ func fingerprint(dir string) (string, error) {
 				return "", err
 			}
 		case info.Mode()&os.ModeSymlink != 0:
+			if boundary != "" {
+				if err := sourceLink(path, boundary); err != nil {
+					return "", &os.PathError{Op: "核对链接", Path: path, Err: err}
+				}
+			}
 			target, err := os.Readlink(path)
 			if err != nil {
 				return "", err

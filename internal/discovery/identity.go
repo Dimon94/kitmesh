@@ -32,14 +32,15 @@ func markdownID(path string) (personal.FileID, error) {
 	return openedID(file, nil)
 }
 
+var anchorEpoch = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+
 func openedID(file *os.File, anchor *personal.DirectoryAnchor) (personal.FileID, error) {
 	volume, inode, created, err := fileIdentity(file, anchor != nil)
 	if err != nil {
 		return "", err
 	}
 	if anchor != nil {
-		epoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-		if anchor.Volume != volume || anchor.Inode != inode || anchor.Created != created.Sub(epoch).Seconds() {
+		if anchor.Volume != volume || anchor.Inode != inode || anchor.Created != created.Sub(anchorEpoch).Seconds() {
 			return "", errors.New("目录与登记的原件不符。请恢复原件后重新扫描。")
 		}
 	}

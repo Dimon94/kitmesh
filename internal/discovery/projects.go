@@ -72,8 +72,9 @@ func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
 			r.seen = make(map[p.FileID]bool)
 			r.visit(r.root.Path, os.ModeDir, "", 0)
 		}
+		entryDepth := 0
 		if len(candidates[workspace].Hosts) == 0 {
-			continue
+			entryDepth = 2
 		}
 		for _, folder := range folders {
 			path := filepath.Join(string(workspace), folder, "skills")
@@ -90,7 +91,7 @@ func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
 			}
 			r.root = p.PersonalRoot{Path: path, Hosts: projectFolders[folder]}
 			r.seen = make(map[p.FileID]bool)
-			r.visit(path, info.Mode(), "", 0)
+			r.visit(path, info.Mode(), "", entryDepth)
 		}
 	}
 	s.selectProjects(candidates)
@@ -116,7 +117,7 @@ func (r *rootScan) enterProject(path, dir string, depth int, isLink bool) bool {
 		r.issue(path, "项目扫描已达到 10 层深度上限。请单独添加更深的项目文件夹。")
 		return false
 	}
-	if isLink || depth == 0 && dir != path {
+	if isLink || path == r.root.Path && dir != path {
 		if _, err := ProjectRoot(r.home, path); err != nil {
 			r.issue(path, err.Error())
 			return false
@@ -134,9 +135,8 @@ func (r *rootScan) enterProject(path, dir string, depth int, isLink bool) bool {
 	folder := filepath.Dir(path)
 	hosts := projectFolders[filepath.Base(folder)]
 	if filepath.Base(path) == "skills" && hosts != nil {
-		// 宿主入口独立扫描一次，手动遍历可能在根 SKILL.md 处停止。
-		if len(r.projects[r.workspace].Hosts) > 0 && filepath.Dir(folder) == string(r.workspace) {
-			return false
+		if filepath.Dir(folder) == string(r.workspace) {
+			return path == r.root.Path
 		}
 		r.root = p.PersonalRoot{Path: path, Hosts: hosts}
 		r.seen = make(map[p.FileID]bool)

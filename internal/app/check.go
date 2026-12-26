@@ -252,6 +252,28 @@ func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 	}
 }
 
+// 已发布的错误不再进入桌面队列。只对同一检出且未换槽的项保留失败，不重复计数。
+func (v *CheckView) resumeCheck(next Scan, previous SkillReadModel) {
+	v.Progress = previous.Progress
+	for _, c := range next.Catalog.Checkouts {
+		root := c.Root
+		err := previous.Errors[root]
+		if err == nil || previous.Records.Observations[root] != next.Records.Observations[root] {
+			continue
+		}
+		before := previous.ByRoot[root]
+		now, ok := v.ByRoot[root]
+		if !ok || before.Facts.Identity != now.Facts.Identity || before.Facts.Upstream != now.Facts.Upstream {
+			continue
+		}
+		if v.Errors == nil {
+			v.Errors = make(map[p.CanonicalPath]error)
+		}
+		v.Errors[root] = err
+		v.ByRoot[root] = eligibility.Evaluate(c, now.Facts, before.Last)
+	}
+}
+
 // reuseCheck 只沿用已发布的历史和摘要。副本以本轮扫描和本地完整目录为准。
 func (v *CheckView) reuseCheck(s Scan, previous CheckView) {
 	if v.CheckBlocked != "" {

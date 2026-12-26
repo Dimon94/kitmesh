@@ -30,6 +30,14 @@
 - repo://internal/registry/registry.go 保留已知字节，按来源版本读回。提交检测到外部漂移或替换后未确认持久化时，须重新 `Load` 再选择。repo://internal/registry/replace_unix.go 在替换后同步目录，repo://internal/registry/replace_windows.go 执行同卷写穿替换。
 - 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
 
+## 项目发现、展示代表与实际检出
+
+- repo://internal/discovery/records.go 只读取 Claude Code 的 `projects` 和 Codex 项目表头。repo://internal/discovery/projects.go 的 `ScanProjects(home, records.ProjectRoots)` 返回 `ProjectScan`。`Sources` 按 Claude Code、Codex 记录文件位置和缺失情况。`Manual` 与登记同序，`Missing` 表示本次无法使用。`Warnings` 包括预期排除与缺少两份记录的提示。失联、读取失败和深度截断进入 `Issues`，使扫描不完整。
+- 同一次 `Load` 后，执行 `projects := discovery.ScanProjects(home, records.ProjectRoots)` 和 `scan := projects.WithPersonal(discovery.Scan(discovery.Roots(home), records.Originals))`。将 `scan` 传给 `identity.ReadEvidence(locations, scan, records)` 与 `identity.Resolve(scan, records, evidence)`。保留 `projects` 供设置读取。合并结果的 `Roots` 仍为个人目录报告。
+- repo://internal/identity/resolve.go 按实际工作区和技能目录形成项目行。浏览和搜索遍历 `Catalog.Skills` 与 `Catalog.Unattributed`。`Row.Workspace == ""` 为个人。项目仅展示 `catalog.Projects[row.Workspace].Representative == row.Workspace` 的行。`Project.Hosts` 表示记录来源，`Installation.Hosts` 表示实际宿主入口。纯源码没有安装。用 `Reader(catalog, row.RowID, "")` 按 `Dir`、`DirectoryID` 打开原文。
+- 检查范围取 `Catalog.Checkouts`。按 `Skill.ID` 汇集所有行的 `Skill.Checkouts`，按 `Root` 去重，包含非展示工作树。同一身份可以对应多个阅读行。
+- 运行 `go test -v ./internal/discovery ./internal/identity`。repo://internal/discovery/projects_test.go 验证宿主、登记、遍历与共享入口。repo://internal/identity/projects_test.go 核对真实主树、链接树、独立克隆、子项目和跨层同名原文。
+
 ## 主窗口、阅读器与读模型
 
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。

@@ -25,7 +25,7 @@
 
 ## 手动项目和逐检出观察
 
-- repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 返回原见路径和规范路径。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。
+- repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。
 - 同一用户会话共用一个 `registry.New(locations)` 实例。先 `Load()`，再用 repo://internal/registry/commit.go 的 `Commit(change)` 提交 `AddProject(root)`、`RemoveProject(path)` 或 `PutObservation(value)`。移除只认手动项。检查方先核对身份，按 `CheckoutRoot` 交单槽观察。完成时间按旧格式存 UTC 整秒。
 - repo://internal/registry/registry.go 保留已知字节，按来源版本读回。提交检测到外部漂移或替换后未确认持久化时，须重新 `Load` 再选择。repo://internal/registry/replace_unix.go 在替换后同步目录，repo://internal/registry/replace_windows.go 执行同卷写穿替换。
 - 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
@@ -39,6 +39,11 @@
 - 运行 `go test -v ./internal/discovery ./internal/identity`。repo://internal/discovery/projects_test.go 验证宿主、登记、遍历与共享入口。repo://internal/identity/projects_test.go 核对真实主树、链接树、独立克隆、子项目和跨层同名原文。
 
 ## 主窗口、阅读器与读模型
+
+- #219 在 repo://internal/app/app.go 的 `Open` 创建会话唯一的 Registry。`Rescan` 先 Load，`AddProject` 和 `RemoveProject` 只在 Commit 成功后用返回记录刷新。扫描回传只替换当前模型的 `Scan` 和加载状态，调用 `publish` 更新同一 Signal。后续检查从同一 App 取完整 Catalog，不从列表推断检查范围。
+- `SelectScope` 保留用户选择。初始层由 `ActiveScope` 判定。`Browse` 按工作区挑选代表行，`Library.Layer` 返回该层分组和计数。搜索跨层，清空后恢复选择和展开项。repo://cmd/kitmesh/settings.go 用 `readmodel.AutomaticProjects` 按实际工作区列出自动来源和技能数，另列手动登记和读取问题。选择目录或输入完整路径后提交，失败可重新读取。
+- repo://internal/app/projects_test.go 经 App 验证工作树选择、只读、拒写与重开。repo://internal/app/app_test.go 另验旧版增删和接管。repo://script/verify_desktop.py 复跑 #215 S11、S12，按语义读取范围、同名原文与错误，重启后对照手动清单、宿主记录、项目内容和 Git 状态。
+
 
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。
 - repo://internal/readmodel/browse.go 的 `Browse` 按完整目录确定账号层级，按命中行计数。搜索期间忽略折叠，清空后恢复。repo://internal/readmodel/browse_test.go 核对 S9。

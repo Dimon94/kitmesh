@@ -35,6 +35,7 @@
 ## 项目发现、展示代表与实际检出
 
 - repo://internal/discovery/records.go 只读取 Claude Code 的 `projects` 和 Codex 项目表头。repo://internal/discovery/projects.go 的 `ScanProjects(home, records.ProjectRoots)` 返回 `ProjectScan`。`Sources` 按 Claude Code、Codex 记录文件位置和缺失情况。`Manual` 与登记同序，`Missing` 表示本次无法使用。`Warnings` 包括预期排除与缺少两份记录的提示。失联、读取失败和深度截断进入 `Issues`，使扫描不完整。
+- Codex 项目表头逐段读取键。同一键序列的重复声明或缺少键段使该来源进入 `Issues`。任一来源登记的项目都独立扫描七种宿主安装入口。纯手动项目从项目根计十层，根技能与宿主安装可并存。
 - 同一次 `Load` 后，执行 `projects := discovery.ScanProjects(home, records.ProjectRoots)` 和 `scan := projects.WithPersonal(discovery.Scan(discovery.Roots(home), records.Originals))`。将 `scan` 传给 `identity.ReadEvidence(locations, scan, records)` 与 `identity.Resolve(scan, records, evidence)`。保留 `projects` 供设置读取。合并结果的 `Roots` 仍为个人目录报告。
 - repo://internal/identity/resolve.go 按实际工作区和技能目录形成项目行。浏览和搜索遍历 `Catalog.Skills` 与 `Catalog.Unattributed`。`Row.Workspace == ""` 为个人。项目仅展示 `catalog.Projects[row.Workspace].Representative == row.Workspace` 的行。`Project.Hosts` 表示记录来源，`Installation.Hosts` 表示实际宿主入口。纯源码没有安装。用 `Reader(catalog, row.RowID, "")` 按 `Dir`、`DirectoryID` 打开原文。
 - 检查范围取 `Catalog.Checkouts`。按 `Skill.ID` 汇集所有行的 `Skill.Checkouts`，按 `Root` 去重，包含非展示工作树。同一身份可以对应多个阅读行。

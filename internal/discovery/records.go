@@ -112,16 +112,16 @@ func codexProjects(data []byte) ([]string, error) {
 		if !ok || (table != "projects" && table != "'projects'" && table != `"projects"`) {
 			continue
 		}
-		path, suffix, err := projectPathKey(strings.TrimSpace(rest))
+		path, suffix, err := projectTableKey(rest)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 行项目路径格式有误。", n+1)
+			return nil, fmt.Errorf("第 %d 行项目路径格式有误。%w", n+1, err)
 		}
+		keyParts := [2]string{path, suffix}
+		if defined[keyParts] {
+			return nil, fmt.Errorf("第 %d 行重复定义项目表。", n+1)
+		}
+		defined[keyParts] = true
 		if filepath.IsAbs(path) {
-			key := [2]string{path, suffix}
-			if defined[key] {
-				return nil, fmt.Errorf("第 %d 行重复定义项目表。", n+1)
-			}
-			defined[key] = true
 			paths = append(paths, path)
 		}
 	}
@@ -179,23 +179,41 @@ func quotedKey(text string) (string, error) {
 	return "", errors.New("缺少引号")
 }
 
-var bareProjectKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+(?:\s*\.|$)`)
+var bareProjectKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+`)
 
-func projectPathKey(text string) (string, string, error) {
-	if bareProjectKey.MatchString(text) {
-		return "", "", nil
-	}
-	key, err := quotedKey(text)
+func projectTableKey(text string) (string, string, error) {
+	path, tail, err := projectKeySegment(text)
 	if err != nil {
 		return "", "", err
 	}
-	tail := strings.TrimSpace(text[len(key):])
-	if tail != "" && (!strings.HasPrefix(tail, ".") || strings.HasSuffix(tail, ".")) {
-		return "", "", errors.New("项目路径尾部有误")
+	var suffix strings.Builder
+	for tail != "" {
+		if tail[0] != '.' {
+			return "", "", errors.New("项目表键之间缺少点。")
+		}
+		var key string
+		key, tail, err = projectKeySegment(tail[1:])
+		if err != nil {
+			return "", "", errors.New("点后缺少有效的项目表键。")
+		}
+		suffix.WriteString(strconv.Quote(key))
 	}
-	if key[0] == '\'' {
-		return key[1 : len(key)-1], tail, nil
+	return path, suffix.String(), nil
+}
+
+func projectKeySegment(text string) (string, string, error) {
+	text = strings.Trim(text, " \t")
+	if key := bareProjectKey.FindString(text); key != "" {
+		return key, strings.TrimLeft(text[len(key):], " \t"), nil
 	}
-	path, err := strconv.Unquote(key)
-	return path, tail, err
+	quoted, err := quotedKey(text)
+	if err != nil {
+		return "", "", err
+	}
+	tail := strings.TrimLeft(text[len(quoted):], " \t")
+	if quoted[0] == '\'' {
+		return quoted[1 : len(quoted)-1], tail, nil
+	}
+	key, err := strconv.Unquote(quoted)
+	return key, tail, err
 }

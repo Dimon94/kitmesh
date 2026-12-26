@@ -16,11 +16,12 @@ import (
 )
 
 type Registry struct {
-	mu      sync.Mutex
-	path    string
-	loaded  bool
-	known   []byte
-	replace func(from, to string) (bool, error)
+	mu           sync.Mutex
+	path         string
+	loaded       bool
+	known        []byte
+	observations map[personal.CanonicalPath]personal.Observation
+	replace      func(from, to string) (bool, error)
 }
 
 var _ personal.Registry = (*Registry)(nil)
@@ -76,8 +77,19 @@ func (r *Registry) Load() (personal.Records, error) {
 			return personal.Records{}, err
 		}
 	}
-	r.known, r.loaded = data, true
+	r.known, r.loaded, r.observations = data, true, records.Observations
 	return records, nil
+}
+
+// Observation 返回最近一次成功读取或提交的槽，失去写入依据后不再沿用旧值。
+func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loaded {
+		return personal.Observation{}, false
+	}
+	value, ok := r.observations[root]
+	return value, ok
 }
 
 func (r *Registry) read() ([]byte, error) {

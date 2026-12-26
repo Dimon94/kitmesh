@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -77,7 +78,7 @@ type App struct {
 	post                             func(func())
 	now                              func() time.Time
 	windowOpen, pendingOpen, exiting bool
-	inFlight                         *operation
+	inFlight, scanning               *operation
 	afterScan                        []func()
 }
 
@@ -96,15 +97,16 @@ func Open(locations p.Locations) *App {
 
 func (a *App) Model() SkillReadModel { return a.model.Get() }
 
-func (a *App) scan(records p.Records, err error) Scan {
+func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
+	records, err := load()
 	if err != nil {
 		return Scan{Blocked: err}
 	}
 	locations := a.locations
-	projects := discovery.ScanProjects(locations.Home, records.ProjectRoots)
-	personal := discovery.Scan(discovery.Roots(locations.Home), records.Originals)
+	projects := discovery.ScanProjectsContext(ctx, locations.Home, records.ProjectRoots)
+	personal := discovery.ScanContext(ctx, discovery.Roots(locations.Home), records.Originals)
 	result := projects.WithPersonal(personal)
-	evidence := identity.ReadEvidence(locations, result, records)
+	evidence := identity.ReadEvidenceContext(ctx, locations, result, records)
 	catalog := identity.Resolve(result, records, evidence)
 	issues := append(personal.Issues, evidence.Issues...)
 	for path, mapping := range catalog.Mappings {
@@ -121,7 +123,7 @@ func (a *App) Rescan() {
 	if m.Loading || m.Reader != nil {
 		return
 	}
-	a.refresh(func() Scan { return a.scan(a.registry.Load()) })
+	a.refresh(a.registry.Load)
 }
 
 func (a *App) AddProject(path string) error {
@@ -145,18 +147,21 @@ func (a *App) commitProject(change registry.Change) error {
 	if err != nil {
 		return err
 	}
-	a.refresh(func() Scan { return a.scan(records, nil) })
+	a.refresh(func() (p.Records, error) { return records, nil })
 	return nil
 }
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
-func (a *App) refresh(scan func() Scan) {
+func (a *App) refresh(load func() (p.Records, error)) {
 	publish := func(next Scan, view CheckView) {
 		if a.exiting {
 			return
 		}
 		m := a.model.Peek()
 		m.Loading, m.Scan = false, next
+		if a.inFlight != nil {
+			a.inFlight.rescanned = true
+		}
 		view.Progress = m.Progress
 		m.CheckView = view
 		a.publish(m)
@@ -167,17 +172,28 @@ func (a *App) refresh(scan func() Scan) {
 		a.checkOnOpen()
 	}
 	if a.post == nil {
-		next := scan()
-		publish(next, a.inspect(next))
+		ctx := context.Background()
+		next := a.scan(ctx, load)
+		publish(next, a.inspect(ctx, next))
 		return
 	}
 	m := a.model.Peek()
 	m.Loading = true
 	a.model.Set(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	op := &operation{cancel: cancel, done: make(chan struct{})}
+	a.scanning = op
 	go func() {
-		next := scan()
-		view := a.inspect(next)
-		a.post(func() { publish(next, view) })
+		defer close(op.done)
+		defer cancel()
+		next := a.scan(ctx, load)
+		view := a.inspect(ctx, next)
+		if ctx.Err() == nil {
+			a.post(func() {
+				a.scanning = nil
+				publish(next, view)
+			})
+		}
 	}()
 }
 

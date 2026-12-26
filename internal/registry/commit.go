@@ -187,7 +187,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	if err := r.save(data); err != nil {
 		return empty, err
 	}
-	r.known = data
+	r.known, r.observations = data, records.Observations
 	return records, nil
 }
 

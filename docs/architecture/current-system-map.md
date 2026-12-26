@@ -22,6 +22,10 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败保留原选择。登记受限时仅发布错误。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
 
+repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。
+
+repo://internal/legacyresidue 独占旧版宿主残留检查和已披露的 Pi 独占文件卸载。共享配置及其备份只给出手动处理指引。入口和验证见 repo://internal/AGENTS.md 的「旧版宿主残留」。
+
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。
 
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
@@ -30,7 +34,9 @@ repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记�
 
 repo://cmd/kitmesh/mapping.go 按安装位置打开选择面板，KitMesh 菜单独立列出全部来源映射。repo://internal/app/mapping.go 的 `CreateMapping` 用已加载的登记重新发现安装和目标，`RemoveMapping` 只核对展示时的安装规范路径和旧目标。登记实际变更后，App 通过 repo://internal/audit/audit.go 的同一 Audit 追加一次历史，与检查共用文件、串行写入和留存规则。历史失败不回滚登记。App 用提交返回的记录在本地重扫。个人和项目联合扫描不完整时只显示尚未核实。映射不启动检查、接管或更新。
 
-repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。Eligibility 以实时身份和跟踪版本判断候选，Identity 单独核对受管副本。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。关闭窗口停止新检查，实际退出取消并等待在途检查。检查只读取候选，不修改本地技能或执行更新。
+repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。重扫后 App 按 Registry 当前槽合并观察，Eligibility 以实时身份和跟踪版本判断候选，Identity 按当前关联重新核对受管副本的完整目录。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。检查不修改本地技能或执行更新。
+
+关闭窗口停止发起新检查。实际退出时，App 取消并等待扫描和检查结束。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
 
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 

@@ -11,8 +11,12 @@ func currentObservation(c p.Checkout, f p.Facts, last *p.Observation) *p.Observa
 	id := f.Identity
 	if last == nil || id.CheckoutRoot != c.Root || id.NormalizedRemoteURL != string(c.Source) ||
 		f.Upstream.NormalizedRemoteURL != id.NormalizedRemoteURL ||
-		last.CheckoutRoot != id.CheckoutRoot || last.CommonDirID != id.CommonDirID ||
+		last.CheckoutRoot != id.CheckoutRoot ||
 		last.NormalizedRemoteURL != id.NormalizedRemoteURL || last.Branch != id.Branch || last.UpstreamRef != id.UpstreamRef {
+		return nil
+	}
+	// 原 v3 观察使用规范公共目录路径。新观察和本轮目标使用物理标识。
+	if last.CommonDirID != id.CommonDirID && (f.CommonDir == "" || last.CommonDirID != string(f.CommonDir)) {
 		return nil
 	}
 	if last.Succeeded && (f.TrackingSHA == "" || last.RemoteTipSHA != f.TrackingSHA) {

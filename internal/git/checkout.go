@@ -92,6 +92,14 @@ func (r repository) inspect(ctx context.Context, f *p.Facts) error {
 			return err
 		}
 	}
+	if !f.Dirty {
+		// 手动提交冲突解决会清除 CHERRY_PICK_HEAD，拣选序列仍在 todo。
+		todo, err := os.ReadFile(filepath.Join(dir, "sequencer", "todo"))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		f.Dirty = strings.HasPrefix(string(todo), "pick ")
+	}
 	status, err := r.run(ctx, local, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
 		return err

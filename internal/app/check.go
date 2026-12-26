@@ -26,11 +26,13 @@ type CheckView struct {
 	CheckBlocked string
 	Errors       map[p.CanonicalPath]error
 	HistoryError error
+	inspectedAt  map[p.CanonicalPath]time.Time
 }
 
 type operation struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	rescanned bool
 }
 
 func (m SkillReadModel) LastChecked() time.Time {
@@ -50,7 +52,15 @@ func (m SkillReadModel) Candidates() []p.Candidate {
 	return eligibility.Candidates(m.Outcome, m.Catalog, m.ByRoot)
 }
 
-func (a *App) inspect(s Scan) CheckView {
+// 以每根读取 Git 事实的顺序合并，登记保存和桌面投递都可能延迟。
+func (a *App) inspector(at map[p.CanonicalPath]time.Time) p.Inspect {
+	return func(ctx context.Context, c p.Checkout) (p.Facts, error) {
+		at[c.Root] = time.Now()
+		return a.git.Inspect(ctx, c)
+	}
+}
+
+func (a *App) inspect(ctx context.Context, s Scan) CheckView {
 	var v CheckView
 	if s.Blocked != nil {
 		v.CheckBlocked = s.Blocked.Error()
@@ -65,8 +75,13 @@ func (a *App) inspect(s Scan) CheckView {
 		return v
 	}
 	v.ByRoot = make(map[p.CanonicalPath]p.Assessment)
+	v.inspectedAt = make(map[p.CanonicalPath]time.Time)
+	inspect := a.inspector(v.inspectedAt)
 	for _, c := range s.Catalog.Checkouts {
-		f, _ := a.git.Inspect(context.Background(), c)
+		if ctx.Err() != nil {
+			break
+		}
+		f, _ := inspect(ctx, c)
 		var last *p.Observation
 		if o, ok := s.Records.Observations[c.Root]; ok {
 			last = &o
@@ -133,15 +148,21 @@ func (a *App) CheckNow() {
 	}
 	a.model.Set(m)
 	scope := p.Scope{Scan: m.Outcome, Catalog: m.Catalog, Records: m.Records}
-	runner := checkrun.New(a.git.Inspect, a.fetch, a.registry, a.audit.RecordCheckRun)
+	at := make(map[p.CanonicalPath]time.Time)
+	runner := checkrun.New(a.inspector(at), a.fetch, a.registry, a.audit.RecordCheckRun)
 	run := func() {
 		defer close(op.done)
 		defer cancel()
-		copies := a.compareCopies(ctx, m.Scan)
+		var copies copyBatch
 		runner.Check(ctx, scope, func(e p.Event) {
+			// 总数事件在所有检出身份绑定后发出，此时才可取回副本历史。
+			if e.Result == "" && e.Summary == nil {
+				copies = a.compareCopies(ctx, m.Scan)
+			}
+			inspected := at[e.Checkout.Root]
 			publish := func() {
 				if !a.exiting {
-					a.applyCheck(e, copies)
+					a.applyCheck(e, inspected, copies)
 				}
 			}
 			if a.post == nil {
@@ -165,44 +186,62 @@ func (a *App) CheckNow() {
 }
 
 // 回传只改当前 Signal 的检查字段和本项已保存的观察。重扫期间先等新范围发布。
-func (a *App) applyCheck(e p.Event, copies []p.CopyAssessment) {
+func (a *App) applyCheck(e p.Event, inspected time.Time, copies copyBatch) {
 	m := a.model.Peek()
 	if e.Summary != nil {
+		if m.CheckBlocked == "" {
+			m.Copies = copies.results
+			if a.inFlight.rescanned {
+				m.Copies = copies.compare(m.Scan)
+			}
+		}
 		a.inFlight = nil
 		m.Progress = nil
 		m.Summary, m.HistoryError = e.Summary, e.Err
-		if m.CheckBlocked == "" {
-			m.Copies = copies
-		}
 	} else {
 		progress := *m.Progress
 		progress.Total = e.Total
 		m.Progress = &progress
 		if e.Result != "" {
-			m.applyResult(e)
+			a.applyResult(&m, e, inspected)
 		}
 	}
 	a.model.Set(m)
 }
 
-func (m *SkillReadModel) applyResult(e p.Event) {
+func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 	root := e.Checkout.Root
 	m.Progress.Pending = maps.Clone(m.Progress.Pending)
 	delete(m.Progress.Pending, root)
 	if e.Result != p.CheckSkipped {
 		m.Progress.Completed++
 	}
+	// 逐根只接纳登记当前仍持有的提交。拒写保留旧槽，但不能沿用它的资格。
 	if e.Observation != nil && m.Blocked == nil {
-		records := make(map[p.CanonicalPath]p.Observation, len(m.Records.Observations)+1)
-		maps.Copy(records, m.Records.Observations)
-		records[root] = *e.Observation
-		m.Records.Observations = records
+		current, ok := a.registry.Observation(root)
+		if !ok {
+			e.Observation = nil
+		} else if current != *e.Observation {
+			return
+		} else if previous, exists := m.Records.Observations[root]; !exists || previous != current {
+			records := make(map[p.CanonicalPath]p.Observation, len(m.Records.Observations)+1)
+			maps.Copy(records, m.Records.Observations)
+			records[root] = current
+			m.Records.Observations = records
+		}
 	}
 	if m.CheckBlocked != "" || !slices.Contains(m.Catalog.Checkouts, e.Checkout) {
 		return
 	}
+	facts := e.Assessment.Facts
+	if m.inspectedAt[root].After(inspected) {
+		if e.Result == p.CheckSkipped {
+			return
+		}
+		facts = m.ByRoot[root].Facts
+	}
 	m.ByRoot = maps.Clone(m.ByRoot)
-	m.ByRoot[root] = e.Assessment
+	m.ByRoot[root] = eligibility.Evaluate(e.Checkout, facts, e.Observation)
 	if e.Err != nil {
 		errs := make(map[p.CanonicalPath]error, len(m.Errors)+1)
 		maps.Copy(errs, m.Errors)
@@ -211,9 +250,27 @@ func (m *SkillReadModel) applyResult(e p.Event) {
 	}
 }
 
-func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
+type copyBatch struct {
+	results []p.CopyAssessment
+	history map[p.SkillID]p.History
+}
+
+// 重扫后只对本批仍在库中的原件复用已有历史，按当前关联和完整目录重新判断。
+func (b copyBatch) compare(s Scan) []p.CopyAssessment {
+	var results []p.CopyAssessment
+	for _, record := range s.Records.Managed {
+		h, ok := b.history[record.ID]
+		if !ok || !slices.ContainsFunc(s.Catalog.Skills, func(skill p.Skill) bool { return skill.ID == record.ID }) {
+			continue
+		}
+		results = append(results, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
+	}
+	return results
+}
+
+func (a *App) compareCopies(ctx context.Context, s Scan) copyBatch {
 	histories := make(map[string]p.History)
-	var copies []p.CopyAssessment
+	copies := copyBatch{history: make(map[p.SkillID]p.History)}
 	for _, record := range s.Records.Managed {
 		if ctx.Err() != nil {
 			break
@@ -235,7 +292,8 @@ func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
 					histories[name] = h
 				}
 			}
-			copies = append(copies, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
+			copies.history[record.ID] = h
+			copies.results = append(copies.results, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
 			break
 		}
 	}
@@ -246,6 +304,9 @@ func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
 func (a *App) TerminateInFlight() {
 	a.WindowClosed()
 	a.exiting = true
+	if a.scanning != nil {
+		a.scanning.cancel()
+	}
 	if op := a.inFlight; op != nil {
 		op.cancel()
 		<-op.done
@@ -253,5 +314,9 @@ func (a *App) TerminateInFlight() {
 		m := a.model.Peek()
 		m.Progress = nil
 		a.model.Set(m)
+	}
+	if a.scanning != nil {
+		<-a.scanning.done
+		a.scanning = nil
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 func (db *registry) matches(c mcp.RegistrationChange) bool {
@@ -51,7 +52,7 @@ func (l *library) execute(db *registry, c mcp.RegistrationChange) (mcp.Snapshot,
 	var result mcp.HostFact
 	var err error
 	if c.Operation.RestoreOf != "" {
-		result, err = l.host.RestoreLastWrite(c.Operation)
+		result, err = l.host.RestoreLastWrite(personal.Claude, c.Operation)
 	} else {
 		request := mcp.PersonalChange{Target: p.Target}
 		if active(c.After) {
@@ -64,14 +65,14 @@ func (l *library) execute(db *registry, c mcp.RegistrationChange) (mcp.Snapshot,
 		p.ConfirmedNotWritten = result.Evidence == mcp.NotWritten && result.Target == p.Target
 	}
 	pending, fact := l.assess(db)
-	if err == nil && pending.Evidence == mcp.Written {
+	if err == nil && pending.Hosts[personal.Claude].Evidence == mcp.Written {
 		return l.complete(db, fact)
 	}
-	if err == nil && result.Evidence == mcp.NotWritten && pending.Evidence == mcp.NotWritten && p.matchesTarget(result) {
+	if err == nil && result.Evidence == mcp.NotWritten && pending.Hosts[personal.Claude].Evidence == mcp.NotWritten && p.matchesTarget(result) {
 		return l.complete(db, result)
 	}
 	if p.Problem == nil {
-		p.Problem = pending.Problem
+		p.Problem = pending.Hosts[personal.Claude].Problem
 	}
 	s := db.entries()
 	s.Pending = pending
@@ -95,7 +96,7 @@ func (p *intent) matchesTarget(f mcp.HostFact) bool {
 
 func (l *library) assess(db *registry) (*mcp.Pending, mcp.HostFact) {
 	p := db.Pending
-	pending := &mcp.Pending{Change: p.Change, Problem: p.Problem}
+	delivery := mcp.Delivery{Target: p.Target, Problem: p.Problem}
 	fact := mcp.HostFact{Evidence: mcp.NotWritten}
 	if p.Delivered && !p.ConfirmedNotWritten {
 		var err error
@@ -104,7 +105,7 @@ func (l *library) assess(db *registry) (*mcp.Pending, mcp.HostFact) {
 			fact.Evidence = mcp.WriteUnknown
 		}
 		if err != nil {
-			pending.Problem = hostProblem(err)
+			delivery.Problem = hostProblem(err)
 			if fact.Evidence != mcp.NotWritten {
 				fact.Evidence = mcp.WriteUnknown
 			}
@@ -113,32 +114,32 @@ func (l *library) assess(db *registry) (*mcp.Pending, mcp.HostFact) {
 			switch {
 			case !p.matchesTarget(fact):
 				fact.Evidence = mcp.WriteUnknown
-				pending.Problem = unverified()
+				delivery.Problem = unverified()
 			case !db.matches(p.Change):
 				fact.Evidence = mcp.WriteUnknown
-				pending.Problem = registrationChanged()
+				delivery.Problem = registrationChanged()
 			}
 		}
 	}
-	pending.Evidence = fact.Evidence
+	delivery.Evidence = fact.Evidence
 	switch fact.Evidence {
 	case mcp.NotWritten:
-		pending.Actions = []mcp.ResolutionKind{mcp.Cancel, mcp.Retry}
+		delivery.Actions = []mcp.ResolutionKind{mcp.Cancel, mcp.Retry}
 		if !db.matches(p.Change) {
-			pending.Actions = []mcp.ResolutionKind{mcp.Cancel}
-		} else if pending.Problem == nil {
-			pending.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置尚未写入。", Remedy: "请重试或取消本次操作。"}
+			delivery.Actions = []mcp.ResolutionKind{mcp.Cancel}
+		} else if delivery.Problem == nil {
+			delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置尚未写入。", Remedy: "请重试或取消本次操作。"}
 		}
 	case mcp.Written:
-		pending.Actions = []mcp.ResolutionKind{mcp.CompleteRegistration}
-		pending.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置已写入，资源库登记尚未完成。", Remedy: "请完成登记，无需再次写入个人配置。"}
+		delivery.Actions = []mcp.ResolutionKind{mcp.CompleteRegistration}
+		delivery.Problem = &mcp.Failure{Code: mcp.WriteFailed, Reason: "个人配置已写入，资源库登记尚未完成。", Remedy: "请完成登记，无需再次写入个人配置。"}
 	default:
-		pending.Actions = []mcp.ResolutionKind{mcp.KeepHost}
-		if pending.Problem == nil || pending.Problem.Code == mcp.WriteFailed {
-			pending.Problem = unverified()
+		delivery.Actions = []mcp.ResolutionKind{mcp.KeepHost}
+		if delivery.Problem == nil || delivery.Problem.Code == mcp.WriteFailed {
+			delivery.Problem = unverified()
 		}
 	}
-	return pending, fact
+	return &mcp.Pending{Change: p.Change, Hosts: map[mcp.AgentHost]mcp.Delivery{personal.Claude: delivery}}, fact
 }
 
 func (l *library) complete(db *registry, fact mcp.HostFact) (mcp.Snapshot, error) {

@@ -73,7 +73,7 @@ func TestSaveAcrossProcesses(t *testing.T) {
 	}
 	save(t, l, add("B", true))
 	s = read(t, library.New(loc, p))
-	if len(s.Entries) != 2 || s.Entries[0].Server.Name != "A" || s.Entries[1].Server.Name != "B" || s.Entries[1].HostState != mcp.Managed || p.writes != 1 {
+	if len(s.Entries) != 2 || s.Entries[0].Server.Name != "A" || s.Entries[1].Server.Name != "B" || s.Entries[1].Hosts[personal.Claude].State != mcp.Managed || p.writes != 1 {
 		t.Fatal("重试后应保留 A，且只写入一次 B")
 	}
 }
@@ -103,7 +103,7 @@ func TestStaleEditorAfterRestore(t *testing.T) {
 	before, personalFile := stat(registry), stat(host)
 	wrongVersion, wrongStatus := current, current
 	wrongVersion.Version--
-	wrongStatus.Unverified = true
+	wrongStatus.Hosts = map[mcp.AgentHost]mcp.HostStatus{personal.Claude: {Unverified: true}}
 	for _, change := range []mcp.Change{
 		edit(stale, "demo", "echo overwrite"), remove(stale),
 		action(mcp.Assign, stale), action(mcp.Revoke, stale), action(mcp.Pause, stale), action(mcp.Resume, stale),
@@ -118,7 +118,7 @@ func TestStaleEditorAfterRestore(t *testing.T) {
 		}
 	}
 	fresh := read(t, a).Entries[0]
-	if fresh.HostState != mcp.Managed || fresh.Server.Arguments[0] != "new" {
+	if fresh.Hosts[personal.Claude].State != mcp.Managed || fresh.Server.Arguments[0] != "new" {
 		t.Fatal("最新登记或个人入口被覆盖")
 	}
 	save(t, a, edit(fresh, "demo", "echo confirmed"))
@@ -154,7 +154,7 @@ func TestNullAssignments(t *testing.T) {
 		testkit.Write(t, path, raw)
 		l := library.New(loc, nil)
 		_, readErr := l.Read()
-		_, saveErr := l.Save(mcp.Change{Kind: mcp.Assign, ServerID: "x"})
+		_, saveErr := l.Save(mcp.Change{Kind: mcp.Assign, Host: personal.Claude, ServerID: "x"})
 		for _, err := range []error{readErr, saveErr} {
 			if failure(t, err, mcp.ReadFailed).Path != path {
 				t.Fatal("未指出分配表损坏的登记文件")

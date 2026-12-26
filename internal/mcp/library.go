@@ -47,20 +47,22 @@ const (
 )
 
 // Add 由 Library 分配 ID。其余操作必须携带列表行或编辑页打开时所见的 Before。
-// 登记已变化时返回 RegistrationChanged，不写待办或个人入口。
+// Assign、Revoke 必须指明一个 Host。登记已变化时返回 RegistrationChanged，
+// 不写待办或个人入口。
 type Change struct {
 	Kind     ChangeKind
 	ServerID string
 	Before   *Entry
 	Draft    Draft
+	Host     AgentHost
 }
 
 // CommandLine 用单引号或双引号保留空格和空参数。Windows 原样保留反斜杠，
 // 双引号内用两个连续双引号表示一个双引号。其他平台在单引号外用反斜杠转义下一字符。
-// Environment 每行保留 NAME=${VAR} 原文。Assigned 只用于新增时勾选 Claude Code。
+// Environment 每行保留 NAME=${VAR} 原文。Assigned 只用于新增，空集合表示仅入库。
 type Draft struct {
 	Name, CommandLine, Environment string
-	Assigned                       bool
+	Assigned                       map[AgentHost]struct{}
 }
 
 type ResolutionKind string
@@ -73,10 +75,12 @@ const (
 	Restore              ResolutionKind = "restore"
 )
 
-// Restore 指向上次写入，其余动作指向当前待办。Library 执行前重查。
+// Retry、CompleteRegistration 和 KeepHost 以 Host 和子操作定位交付。
+// Cancel 和 Restore 的 Operation 分别指向整笔待办和上次写入。Library 执行前重查。
 type Resolution struct {
 	Kind      ResolutionKind
 	Operation OperationID
+	Host      AgentHost
 }
 
 type Snapshot struct {
@@ -86,9 +90,13 @@ type Snapshot struct {
 }
 
 type Entry struct {
-	Server     LocalServer
-	Version    uint64
-	HostState  EntryState
+	Server  LocalServer
+	Version uint64
+	Hosts   map[AgentHost]HostStatus
+}
+
+type HostStatus struct {
+	State      EntryState
 	Unverified bool
 	Problem    *Failure
 }
@@ -97,10 +105,17 @@ type Entry struct {
 type RegistrationChange struct {
 	Operation     OperationID
 	Before, After *Entry
+	// LastWrite 按宿主记录每份实际替换的原请求，用于逐项核对恢复证据。
+	Targets map[AgentHost]PersonalTarget `json:",omitempty"`
 }
 
 type Pending struct {
-	Change   RegistrationChange
+	Change RegistrationChange
+	Hosts  map[AgentHost]Delivery
+}
+
+type Delivery struct {
+	Target   PersonalTarget
 	Evidence WriteEvidence
 	Actions  []ResolutionKind
 	Problem  *Failure

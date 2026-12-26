@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -137,7 +138,7 @@ func TestS9InterruptedApply(t *testing.T) {
 			} else {
 				inspectEvidence(t, f, c.Target, mcp.WriteUnknown)
 				q := New(f.loc)
-				if _, err := q.RestoreLastWrite(mcp.OperationID{ID: "restore", RestoreOf: "write"}); err == nil {
+				if _, err := q.RestoreLastWrite(personal.Claude, mcp.OperationID{ID: "restore", RestoreOf: "write"}); err == nil {
 					t.Fatal("恢复了归属未知的现场")
 				}
 				fact, err := q.Apply(request(f.target, "remove", nil))
@@ -173,7 +174,7 @@ func TestS10RestoreBytesOrAbsence(t *testing.T) {
 			current := apply(t, p, c)
 			op := mcp.OperationID{ID: "undo", RestoreOf: "write"}
 			current.Operation = op
-			fact, err := New(f.loc).RestoreLastWrite(op)
+			fact, err := New(f.loc).RestoreLastWrite(personal.Claude, op)
 			if err != nil || fact.Evidence != mcp.Written || fact.Target.Name != old.Name || fact.Target.Ownership != old.Ownership {
 				t.Fatalf("未恢复原目标 %v", err)
 			}
@@ -215,7 +216,7 @@ func TestS9S10RetryRestoreAfterRemovalDenied(t *testing.T) {
 		}
 		unlock = func() error { return os.Chmod(f.loc.Home, 0700) }
 	}
-	fact, err := New(f.loc).RestoreLastWrite(target.Operation)
+	fact, err := New(f.loc).RestoreLastWrite(personal.Claude, target.Operation)
 	if e := unlock(); e != nil {
 		t.Fatal(e)
 	}
@@ -226,7 +227,7 @@ func TestS9S10RetryRestoreAfterRemovalDenied(t *testing.T) {
 	inspectEvidence(t, f, target, mcp.NotWritten)
 
 	target.Operation.ID = "retry"
-	fact, err = New(f.loc).RestoreLastWrite(target.Operation)
+	fact, err = New(f.loc).RestoreLastWrite(personal.Claude, target.Operation)
 	if err != nil || fact.Evidence != mcp.Written || fact.State != mcp.Missing {
 		t.Fatalf("修复权限后重试恢复失败 %v", err)
 	}
@@ -268,7 +269,7 @@ func TestS10RejectMismatchedRestore(t *testing.T) {
 				}
 			}
 			oldSlot := read(t, slot)
-			fact, err := p.RestoreLastWrite(op)
+			fact, err := p.RestoreLastWrite(personal.Claude, op)
 			if err == nil || fact.Evidence != mcp.NotWritten || read(t, f.path) != raw || read(t, slot) != oldSlot {
 				t.Fatal("错误恢复或覆盖原件")
 			}
@@ -285,7 +286,7 @@ func TestS9S10InterruptedRestore(t *testing.T) {
 			p := New(f.loc).(*projection)
 			target := apply(t, p, request(f.target, "add", &f.server))
 			target.Operation = mcp.OperationID{ID: "undo", RestoreOf: "add"}
-			interrupt(t, p, point, func() { p.RestoreLastWrite(target.Operation) })
+			interrupt(t, p, point, func() { p.RestoreLastWrite(personal.Claude, target.Operation) })
 			if point == "replacing" {
 				assertHost(t, f, `{"mcpServers":{}}`, &f.server)
 			} else if _, err := os.Stat(f.path); !os.IsNotExist(err) {

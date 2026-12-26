@@ -24,9 +24,20 @@ func (p interrupt) Apply(c mcp.PersonalChange) (mcp.HostFact, error) {
 }
 
 type request struct {
-	Kind, ID  string
-	Draft     mcp.Draft
+	Kind, ID string
+	Draft    struct {
+		mcp.Draft
+		Assigned bool
+	}
 	Interrupt bool
+}
+
+type row struct {
+	Server     mcp.LocalServer
+	Version    uint64
+	HostState  mcp.EntryState
+	Unverified bool
+	Problem    *mcp.Failure
 }
 
 func main() {
@@ -53,9 +64,13 @@ func main() {
 		} else if s.LastWrite != nil {
 			op = s.LastWrite.Operation
 		}
-		s, err = api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: mcp.ResolutionKind(req.Kind), Operation: op}})
+		s, err = api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: mcp.ResolutionKind(req.Kind), Operation: op, Host: personal.Claude}})
 	default:
-		change := mcp.Change{Kind: mcp.ChangeKind(req.Kind), ServerID: req.ID, Draft: req.Draft}
+		draft := req.Draft.Draft
+		if req.Draft.Assigned {
+			draft.Assigned = map[mcp.AgentHost]struct{}{personal.Claude: {}}
+		}
+		change := mcp.Change{Kind: mcp.ChangeKind(req.Kind), ServerID: req.ID, Draft: draft, Host: personal.Claude}
 		if change.Kind != mcp.Add {
 			s, err = api.Reload()
 			// 宿主漂移时仍有登记，提交后由 Library 核对并记录未写原因。
@@ -72,18 +87,26 @@ func main() {
 		s, err = api.Submit(mcp.Action{Change: &change})
 	}
 	out := struct {
-		Entries []mcp.Entry
+		Entries []row
 		Restore bool
 		Actions []mcp.ResolutionKind
 		Failure *mcp.Failure
-	}{Entries: s.Entries, Restore: s.LastWrite != nil}
+	}{Restore: s.LastWrite != nil}
+	for _, entry := range s.Entries {
+		host := entry.Hosts[personal.Claude]
+		out.Entries = append(out.Entries, row{
+			Server: entry.Server, Version: entry.Version, HostState: host.State,
+			Unverified: host.Unverified, Problem: host.Problem,
+		})
+	}
 	if err != nil && !errors.As(err, &out.Failure) {
 		panic("面板未返回可识别的错误")
 	}
 	if s.Pending != nil {
-		out.Actions = s.Pending.Actions
+		delivery := s.Pending.Hosts[personal.Claude]
+		out.Actions = delivery.Actions
 		if err == nil {
-			out.Failure = s.Pending.Problem
+			out.Failure = delivery.Problem
 		}
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {

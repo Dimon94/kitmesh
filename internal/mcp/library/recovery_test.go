@@ -10,15 +10,16 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
+	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 func pending(t *testing.T, s mcp.Snapshot, ev mcp.WriteEvidence, kinds ...mcp.ResolutionKind) mcp.OperationID {
 	t.Helper()
-	if s.Pending == nil || s.LastWrite != nil || s.Pending.Evidence != ev || s.Pending.Problem == nil || len(s.Pending.Actions) != len(kinds) {
+	if s.Pending == nil || s.LastWrite != nil || s.Pending.Hosts[personal.Claude].Evidence != ev || s.Pending.Hosts[personal.Claude].Problem == nil || len(s.Pending.Hosts[personal.Claude].Actions) != len(kinds) {
 		t.Fatal("待办证据、问题或恢复入口不符")
 	}
 	for _, k := range kinds {
-		if !slices.Contains(s.Pending.Actions, k) {
+		if !slices.Contains(s.Pending.Hosts[personal.Claude].Actions, k) {
 			t.Fatalf("缺少 %s", k)
 		}
 	}
@@ -27,7 +28,7 @@ func pending(t *testing.T, s mcp.Snapshot, ev mcp.WriteEvidence, kinds ...mcp.Re
 
 func resolve(t *testing.T, l mcp.Library, kind mcp.ResolutionKind, op mcp.OperationID) mcp.Snapshot {
 	t.Helper()
-	s, err := l.Resolve(mcp.Resolution{Kind: kind, Operation: op})
+	s, err := l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: kind, Operation: op})
 	if err != nil || s.Pending != nil {
 		t.Fatalf("%s 未完成，%v", kind, err)
 	}
@@ -80,7 +81,7 @@ func TestS8S12HostChanges(t *testing.T) {
 				if code == mcp.ReadFailed || code == mcp.TargetChanged {
 					s, err := library.New(loc, p).Read()
 					failure(t, err, code)
-					if s.Entries[0].Problem == nil || s.Entries[0].HostState == mcp.Managed || p.writes != 1 {
+					if s.Entries[0].Hosts[personal.Claude].Problem == nil || s.Entries[0].Hosts[personal.Claude].State == mcp.Managed || p.writes != 1 {
 						t.Fatal("重开未报告宿主问题")
 					}
 				}
@@ -146,7 +147,7 @@ func TestS9IntentAndBackupFailure(t *testing.T) {
 	failure(t, err, mcp.BackupFailed)
 	l = library.New(loc, p)
 	op := pending(t, read(t, l), mcp.NotWritten, mcp.Cancel, mcp.Retry)
-	if _, err := l.Resolve(mcp.Resolution{Kind: mcp.CompleteRegistration, Operation: op}); err == nil {
+	if _, err := l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: mcp.CompleteRegistration, Operation: op}); err == nil {
 		t.Fatal("未写不应补记")
 	}
 	resolve(t, l, mcp.Cancel, op)
@@ -166,7 +167,7 @@ func TestS9PauseWithoutStageRecord(t *testing.T) {
 		op := pending(t, s, mcp.NotWritten, mcp.Cancel, mcp.Retry)
 		reopened := read(t, open())
 		if pending(t, reopened, mcp.NotWritten, mcp.Cancel, mcp.Retry) != op ||
-			*s.Pending.Problem != *cause || *reopened.Pending.Problem != *cause || p.writes != 1 {
+			*s.Pending.Hosts[personal.Claude].Problem != *cause || *reopened.Pending.Hosts[personal.Claude].Problem != *cause || p.writes != 1 {
 			t.Fatal("备份失败后丢失操作或原因，或改写了宿主")
 		}
 		if kind == mcp.Retry {
@@ -175,11 +176,11 @@ func TestS9PauseWithoutStageRecord(t *testing.T) {
 		resolve(t, open(), kind, op)
 		s = read(t, open())
 		e := s.Entries[0]
-		if s.Pending != nil || e.Server.ID != a.Server.ID || len(e.Server.Assignments) != 1 || e.Unverified {
+		if s.Pending != nil || e.Server.ID != a.Server.ID || len(e.Server.Assignments) != 1 || e.Hosts[personal.Claude].Unverified {
 			t.Fatal("处理待办后丢失原分配或仍需核实")
 		}
 		if kind == mcp.Cancel {
-			if !e.Server.Enabled || e.HostState != mcp.Managed || e.Version != a.Version || p.writes != 1 {
+			if !e.Server.Enabled || e.Hosts[personal.Claude].State != mcp.Managed || e.Version != a.Version || p.writes != 1 {
 				t.Fatal("取消改变了原登记或受管入口")
 			}
 		} else if e.Server.Enabled || len(p.keys) != 0 || p.writes != 2 {
@@ -218,11 +219,11 @@ func TestS9RegistrationAndReadbackFailure(t *testing.T) {
 				t.Fatal("补记未关联改名前的操作")
 			}
 			resolve(t, l, mcp.CompleteRegistration, op)
-			if _, err := l.Resolve(mcp.Resolution{Kind: mcp.CompleteRegistration, Operation: op}); err == nil {
+			if _, err := l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: mcp.CompleteRegistration, Operation: op}); err == nil {
 				t.Fatal("重复补记成功")
 			}
 			s = read(t, library.New(loc, p))
-			if s.Pending != nil || s.LastWrite.Operation != op || s.Entries[0].Server.Name != "new" || s.Entries[0].HostState != mcp.Managed || p.writes != 2 || p.attempts != 2 {
+			if s.Pending != nil || s.LastWrite.Operation != op || s.Entries[0].Server.Name != "new" || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || p.writes != 2 || p.attempts != 2 {
 				t.Fatal("未保存新归属或重写了宿主")
 			}
 		})
@@ -273,7 +274,7 @@ func TestS9UnknownNeverClaimsHost(t *testing.T) {
 			op := pending(t, read(t, l), mcp.WriteUnknown, mcp.KeepHost)
 			count := p.attempts
 			for _, k := range []mcp.ResolutionKind{mcp.CompleteRegistration, mcp.Cancel, mcp.Retry, mcp.Restore} {
-				if _, err := l.Resolve(mcp.Resolution{Kind: k, Operation: op}); err == nil {
+				if _, err := l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: k, Operation: op}); err == nil {
 					t.Fatal("未知证据开放了危险动作")
 				}
 			}
@@ -285,7 +286,7 @@ func TestS9UnknownNeverClaimsHost(t *testing.T) {
 			p.interrupted = ""
 			if existing {
 				a := s.Entries[0]
-				if !a.Unverified || !a.Server.Enabled || len(a.Server.Assignments) != 1 || a.Server.Arguments[0] != "blue sky" || a.HostState == mcp.Managed {
+				if !a.Hosts[personal.Claude].Unverified || !a.Server.Enabled || len(a.Server.Assignments) != 1 || a.Server.Arguments[0] != "blue sky" || a.Hosts[personal.Claude].State == mcp.Managed {
 					t.Fatal("未保留原定义和未核实状态")
 				}
 				if _, err := l.Save(remove(a)); err == nil || p.attempts != count {
@@ -293,7 +294,7 @@ func TestS9UnknownNeverClaimsHost(t *testing.T) {
 				}
 				delete(p.keys, "A")
 				s = save(t, l, action(mcp.Assign, a))
-				if s.Entries[0].Unverified || s.Entries[0].HostState != mcp.Managed || p.request.Ownership != "" {
+				if s.Entries[0].Hosts[personal.Claude].Unverified || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || p.request.Ownership != "" {
 					t.Fatal("空位未重新获得归属")
 				}
 			} else {
@@ -338,7 +339,7 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 			}
 			l = library.New(loc, p)
 			op := read(t, l).LastWrite.Operation
-			s, err := l.Resolve(mcp.Resolution{Kind: mcp.Restore, Operation: op})
+			s, err := l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: mcp.Restore, Operation: op})
 			switch scenario {
 			case "edit-A", "old-name", "host-drift":
 				if scenario == "host-drift" {
@@ -349,7 +350,7 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 						t.Fatal("登记不匹配仍向宿主交付恢复")
 					}
 				}
-				if s.Pending == nil || s.LastWrite != nil || s.Pending.Evidence != mcp.NotWritten {
+				if s.Pending == nil || s.LastWrite != nil || s.Pending.Hosts[personal.Claude].Evidence != mcp.NotWritten {
 					t.Fatal("拒绝恢复后无法取消")
 				}
 				resolve(t, l, mcp.Cancel, s.Pending.Change.Operation)
@@ -391,7 +392,7 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 				t.Fatal("未恢复原入口")
 			}
 			for _, e := range s.Entries {
-				if e.Server.ID == id && (e.Server.Name != "A" || !e.Server.Enabled || e.HostState != mcp.Managed || e.Version != a.Version) {
+				if e.Server.ID == id && (e.Server.Name != "A" || !e.Server.Enabled || e.Hosts[personal.Claude].State != mcp.Managed || e.Version != a.Version) {
 					t.Fatal("关联登记未回退")
 				}
 				if e.Server.ID == b.Server.ID && scenario == "edit-B" && e.Server.Command != "updated" {
@@ -419,7 +420,7 @@ func TestS9ChangedRegistrationBlocksCompletion(t *testing.T) {
 	if err := os.WriteFile(path, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err = l.Resolve(mcp.Resolution{Kind: mcp.CompleteRegistration, Operation: op})
+	s, err = l.Resolve(mcp.Resolution{Host: personal.Claude, Kind: mcp.CompleteRegistration, Operation: op})
 	failure(t, err, mcp.RegistrationChanged)
 	pending(t, s, mcp.WriteUnknown, mcp.KeepHost)
 	if s.Entries[0].Version != 9 || p.writes != 2 {
@@ -440,7 +441,7 @@ func TestS9ReassignAfterInterruptedResume(t *testing.T) {
 	p.interrupted = ""
 	s = save(t, l, action(mcp.Assign, s.Entries[0]))
 	s = save(t, l, action(mcp.Resume, s.Entries[0]))
-	if s.Entries[0].Unverified || p.request.Ownership != "" || s.Entries[0].HostState != mcp.Managed {
+	if s.Entries[0].Hosts[personal.Claude].Unverified || p.request.Ownership != "" || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed {
 		t.Fatal("暂停中的未核实条目无法重新分配空位")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
+	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -85,7 +86,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	check := func(name string) mcp.LocalServer {
 		t.Helper()
 		state := read()
-		if len(state.Entries) != 1 || state.Entries[0].HostState != mcp.Managed {
+		if len(state.Entries) != 1 || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed {
 			t.Fatal("未读回受管个人入口")
 		}
 		server := state.Entries[0].Server
@@ -135,7 +136,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	}
 	click("分配给 Claude Code · green")
 	click("启用 green")
-	if read().Entries[0].HostState != mcp.Missing || view.Checked("分配给 Claude Code · green") {
+	if read().Entries[0].Hosts[personal.Claude].State != mcp.Missing || view.Checked("分配给 Claude Code · green") {
 		t.Fatal("恢复错误地重建了已撤回的入口")
 	}
 	click("编辑 green")
@@ -144,11 +145,11 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		t.Fatal("未说明只移除登记")
 	}
 	other := library.New(loc, projection.New(loc))
-	if _, err := other.Save(mcp.Change{Kind: mcp.Assign, ServerID: id, Before: &read().Entries[0]}); err != nil {
+	if _, err := other.Save(mcp.Change{Kind: mcp.Assign, Host: personal.Claude, ServerID: id, Before: &read().Entries[0]}); err != nil {
 		t.Fatal(err)
 	}
 	click("确认移除")
-	if state := read(); len(state.Entries) != 1 || state.Entries[0].HostState != mcp.Managed || state.Pending != nil {
+	if state := read(); len(state.Entries) != 1 || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed || state.Pending != nil {
 		t.Fatal("旧确认移除了随后分配的个人入口或留下待办")
 	}
 	if !view.HasText("重新确认") {
@@ -167,7 +168,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	}
 	click("恢复到上次写入前")
 	click("确认恢复")
-	if state := read(); len(state.Entries) != 1 || state.Entries[0].Server.ID != id || state.Entries[0].HostState != mcp.Managed {
+	if state := read(); len(state.Entries) != 1 || state.Entries[0].Server.ID != id || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed {
 		t.Fatal("未恢复关联的登记和个人入口")
 	}
 }
@@ -186,7 +187,11 @@ func TestStaleRow(t *testing.T) {
 				}
 				return snapshot
 			}
-			old := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "demo", CommandLine: "echo old", Assigned: kind != mcp.Assign}}).Entries[0]
+			assigned := map[mcp.AgentHost]struct{}{}
+			if kind != mcp.Assign {
+				assigned[personal.Claude] = struct{}{}
+			}
+			old := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "demo", CommandLine: "echo old", Assigned: assigned}}).Entries[0]
 			if kind == mcp.Resume {
 				old = save(mcp.Change{Kind: mcp.Pause, ServerID: old.Server.ID, Before: &old}).Entries[0]
 			}
@@ -222,7 +227,7 @@ func TestStaleRow(t *testing.T) {
 			row := got.Entries[0]
 			if row.Server.ID != old.Server.ID || row.Server.Enabled != (kind != mcp.Pause) ||
 				(len(row.Server.Assignments) == 1) != (kind != mcp.Revoke) ||
-				(row.HostState == mcp.Managed) != (kind == mcp.Assign || kind == mcp.Resume) {
+				(row.Hosts[personal.Claude].State == mcp.Managed) != (kind == mcp.Assign || kind == mcp.Resume) {
 				t.Fatal("重新核对后的操作未正确更新原条目和个人入口")
 			}
 		})

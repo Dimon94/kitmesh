@@ -1,44 +1,52 @@
-# Claude Code 个人 MCP 合同
+# MCP 资源库四宿主共享合同
 
-`library.go` 定义表单、定义、登记版本、待办、错误和构造签名。`projection.go` 定义个人目标、归属和写入证据。共享包只依赖 `personal`，不持有运行状态。测试 `contract_test.go` 用 `testkit.New(t)` 和拒绝调用的桩检查接线。仓库根运行 `go test -v ./internal/mcp/...`。桩通过只证明合同可调用、失败明确且没有写入或启动命令。
+`library.go` 定义登记、草稿、逐宿主事实与交付。`projection.go` 定义个人目标、归属、回执和宿主格式合同。共享包只依赖 `personal`。构造只接线，用 `var _ mcp.NewProjection = New` 等赋值核对签名。面板用同一份 `personal.Locations` 组装 `panel.New(library.New(loc, projection.New(loc)))`。
 
-## 实现包各自导入 mcp，面板负责组合
+## 实现票各自拥有写入范围
 
-每票独占下表目录及其中测试。各包用 `var _ mcp.NewProjection = New` 等赋值核对构造签名。构造只接线，读取错误由方法返回。#208 与 #210 互不导入。#211 用同一份 `loc personal.Locations` 组装 `panel.New(library.New(loc, projection.New(loc)))`。
-
-| 票与独占目录 | 构造签名 | 唯一写入范围 |
+| 票 | 独占路径 | 入口与写入责任 |
 | --- | --- | --- |
-| #208 `internal/mcp/projection/` | `New(personal.Locations) mcp.Projection` | `Home/.claude.json` 顶层 `mcpServers` 的受管键，以及 `ConfigDir/com.dimon.kitmesh/mcp/projection/` 下的阶段、单槽和回执 |
-| #210 `internal/mcp/library/` | `New(personal.Locations, mcp.Projection) mcp.Library` | `ConfigDir/com.dimon.kitmesh/mcp/library/` 下的定义、登记版本、待办和关联写入 |
-| #211 `internal/mcp/panel/` | `New(mcp.Library) mcp.Panel` | 分区、草稿和移除确认。复用 #193 的窗口和导航 |
+| #284 | 本目录的 `library.go`、`projection.go`、`contract_test.go` 和本文件 | 共享合同和隔离拒绝桩。下游调用仅迁移签名与夹具。 |
+| #285 | `internal/mcp/projection/` 及其测试 | `Inspect`、`Apply`、`RestoreLastWrite` 和内部 `HostProfile`。只写注入的个人配置目标及 `ConfigDir/com.dimon.kitmesh/mcp/projection/` 下按宿主隔离的阶段、单槽和回执。 |
+| #286 | `internal/mcp/library/` 及其测试 | `Save`、`Read`、`Resolve`。只写 `ConfigDir/com.dimon.kitmesh/mcp/library/` 的定义、版本、待办和关联登记。 |
+| #289 | `internal/mcp/panel/`、`script/mcp/`、`script/verify_mcp.py`，以及愿景、词表和系统地图的相关段 | `Submit`、`Reload`、草稿、确认和隔离验收。公共窗口与导航归 #193。 |
 
-测试只用隔离 Home、应用数据、宿主配置和工作目录。生产和测试均从注入目录定位，不改技能登记。宿主替换时点与回执故障由 #208 在包内控制，登记落盘故障由 #210 在包内控制。#210 可注入受控 Projection。失败返回 `*mcp.Failure`，保留可用的 Snapshot 或 HostFact。字段错误以 `Name`、`CommandLine`、`Environment` 定位草稿。禁止输出命令原文、展开值、单槽和回执。
+Library 与 Projection 分别依赖共享合同，可独立实现。面板只经 Library 操作。四个 Agent Host 使用 `personal.Host` 的 `claude`、`codex`、`pi`、`antigravity`。当前运行接线只提交 Claude Code。旧登记中顶层 `Unverified` 的兼容读回归 #286，旧现场验收在该票接入后运行。
 
-## 操作和归属分别核对
+## 登记、配置读回与实际调用分别核对
 
-登记、待办和恢复记录中的服务器都必须有分配表。未分配用空对象表示。分配表缺失或为 null 时，Library 返回带登记路径的 ReadFailed，保留原文件。
+1. `LocalServer` 的稳定 ID、定义、总开关和分配集合各有含义。新增由 `Draft.Assigned` 提交零个或多个宿主。编辑携带打开时所见的 `Before`，保留 ID、分配和开关。单独分配和撤回用 `Change.Host`。Library 在登记锁内核对所见版本、定义及各宿主未核实标记，失配返回 `RegistrationChanged`，零新待办和宿主写入。空分配表合法，缺失或 null 拒读。
+2. `Entry.Hosts` 表达配置读回和未核实状态。`Pending.Hosts` 按宿主关联 `Delivery.Target.Operation`、写入证据、失败和允许动作。Library 先持久化意图和子操作，再按 Claude Code、Codex、Pi、Antigravity 顺序只交付实际变化。逐项重试、补记和保留现场用 `Resolution.Host` 与子操作。整笔取消用待办的关联操作，只在全部未写且原态已核实后允许。部分成功保留已证结果，重开零重放。
+3. `Apply` 的目标指向原键或已核实空位，空 `Desired` 表示撤除。每份实际替换的回执绑定子操作、服务器、个人目标、写后文件身份与摘要，或已证移除。普通归属只授权操作已证入口。普通 `Inspect` 省略操作，查写入证据时传原请求及原操作。已证 `Written` 才能补记，`NotWritten` 才能考虑重试，缺证返回 `WriteUnknown`。失败带非空错误和可用结果，不输出命令原文、展开值、单槽或回执。
+4. 恢复以 `LastWrite.Operation` 发起整笔操作，`LastWrite.Targets` 指向各宿主原写入请求。Library 先核对登记版本和名称空位，再逐项调用 `Inspect`。保留原请求目标，将 `Operation` 替换为 `OperationID{RestoreOf: 本宿主原写入的子操作 ID}`，此时 `ID` 为空。Projection 只读核对该宿主的原回执、单槽与现场，`Written` 和 nil 错误表示原写入可恢复。任一目标不符时，整笔零写。通过后为每个宿主以新 ID 及该宿主核对过的 `RestoreOf` 调用 `RestoreLastWrite(host, op)`，替换前再次核对。恢复前核对不得落盘阶段，也不得报告恢复已执行。
+5. `HostProfile.Inspect` 与 `Merge` 处理宿主文档，Projection 保全原件并按宿主选择个人入口。仅启用且已分配需要入口。Claude Code 用 `Home/.claude.json` 顶层 `mcpServers`，沿用原引用。Codex 用 `Home/.codex/config.toml` 的 `mcp_servers`，只支持同名转发。Pi 用 `Home/.pi/agent/mcp.json` 的 `mcpServers`，保留异名引用。Antigravity 用 `Home/.gemini/config/mcp_config.json` 的 `mcpServers`，只接收无引用的本地命令。Codex 与 Pi 的个人目录覆盖按签版由 #285 接线。未知宿主和无法表达的定义明确拒绝。真实调用由 #289 用隔离新会话验证。
 
-1. Panel 把提交交给 Save 或 Resolve，Reload 调用 Read。操作已有条目时必须携带 Before。分配、重新分配、撤回、启用和暂停取自所见列表行，编辑和移除取自打开编辑页时的登记。Library 持锁加载后核对版本、定义与未核实标记。缺少前态或登记不符时返回 RegistrationChanged，不写登记、待办或宿主。通过后才持久化唯一操作 ID、原登记和意图。新增或移除用 nil 表达缺失。Edit 保持 ID、开关与分配。仅启用且分给 `personal.Claude` 才需要入口。无入口变化不写宿主，也不取代上次宿主写入。
-2. 普通 Inspect 不带操作 ID。Apply 带本次 ID、原目标与上次完成登记时保存的 Ownership。新增不带归属。Projection 按文件串行，核实最新目标及提交前整份字节与存在性。S12 允许文件身份改变且目标原样，保留最新邻项。读回返回新目标，撤除返回原名和 Missing。只有 Managed 且无错误才可展示已写入，调用情况另验。
-3. Library 交付前可判定 NotWritten。交付后用原请求目标和操作 ID 调 Inspect。Projection 记录进入替换阶段，只有明确未写才返回 NotWritten。无差异以 NotWritten 和 nil 错误返回。实际替换后回执绑定操作、条目、个人目标、本次提交文件身份和写后摘要。恢复原缺失时记录移除成功并核对仍缺失。严格核对通过才返回 Written 和写后目标。缺证、同值新文件或无法核对均为 WriteUnknown。普通登记的 Ownership 不能替代回执。
-4. Pending 期间隐藏 LastWrite。确认未写允许 Retry、Cancel。Written 且目标及登记前态均匹配才可 CompleteRegistration，零宿主写入。未知时可 Reload 再核对，KeepHost 只结束待办，保留原登记，撤销争议归属并标记 Unverified。新增未完成不入库。争议键不能补记、删改或恢复。
-5. 正常列表以 LastWrite.Operation 发起 Restore。Library 核对关联 ID、写后版本或缺失及原名空闲。以新 ID 及指向原写入 ID 的 RestoreOf 调 RestoreLastWrite。Projection 严格核对同笔单槽、回执和现场，恢复原字节或原缺失。恢复本身独立记证，沿用待办规则。Library 只回退关联登记，保留其他条目。
+## S1–S10 公开入口索引
 
-## #206 场景按公开入口分工
-
-每行依次列出 #211 Panel、#210 Library、#208 Projection 的入口。真实新会话与窗口取证归 #211。
-
-| 场景 | Panel | Library | Projection |
+| 场景 | #286 Library | #285 Projection | #289 Panel 与验收 |
 | --- | --- | --- | --- |
-| S1 表单校验与取消 | Reload、Submit | Read、Save | 无 |
-| S2 添加与重开 | Submit、Reload | Save、Read | Apply、Inspect |
-| S3 改名与参数 | Submit | Save | Apply |
-| S4 暂停与恢复 | Submit、Reload | Save、Read | Apply、Inspect |
-| S5 分配与撤回 | Submit | Save | Apply |
-| S6 确认移除 | Submit、Reload | Save、Read | Apply、Inspect |
-| S7 同名冲突 | Submit | Save、Resolve | Apply、Inspect |
-| S8 文件漂移 | Submit、Reload | Save、Read、Resolve | Apply、Inspect |
-| S9 中断补记与退出 | Submit、Reload | Save、Read、Resolve | Apply、Inspect |
-| S10 恢复上次写入 | Submit、Reload | Resolve、Read | RestoreLastWrite、Inspect |
-| S11 启动失败与脱敏 | Submit | Save | 沿用 S2，调用由新会话验证 |
-| S12 宿主换文件 | Submit、Reload | Save、Read | Apply、Inspect |
+| S1 同一旧定义供四端使用 | `Save`、`Read` 核对同 ID 与参数 | `Apply`、`Inspect` 核对逐端唯一入口 | `Submit`、`Reload`，四端新会话工具清单与挑战值 |
+| S2 逐个撤回和重新分配 | `Save`、`Read`，全撤保留定义 | `Apply` 撤除目标，保留其他文件 | `Submit`、`Reload`，其余新会话仍可调用 |
+| S3 暂停中调整分配 | `Save`、`Read`，只交付当前应有入口 | `Apply` 撤除与重建 | `Submit`、`Reload`，暂停后拒绝调用 |
+| S4 取消、确认与陈旧编辑 | `Save`、`Read`，只删目标且拒绝陈旧版本 | `Apply` 保全程序、邻项和项目 | `Submit` 及取消路径，确认前保留草稿 |
+| S5 冲突与坏文件 | `Save`、`Resolve`，可取消或只补失败项 | `Inspect`、`Apply`，拒绝同名与损坏，保全原文 | `Submit`、`Reload`，显示原因与动作 |
+| S6 漂移和外部换文件 | `Read`、`Save`、`Resolve`，仅重新核对零写 | `Inspect`、`Apply`，区分目标变化与文件变化 | `Reload`，定位受影响宿主 |
+| S7 暂停或移除部分完成 | `Save`、`Read`、`Resolve`，仅重试失败宿主 | `Apply`、`Inspect`，提供逐项证据 | `Submit`、`Reload`，明示 Pi 残留和可用动作 |
+| S8 中断后补记或保留现场 | `Read`、`Resolve`，仅补一次，缺证结束保留原意 | `Inspect` 拒绝错宿主、缺证与同值新文件 | `Reload`、`Submit`，只展示允许动作 |
+| S9 多端改名和恢复 | `Save`、`Resolve`，先核对全体，再回退关联登记 | `Apply`、`Inspect`、`RestoreLastWrite`，精确恢复 | `Submit`、`Reload`，列明恢复影响与冲突 |
+| S10 表达限制与真实调用 | `Save`、`Read`，拒绝当前宿主无法表达的提交 | `HostProfile.Inspect`、`Merge`，回读或拒绝 | 表单、`Submit`、`Reload`，分别核实配置和新会话调用 |
+
+## #278 使用稳定 ID、逐宿主状态和待办
+
+以下是脱敏输入与预期公开读回样例。命令 `demo-mcp`，参数 `["blue sky",""]`，无环境变量引用。
+
+| 样例 | 输入与预期字段 |
+| --- | --- |
+| #206 旧登记 | `Records[0].Server` 为 `{ID:"A",Name:"demo",Command:"demo-mcp",Arguments:["blue sky",""],Enabled:true,Assignments:{"claude":{}}}`，`Version:1`。旧 `Ownership`、`Unverified`、待办与恢复槽只归 Claude Code。#286 负责兼容读取及下一次成功保存的编码。 |
+| 四端读回 | `Entries[0].Server.ID == "A"`，`Enabled == true`，`Assignments` 含四端，`Hosts[host].State == Managed`。编辑定义并重开后，ID、开关和分配不变。 |
+| 暂停部分完成 | 同一个 A，`Enabled == false`，分配仍为四端。其他三端 `Missing`，Pi 入口仍在。`Pending.Change` 关联原登记与意图，`Pending.Hosts[pi]` 有 `Target.Operation`、`NotWritten`、`Problem` 与 `Retry`，整笔无 `Cancel`。 |
+| Pi 处理后恢复 | 重试只处理 Pi。暂停中撤回 Pi 再恢复，Pi 缺失且不在分配中，其余三端各有一个入口。#278 编辑定义时保留此分配、未核实状态、待办与恢复信息。 |
+
+样例中的状态与操作 ID 是夹具。真实回执归 Projection 并绑定实际替换，#286 向 #278 交付验证提交、复跑命令和脱敏的 `Read` 结果。
+
+在仓库根使用隔离 HOME、配置与工作目录运行 `go test -v ./internal/mcp -run TestIsolatedContract` 和 `go test -run '^$' ./internal/mcp/...`。前者核对四宿主签名、三种写入证据、明确拒绝、配置原文不变、应用目录空和零命令启动。场景行为与真实调用归各实现票验证。

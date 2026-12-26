@@ -95,9 +95,9 @@ func (p *projection) Apply(c mcp.PersonalChange) (mcp.HostFact, error) {
 	return p.receipt(key)
 }
 
-func (p *projection) RestoreLastWrite(op mcp.OperationID) (mcp.HostFact, error) {
+func (p *projection) RestoreLastWrite(host mcp.AgentHost, op mcp.OperationID) (mcp.HostFact, error) {
 	p.restores++
-	if op.ID == "" || op.ID == op.RestoreOf || op.RestoreOf != p.request.Operation.ID {
+	if host != personal.Claude || op.ID == "" || op.ID == op.RestoreOf || op.RestoreOf != p.request.Operation.ID {
 		p.t.Fatal("恢复没有独立操作或关联了错误的写入")
 	}
 	p.request = p.fact.Target

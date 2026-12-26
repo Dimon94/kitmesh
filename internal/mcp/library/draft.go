@@ -93,14 +93,15 @@ func (db *registry) plan(c mcp.Change, added mcp.LocalServer) (mcp.RegistrationC
 		next.Server.ID = rand.Text()
 		next.Server.Enabled = true
 		next.Server.Assignments = make(map[mcp.AgentHost]struct{})
-		if c.Draft.Assigned {
+		if _, assigned := c.Draft.Assigned[personal.Claude]; assigned {
 			next.Server.Assignments[personal.Claude] = struct{}{}
 		}
 	} else {
 		old := db.find(c.ServerID)
 		// 恢复会重用版本号。核对用户所见的登记，排除读回时才生成的宿主状态和提示。
 		seen := c.Before
-		if old == nil || seen == nil || old.Version != seen.Version || old.Unverified != seen.Unverified ||
+		if old == nil || seen == nil || old.Version != seen.Version ||
+			old.Hosts[personal.Claude].Unverified != seen.Hosts[personal.Claude].Unverified ||
 			!reflect.DeepEqual(old.Server, seen.Server) {
 			return change, registrationChanged()
 		}
@@ -125,7 +126,7 @@ func (db *registry) plan(c mcp.Change, added mcp.LocalServer) (mcp.RegistrationC
 	case mcp.Resume:
 		next.Server.Enabled = true
 	case mcp.Assign:
-		next.Unverified = false
+		next.Hosts = nil
 		next.Server.Assignments[personal.Claude] = struct{}{}
 	case mcp.Revoke:
 		delete(next.Server.Assignments, personal.Claude)

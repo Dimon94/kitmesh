@@ -3,7 +3,13 @@ package mcp
 type Projection interface {
 	Inspect(PersonalTarget) (HostFact, error)
 	Apply(PersonalChange) (HostFact, error)
-	RestoreLastWrite(OperationID) (HostFact, error)
+	RestoreLastWrite(AgentHost, OperationID) (HostFact, error)
+}
+
+// HostProfile 只核对或合并单个宿主的文档字节。文件与回执由 Projection 持有。
+type HostProfile interface {
+	Inspect([]byte, PersonalTarget) (HostFact, error)
+	Merge([]byte, PersonalChange) ([]byte, error)
 }
 
 // 每次恢复有新 ID。RestoreOf 只指向要恢复的单槽与回执所属的写入 ID。
@@ -16,7 +22,10 @@ type OperationID struct {
 // Library 随登记保存。空值不授权修改已有键，普通操作不绑定文件身份。
 type Ownership string
 
-// Inspect 省略 Operation 时核对普通归属。指定操作时另查该次写入证据。
+// Inspect 的 Operation 为空时核对普通归属，有 ID 时核对本次交付。
+// 以原写入的请求为目标，仅填 RestoreOf 时，只读核对该宿主原写入的回执、
+// 单槽和当前文件。证据全符才返回 Written，任一不符返回 WriteUnknown 和错误。
+// 此结果只证明原写入可恢复。RestoreLastWrite 以新 ID 执行并再次核对。
 type PersonalTarget struct {
 	ServerID  string
 	Host      AgentHost

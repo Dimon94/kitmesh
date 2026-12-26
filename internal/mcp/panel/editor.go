@@ -113,8 +113,12 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		ui.Box().Style(s.Grow(1))
 		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
 		ui.PrimaryButton(save).Key("mcp-save").OnClick(func() {
+			assigned := map[mcp.AgentHost]struct{}{}
+			if claude.Peek() {
+				assigned[personal.Claude] = struct{}{}
+			}
 			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{
-				Name: name.Peek(), CommandLine: command.Peek(), Environment: env.Peek(), Assigned: claude.Peek(),
+				Name: name.Peek(), CommandLine: command.Peek(), Environment: env.Peek(), Assigned: assigned,
 			}})
 		})
 	})

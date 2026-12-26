@@ -31,6 +31,9 @@ func (p *projection) Inspect(target mcp.PersonalTarget) (mcp.HostFact, error) {
 	if target.Host != personal.Claude {
 		return mcp.HostFact{Target: target}, p.unsupported()
 	}
+	if target.Operation.ID == "" && target.Operation.RestoreOf != "" {
+		return p.unknown(target)
+	}
 	if target.Operation.ID != "" {
 		var phase stage
 		if p.load("stage", &phase) == nil && phase.stoppedBefore(target) {
@@ -96,7 +99,11 @@ func (p *projection) Apply(change mcp.PersonalChange) (mcp.HostFact, error) {
 	return p.commit(doc, fact, result, next)
 }
 
-func (p *projection) RestoreLastWrite(op mcp.OperationID) (mcp.HostFact, error) {
+func (p *projection) RestoreLastWrite(host mcp.AgentHost, op mcp.OperationID) (mcp.HostFact, error) {
+	if host != personal.Claude {
+		target := mcp.PersonalTarget{Host: host, Operation: op}
+		return mcp.HostFact{Target: target, Evidence: mcp.NotWritten}, p.unsupported()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	last, err := p.receipt()

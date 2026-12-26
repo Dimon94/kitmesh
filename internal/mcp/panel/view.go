@@ -75,7 +75,7 @@ func (v screen) show(snapshot mcp.Snapshot, err error) {
 func (v screen) reload() { v.show(v.api.Reload()) }
 
 func (v screen) resolve(kind mcp.ResolutionKind, op mcp.OperationID) {
-	v.show(v.api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op}}))
+	v.show(v.api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op, Host: personal.Claude}}))
 }
 
 func problem(f *mcp.Failure) {
@@ -90,9 +90,9 @@ func (v screen) list(r *result) {
 	if r.Pending != nil {
 		v.pending(r.Pending)
 	}
-	reported := r.Pending != nil && r.Pending.Problem == r.problem
+	reported := r.Pending != nil && r.Pending.Hosts[personal.Claude].Problem == r.problem
 	for _, e := range r.Entries {
-		if e.Problem == r.problem {
+		if e.Hosts[personal.Claude].Problem == r.problem {
 			reported = true
 		}
 	}
@@ -136,19 +136,20 @@ func names(c *mcp.RegistrationChange) string {
 }
 
 func (v screen) pending(p *mcp.Pending) {
+	delivery := p.Hosts[personal.Claude]
 	ui.Column().Style(card, s.Padding(16), s.Gap(8)).Children(func() {
 		ui.Text("需要处理 · "+names(&p.Change)).Style(s.FontWeight(s.Bold), s.BreakAll(true))
-		if p.Problem != nil {
-			problem(p.Problem)
+		if delivery.Problem != nil {
+			problem(delivery.Problem)
 		}
-		if p.Evidence == mcp.WriteUnknown {
+		if delivery.Evidence == mcp.WriteUnknown {
 			ui.Text("个人入口可能已改变。结束后保留现场和原有登记，未完成的新增不会入库。").Style(muted)
 		}
 		labels := map[mcp.ResolutionKind]string{
 			mcp.Cancel: "取消操作", mcp.Retry: "重试", mcp.CompleteRegistration: "完成登记", mcp.KeepHost: "保留现场并结束",
 		}
 		ui.Row().Style(line).Children(func() {
-			for _, kind := range p.Actions {
+			for _, kind := range delivery.Actions {
 				ui.Button(labels[kind]).Key("mcp-" + string(kind)).OnClick(func() { v.resolve(kind, p.Change.Operation) })
 			}
 		})
@@ -156,16 +157,17 @@ func (v screen) pending(p *mcp.Pending) {
 }
 
 func status(e mcp.Entry, assigned bool) string {
+	host := e.Hosts[personal.Claude]
 	switch {
-	case e.Unverified:
+	case host.Unverified:
 		return "分配未核实"
-	case e.Problem != nil:
+	case host.Problem != nil:
 		return "需要处理"
 	case !e.Server.Enabled:
 		return "已暂停"
 	case !assigned:
 		return "仅在资源库"
-	case e.HostState == mcp.Managed:
+	case host.State == mcp.Managed:
 		return "已写入 Claude Code"
 	default:
 		return "待核对"
@@ -175,9 +177,10 @@ func status(e mcp.Entry, assigned bool) string {
 func (v screen) row(e mcp.Entry, blocked bool) {
 	server := e.Server
 	_, assigned := server.Assignments[personal.Claude]
-	canEdit := !blocked && e.Problem == nil && !e.Unverified
+	hostStatus := e.Hosts[personal.Claude]
+	canEdit := !blocked && hostStatus.Problem == nil && !hostStatus.Unverified
 	apply := func(kind mcp.ChangeKind) {
-		v.show(v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e}}))
+		v.show(v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: personal.Claude}}))
 	}
 	ui.Column().Style(s.Padding(14), s.Gap(8)).Children(func() {
 		ui.Row().Role(ui.RoleListItem).Style(line).Children(func() {
@@ -208,12 +211,12 @@ func (v screen) row(e mcp.Entry, blocked bool) {
 						apply(mcp.Resume)
 					}
 				})
-			} else if e.Unverified && !blocked {
+			} else if hostStatus.Unverified && !blocked {
 				ui.Button("重新分配").Label("重新分配给 Claude Code · " + server.Name).Key("mcp-assign-" + server.ID).OnClick(func() { apply(mcp.Assign) })
 			}
 		})
-		if e.Problem != nil {
-			problem(e.Problem)
+		if hostStatus.Problem != nil {
+			problem(hostStatus.Problem)
 		}
 	})
 }

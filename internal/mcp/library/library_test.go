@@ -47,7 +47,7 @@ func TestS1ReadAndRejectInvalidDrafts(t *testing.T) {
 		{"a", `"C:\Program Files\echo.exe`, "", "CommandLine"},
 		{"a", "probe", "KEY=secret", "Environment"}, {"a", "probe", "1K=${KEY}", "Environment"}, {"a", "probe", "A=${K}\nB=${x y}", "Environment"},
 	} {
-		s, err := lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: bad.name, CommandLine: bad.cmd, Environment: bad.env, Assigned: true}})
+		s, err := lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: bad.name, CommandLine: bad.cmd, Environment: bad.env, Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}}}})
 		if failure(t, err, mcp.InvalidField).Field != bad.field || s.Pending != nil || len(s.Entries) > 0 {
 			t.Fatalf("未定位 %s 或意外登记", bad.field)
 		}
@@ -97,11 +97,15 @@ func TestS5LibraryOnlyPreservesArguments(t *testing.T) {
 }
 
 func add(name string, assigned bool) mcp.Change {
-	return mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: name, Assigned: assigned, CommandLine: `probe "blue sky" ""`, Environment: "MODE=${TEST_MODE}"}}
+	hosts := map[mcp.AgentHost]struct{}{}
+	if assigned {
+		hosts[personal.Claude] = struct{}{}
+	}
+	return mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: name, Assigned: hosts, CommandLine: `probe "blue sky" ""`, Environment: "MODE=${TEST_MODE}"}}
 }
 
 func action(kind mcp.ChangeKind, e mcp.Entry) mcp.Change {
-	return mcp.Change{Kind: kind, ServerID: e.Server.ID, Before: &e}
+	return mcp.Change{Kind: kind, ServerID: e.Server.ID, Before: &e, Host: personal.Claude}
 }
 func remove(e mcp.Entry) mcp.Change {
 	return action(mcp.Remove, e)
@@ -116,7 +120,7 @@ func TestS2S3S4S6AssignedLifecycle(t *testing.T) {
 	id := save(t, l, add("echo", true)).Entries[0].Server.ID
 	l = library.New(loc, p)
 	s := read(t, l)
-	if len(s.Entries) != 1 || s.Entries[0].Server.ID != id || s.Entries[0].HostState != mcp.Managed || !slices.Equal(s.Entries[0].Server.Arguments, []string{"blue sky", ""}) || s.Entries[0].Server.Environment["MODE"] != "${TEST_MODE}" || len(p.keys) != 1 {
+	if len(s.Entries) != 1 || s.Entries[0].Server.ID != id || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || !slices.Equal(s.Entries[0].Server.Arguments, []string{"blue sky", ""}) || s.Entries[0].Server.Environment["MODE"] != "${TEST_MODE}" || len(p.keys) != 1 {
 		t.Fatal("重开后入口、身份或参数不符")
 	}
 	s = save(t, l, edit(s.Entries[0], "renamed", "probe green"))
@@ -177,7 +181,7 @@ func TestS11NoLaunchOrExpansion(t *testing.T) {
 	c := add("A", true)
 	c.Draft.CommandLine = probe
 	s := save(t, library.New(loc, p), c)
-	if s.Entries[0].HostState != mcp.Managed || s.Entries[0].Problem != nil {
+	if s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || s.Entries[0].Hosts[personal.Claude].Problem != nil {
 		t.Fatal("应仅报告配置读回")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {

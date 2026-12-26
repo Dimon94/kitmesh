@@ -18,6 +18,10 @@ func unverified() *mcp.Failure {
 	return &mcp.Failure{Code: mcp.TargetChanged, Reason: "Claude Code 个人入口的归属未核实。", Remedy: "请先在 Claude Code 中处理该入口，再向空位分配。"}
 }
 
+func unsupportedHost() *mcp.Failure {
+	return &mcp.Failure{Code: mcp.TargetChanged, Reason: "当前只支持 Claude Code 个人入口。", Remedy: "请选择 Claude Code 或仅保存到资源库。"}
+}
+
 func hostProblem(err error) *mcp.Failure {
 	var f *mcp.Failure
 	if errors.As(err, &f) {
@@ -27,7 +31,7 @@ func hostProblem(err error) *mcp.Failure {
 }
 
 func active(e *mcp.Entry) bool {
-	if e == nil || e.Unverified || !e.Server.Enabled {
+	if e == nil || e.Hosts[personal.Claude].Unverified || !e.Server.Enabled {
 		return false
 	}
 	_, ok := e.Server.Assignments[personal.Claude]
@@ -49,11 +53,19 @@ func (l *library) Read() (mcp.Snapshot, error) {
 }
 
 func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
+	if (c.Kind == mcp.Assign || c.Kind == mcp.Revoke) && c.Host != personal.Claude {
+		return mcp.Snapshot{}, unsupportedHost()
+	}
 	operations.Lock()
 	defer operations.Unlock()
 	var added mcp.LocalServer
 	var invalid *mcp.Failure
 	if c.Kind == mcp.Add {
+		for host := range c.Draft.Assigned {
+			if host != personal.Claude {
+				return mcp.Snapshot{}, unsupportedHost()
+			}
+		}
 		invalid = parse(c.Draft, &added)
 	}
 	if invalid == nil {
@@ -78,10 +90,10 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 		return db.entries(), f
 	}
 	before, after := change.Before, change.After
-	if before != nil && before.Unverified && c.Kind != mcp.Assign {
+	if before != nil && before.Hosts[personal.Claude].Unverified && c.Kind != mcp.Assign {
 		return db.entries(), unverified()
 	}
-	if before != nil && after != nil && !before.Unverified && reflect.DeepEqual(before.Server, after.Server) {
+	if before != nil && after != nil && !before.Hosts[personal.Claude].Unverified && reflect.DeepEqual(before.Server, after.Server) {
 		return l.snapshot(db)
 	}
 	change.Operation.ID = rand.Text()
@@ -89,6 +101,9 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 }
 
 func (l *library) Resolve(r mcp.Resolution) (mcp.Snapshot, error) {
+	if r.Host != personal.Claude && !(r.Host == "" && (r.Kind == mcp.Cancel || r.Kind == mcp.Restore)) {
+		return mcp.Snapshot{}, unsupportedHost()
+	}
 	operations.Lock()
 	defer operations.Unlock()
 	lock, f := l.lockWriter(false)
@@ -111,7 +126,7 @@ func (l *library) Resolve(r mcp.Resolution) (mcp.Snapshot, error) {
 		return l.blocked(db, registrationChanged())
 	}
 	pending, fact := l.assess(db)
-	if !slices.Contains(pending.Actions, r.Kind) {
+	if !slices.Contains(pending.Hosts[personal.Claude].Actions, r.Kind) {
 		s := db.entries()
 		s.Pending = pending
 		return s, registrationChanged()
@@ -126,7 +141,7 @@ func (l *library) Resolve(r mcp.Resolution) (mcp.Snapshot, error) {
 	case mcp.KeepHost:
 		if current := db.find(db.Pending.Target.ServerID); current != nil {
 			current.Ownership = ""
-			current.Unverified = true
+			current.Hosts = map[mcp.AgentHost]mcp.HostStatus{personal.Claude: {Unverified: true}}
 			current.Version++
 		}
 		db.LastWrite = nil
@@ -142,11 +157,13 @@ func (db *registry) entries() mcp.Snapshot {
 	}
 	for _, r := range db.Records {
 		e := r.Entry
-		if e.Unverified {
-			e.Problem = unverified()
+		status := e.Hosts[personal.Claude]
+		if status.Unverified {
+			status.Problem = unverified()
 		} else if !active(&e) {
-			e.HostState = mcp.Missing
+			status.State = mcp.Missing
 		}
+		e.Hosts = map[mcp.AgentHost]mcp.HostStatus{personal.Claude: status}
 		s.Entries = append(s.Entries, e)
 	}
 	return s
@@ -165,19 +182,21 @@ func (l *library) snapshot(db *registry) (mcp.Snapshot, error) {
 		}
 		req := target(e, db.Records[i].Ownership)
 		fact, err := l.host.Inspect(req)
+		status := e.Hosts[personal.Claude]
 		if fact.State != mcp.Managed {
-			e.HostState = fact.State
+			status.State = fact.State
 		}
 		switch {
 		case err != nil:
-			e.Problem = hostProblem(err)
+			status.Problem = hostProblem(err)
 		case fact.State != mcp.Managed || fact.Target != req:
-			e.Problem = &mcp.Failure{Code: mcp.TargetChanged, Reason: "Claude Code 的个人入口已更改或缺失。", Remedy: "请检查个人配置，恢复原入口后重新加载。"}
+			status.Problem = &mcp.Failure{Code: mcp.TargetChanged, Reason: "Claude Code 的个人入口已更改或缺失。", Remedy: "请检查个人配置，恢复原入口后重新加载。"}
 		default:
-			e.HostState = mcp.Managed
+			status.State = mcp.Managed
 		}
-		if issue == nil && e.Problem != nil {
-			issue = e.Problem
+		e.Hosts[personal.Claude] = status
+		if issue == nil && status.Problem != nil {
+			issue = status.Problem
 		}
 	}
 	return s, issue

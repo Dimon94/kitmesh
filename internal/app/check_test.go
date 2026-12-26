@@ -11,6 +11,7 @@ import (
 	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -123,6 +124,55 @@ func TestCheckWindowS1S2S8S9(t *testing.T) {
 	}
 }
 
+func TestCheckProjectGateAndDanglingRegistryS2S8(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	testkit.Git(t, string(f.First.Root), "remote", "remove", "origin")
+	codex := filepath.Join(f.Home, ".codex", "config.toml")
+	project := filepath.Join(f.Home, "Broken")
+	testkit.Write(t, filepath.Join(project, ".codex/skills/release/SKILL.md"), "---\nname: release\ndescription: 发布\n---\n")
+	testkit.Write(t, codex, fmt.Sprintf("[projects.%q]\ntrust_level = # 缺值", project))
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	tr := testkit.NewTransport(f.Remote)
+	a.fetch = tr.Fetch
+	a.WindowOpened()
+	a.CheckNow()
+	if m := a.Model(); m.CheckBlocked == "" || m.Progress != nil || len(m.Catalog.Projects) != 0 || len(m.Candidates()) != 0 || len(tr.Events()) != 0 {
+		t.Fatal(m.CheckView, m.Projects)
+	}
+	testkit.Write(t, codex, "")
+	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	if m := a.Model(); m.Progress != nil || m.CheckBlocked != "" {
+		t.Fatal(m.CheckView)
+	}
+	_, release := tr.Pause(f.Second.Root)
+	a.CheckNow()
+	wait(func(m SkillReadModel) bool { return m.Progress != nil && m.Progress.Total == 1 })
+	file := filepath.Join(f.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.json", file); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	wait(finished)
+	m := a.Model()
+	link, err := os.Readlink(file)
+	failure := m.Errors[f.Second.Root]
+	if err != nil || link != "missing.json" || m.Summary.Outcome != p.RunFailed || failure == nil || !strings.Contains(failure.Error(), file) || len(m.Candidates()) != 0 || len(m.Records.Observations) != 0 || m.ByRoot[f.Second.Root].Last != nil {
+		t.Fatal(link, err, m.CheckView)
+	}
+	t.Logf("损坏来源零取回，修复后手动检查，首次写入保留外部链接 %s，%v", link, failure)
+	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	a.CheckNow()
+	if m := a.Model(); m.Blocked == nil || m.Progress != nil || len(m.Candidates()) != 0 || len(tr.Events()) != 2 {
+		t.Fatal(m.CheckView, tr.Events())
+	}
+}
+
 func TestCheckProjectS4S6S11S14(t *testing.T) {
 	f := testkit.NewCheckouts(t)
 	a := Open(f.Locations)
@@ -139,21 +189,37 @@ func TestCheckProjectS4S6S11S14(t *testing.T) {
 	a.WindowClosed()
 	a.WindowOpened()
 	a.CheckNow()
-	b := filepath.Join(f.Home, "Manual")
+	leaf := filepath.Join(f.Home, "actual", "leaf")
+	if err := os.MkdirAll(leaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.Home, "link")
+	if err := os.Symlink(leaf, link); err != nil {
+		t.Fatal(err)
+	}
+	b := filepath.Join(filepath.Dir(leaf), "Manual")
 	testkit.Git(t, f.Home, "clone", "-q", f.Remote, b)
 	testkit.Git(t, b, "remote", "set-url", "origin", "https://example.invalid/Other/Manual.git")
-	if err := a.AddProject(b); err != nil {
+	installed := filepath.Join(b, ".claude/skills/publish/SKILL.md")
+	testkit.Write(t, installed, "---\nname: publish\ndescription: 发布\n---\n")
+	testkit.Write(t, filepath.Join(f.Home, ".claude.json"), fmt.Sprintf(`{"projects":{%q:{}}}`, b))
+	if err := a.AddProject(link + "/../Manual"); err != nil {
 		t.Fatal(err)
 	}
 	wait(func(m SkillReadModel) bool { return !m.Loading })
 	a.SelectScope(Projects)
-	a.Search("Manual")
-	row := a.Model().Library.Groups[0].Rows[0]
-	a.Read(row.RowID, "")
+	a.Search("publish")
+	selected := a.Model().Library.Groups[0].Rows[0].RowID
+	a.Read(selected, "")
 	release()
 	wait(finished)
 	m := a.Model()
-	if m.Query != "Manual" || m.Scope != Projects || m.Reader == nil || m.Reader.RowID != row.RowID || m.Library.Count != 1 || m.Summary.Succeeded != 2 || len(tr.Events()) != 4 || len(m.Candidates()) != 2 {
+	auto := readmodel.AutomaticProjects(m.Catalog)
+	row := m.Library.Groups[0].Rows[0]
+	if row.RowID != selected || len(auto) != 1 || auto[0].Workspace != p.CanonicalPath(b) || auto[0].Count != 2 || len(row.Hosts) != 1 || row.Hosts[0] != p.Claude || len(row.Checkouts) != 1 || row.Checkouts[0].Root != p.CanonicalPath(b) || m.ByRoot[p.CanonicalPath(b)].Last != nil {
+		t.Fatal(auto, row, m.CheckView)
+	}
+	if m.Query != "publish" || m.Scope != Projects || m.Reader == nil || m.Reader.RowID != row.RowID || m.Reader.Path != installed || m.Library.Count != 1 || m.Summary.Succeeded != 2 || len(tr.Events()) != 4 || len(m.Candidates()) != 2 {
 		t.Fatal(m.CheckView, m.Library, m.Reader, tr.Events())
 	}
 	a.CloseReader()
@@ -175,9 +241,9 @@ func TestCheckProjectS4S6S11S14(t *testing.T) {
 	if m := a.Model(); m.Progress.Total != 3 || m.ByRoot[f.Second.Root].Last == nil || !m.ByRoot[f.Second.Root].Last.Succeeded {
 		t.Fatal(m.CheckView)
 	}
-	c := filepath.Join(f.Home, "Another")
+	c := filepath.Join(filepath.Dir(leaf), "Another")
 	testkit.Write(t, filepath.Join(c, "SKILL.md"), "---\nname: added\ndescription: another\n---\n")
-	if err := a.AddProject(c); err != nil {
+	if err := a.AddProject(link + "/../Another"); err != nil {
 		t.Fatal(err)
 	}
 	wait(func(m SkillReadModel) bool { return !m.Loading })
@@ -186,7 +252,7 @@ func TestCheckProjectS4S6S11S14(t *testing.T) {
 	wait(finished)
 	m = a.Model()
 	rec, err = registry.New(f.Locations).Load()
-	if err != nil || len(rec.ProjectRoots) != 2 || len(rec.Observations) != 3 || rec.Observations[f.Second.Root].RemoteTipSHA != "" || m.ByRoot[f.Second.Root].Last.Succeeded || m.Summary.Outcome != p.RunPartial || m.Query != "Another" || m.Library.Count != 1 || m.Scope != Projects || len(tr.Events()) != 10 {
+	if err != nil || len(rec.ProjectRoots) != 2 || rec.ProjectRoots[1].Path != p.CanonicalPath(c) || len(rec.Observations) != 3 || !rec.Observations[p.CanonicalPath(b)].Succeeded || rec.Observations[f.Second.Root].RemoteTipSHA != "" || m.ByRoot[f.Second.Root].Last.Succeeded || m.Summary.Outcome != p.RunPartial || m.Query != "Another" || m.Library.Count != 1 || m.Scope != Projects || len(tr.Events()) != 10 {
 		t.Fatal(m.CheckView, rec, err, tr.Events())
 	}
 	t.Logf("A 失败，已保存项目 %v，失败槽 %+v", rec.ProjectRoots, rec.Observations[f.Second.Root])

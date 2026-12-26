@@ -93,7 +93,9 @@ var invalidHistory = errors.New("历史文件格式不受支持或记录损坏")
 func (a *Audit) read() (document, []Item, error) {
 	data, err := os.ReadFile(a.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return document{Version: 1}, nil, nil
+		if _, statErr := os.Lstat(a.path); errors.Is(statErr, os.ErrNotExist) {
+			return document{Version: 1}, nil, nil
+		}
 	}
 	if err != nil {
 		return document{}, nil, err

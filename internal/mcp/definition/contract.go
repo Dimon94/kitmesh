@@ -1,11 +1,6 @@
 package definition
 
-import (
-	"encoding/json"
-	"errors"
-)
-
-var ErrUnimplemented = errors.New("配置转换尚未实现，由 #281 接入")
+import "encoding/json"
 
 type DraftInput interface{ draftInput() }
 
@@ -54,14 +49,4 @@ type Definition struct {
 	TimeoutMS   *int64
 	Link        Connection
 	Extra       map[string]json.RawMessage
-}
-
-// Parse 是转换与保存共用的校验边界。它只解释单台服务器的输入。
-func Parse(DraftInput) (Definition, error) {
-	return Definition{}, ErrUnimplemented
-}
-
-// Convert 只转换草稿，不查变量、写入配置或执行连接。
-func Convert(DraftInput, Format) (DraftInput, error) {
-	return nil, ErrUnimplemented
 }

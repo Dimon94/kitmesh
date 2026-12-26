@@ -39,3 +39,20 @@
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
+
+## 按 #216 场景定位检查入口
+
+#222 的 repo://internal/personal/check.go 只定义共享值和函数类型。repo://internal/personal/check_test.go 从调用方核对签名。下表列出各实现票的测试归属，测试与实现同包目录。#223–#226 各自依赖 `personal`，无需互相导入。
+
+| 票与测试目录 | 入口及读回 | 场景 |
+| --- | --- | --- |
+| #223 `internal/git` | `Git.Inspect`、`Fetch`、`History`（签名 `ReadHistory`）对照工作树、引用、历史树和子进程 | S3、S4、S5、S10、S12、S13 |
+| #224 `internal/eligibility` | `Evaluate` 核对逐根主状态，`Candidates` 核对成员与版本 | S2、S5、S6、S9、S10 |
+| #225 `internal/identity` | `CompareCopies` 按原件路径核对两版完整树与差异原因 | S12 |
+| #226 `internal/audit` | `Audit.RecordCheckRun` 读回每批一条终态与计数 | S6 |
+| #227 `internal/checkrun` | `Runner.Check` 读回逐项事件、传输起止、登记和历史。仅由 #217 的 Registry 提供 `Commit` 和 `PutObservation` | S1、S3–S8、S10、S11、S13、S14 |
+| #228 `internal/app`、`internal/readmodel`、`cmd/kitmesh` | `WindowOpened`、`WindowClosed`、`CheckNow`、`DismissCheckSummary`、`TerminateInFlight` 和 `Model` 核对窗口与逐项结果。S13 另用 repo://script/verify_desktop.py 验三端实窗 | S1–S14 |
+
+- 运行 `go test -v ./internal/personal ./internal/testkit`。repo://internal/testkit/check_test.go 的 `TestCheckoutsAndControlledFetch` 经 Scan 和 Resolve 读回同源两根，并核对别名、HEAD 和跟踪引用。
+- repo://internal/testkit/check.go 的 `NewCheckouts(t)` 返回临时用户目录和本地上游。`NewTransport(f.Remote).Fetch` 只用文件协议。调用 `Pause(root)` 后等待开始信号，再释放该根。`Events()` 按发生顺序记录开始和结束。
+- `Digest` 取实际检出和 origin 的身份。`GitUpstream` 取分支上游，`Upstream` 仍指技能文件关联。检查失败或未完成时，空事件和空摘要均不表示成功。只有登记保存成功后才能发布新观察。

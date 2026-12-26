@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -42,7 +43,13 @@ func main() {
 		window.OnShow(a.WindowOpened)
 		window.OnHide(a.WindowClosed)
 		window.OnClosed(a.WindowClosed)
-		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { a.TerminateInFlight() })
+		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+			a.TerminateInFlight()
+			// Windows 会话结束时 MyGo 已销毁窗口，仍须通知原生消息循环退出。
+			if runtime.GOOS == "windows" && e.SessionEnding {
+				mygo.App.Quit()
+			}
+		})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

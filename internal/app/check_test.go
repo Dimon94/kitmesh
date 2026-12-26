@@ -401,15 +401,63 @@ func TestRescanQueuedS7S9S14(t *testing.T) {
 }
 
 func TestInterdiffRejectedQueued(t *testing.T) {
+	for _, consumed := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("已发布%d项", consumed), func(t *testing.T) {
+
+			f := testkit.NewCheckouts(t)
+			t.Setenv("HOME", f.Home)
+			a := Open(f.Locations)
+			wait := desktop(t, a)
+			a.fetch = testkit.NewTransport(f.Remote).Fetch
+			a.WindowOpened()
+			wait(finished)
+			if len(a.Model().Candidates()) != 2 {
+				t.Fatal("seed", a.Model().CheckView)
+			}
+			file := filepath.Join(f.ConfigDir, "com.dimon.kitmesh", "registry.json")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, file, string(data)+"\n")
+			a.SelectScope(Personal)
+			a.Search("demo")
+			a.CheckNow()
+			<-a.inFlight.done
+			if consumed > 0 {
+				wait(func(m SkillReadModel) bool { return m.Progress != nil && m.Progress.Completed == consumed })
+				before := a.Model()
+				if len(before.Errors) != consumed || len(before.Candidates()) != 2-consumed {
+					t.Fatal(before.CheckView)
+				}
+			}
+			a.Rescan()
+			wait(finished)
+			m := a.Model()
+			t.Logf("summary=%+v errors=%d candidates=%d state=%s", m.Summary, len(m.Errors), len(m.Candidates()), m.ByRoot[f.First.Root].State)
+			if m.Summary.Failed != 2 || len(m.Errors) != 2 || len(m.Candidates()) != 0 {
+				t.Error("登记拒写后仍有候选")
+			}
+			got, err := os.ReadFile(file)
+			if err != nil || string(got) != string(data)+"\n" || m.Scope != Personal || m.Query != "demo" {
+				t.Fatal("拒写改变登记或浏览状态", err, m.Scope, m.Query)
+			}
+		})
+	}
+}
+
+func TestRejectWhileFetchingS8S14(t *testing.T) {
 	f := testkit.NewCheckouts(t)
 	t.Setenv("HOME", f.Home)
 	a := Open(f.Locations)
 	wait := desktop(t, a)
-	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	tr := testkit.NewTransport(f.Remote)
+	a.fetch = tr.Fetch
 	a.WindowOpened()
 	wait(finished)
-	if len(a.Model().Candidates()) != 2 {
-		t.Fatal("seed", a.Model().CheckView)
+	seed := a.Model()
+	if len(seed.Candidates()) != 2 {
+		t.Fatal(seed.CheckView)
 	}
 	file := filepath.Join(f.ConfigDir, "com.dimon.kitmesh", "registry.json")
 	data, err := os.ReadFile(file)
@@ -417,20 +465,67 @@ func TestInterdiffRejectedQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.Write(t, file, string(data)+"\n")
-	a.SelectScope(Personal)
-	a.Search("demo")
+	_, release := tr.Pause(f.Second.Root)
 	a.CheckNow()
-	<-a.inFlight.done
+	wait(func(m SkillReadModel) bool { return m.Progress != nil && m.Progress.Completed == 1 })
+	printState := func(step string) {
+		m := a.Model()
+		t.Logf("%s first=%s errors=%d candidates=%d summary=%+v", step, m.ByRoot[f.First.Root].State, len(m.Errors), len(m.Candidates()), m.Summary)
+	}
+	printState("first rejected, second paused")
+	if a.Model().Errors[f.First.Root] == nil {
+		t.Fatal("未出现首根拒写")
+	}
 	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	printState("rescan finished, second paused")
+	if m := a.Model(); m.Progress.Completed != 1 || m.Progress.Total != 2 || m.Errors[f.First.Root] == nil || len(m.Errors) != 1 || m.ByRoot[f.First.Root].State != p.CheckUnknown || len(m.Candidates()) != 1 {
+		t.Fatal(m.CheckView)
+	}
+	release()
+	wait(finished)
+	printState("same batch finished")
+	m := a.Model()
+	disk, err := registry.New(f.Locations).Load()
+	if err != nil || disk.Observations[f.First.Root] != seed.Records.Observations[f.First.Root] {
+		t.Fatal("原槽已改变", err)
+	}
+	if m.Summary.Failed != 1 || m.Summary.Succeeded != 1 || len(m.Errors) != 1 || m.Errors[f.First.Root] == nil || m.ByRoot[f.First.Root].State != p.CheckUnknown || len(m.Candidates()) != 1 {
+		t.Error("首根拒写丢失或错误恢复了旧资格")
+	}
+}
+
+func TestCommittedBeforeDriftS4S6S8(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	tr := testkit.NewTransport(f.Remote)
+	_, release := tr.Pause(f.Second.Root)
+	a.fetch = tr.Fetch
+	posted := make(chan struct{}, 8)
+	post := a.post
+	a.post = func(fn func()) { post(fn); posted <- struct{}{} }
+	a.WindowOpened()
+	<-posted
+	<-posted
+	file := filepath.Join(f.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, file, string(data)+"\n")
+	release()
+	<-a.inFlight.done
 	wait(finished)
 	m := a.Model()
-	t.Logf("summary=%+v errors=%d candidates=%d state=%s", m.Summary, len(m.Errors), len(m.Candidates()), m.ByRoot[f.First.Root].State)
-	if m.Summary.Failed != 2 || len(m.Errors) != 2 || len(m.Candidates()) != 0 {
-		t.Error("登记拒写后仍有候选")
+	r, err := registry.New(f.Locations).Load()
+	if err != nil || !r.Observations[f.First.Root].Succeeded || m.Summary.Failed != 1 || m.Summary.Succeeded != 1 {
+		t.Fatal("precondition", err, r.Observations, *m.Summary, m.Errors)
 	}
-	got, err := os.ReadFile(file)
-	if err != nil || string(got) != string(data)+"\n" || m.Scope != Personal || m.Query != "demo" {
-		t.Fatal("拒写改变登记或浏览状态", err, m.Scope, m.Query)
+	t.Logf("first diskSuccess=%v modelSuccess=%v state=%s last=%v candidates=%d errors=%d summary=%+v", r.Observations[f.First.Root].Succeeded, m.Records.Observations[f.First.Root].Succeeded, m.ByRoot[f.First.Root].State, m.ByRoot[f.First.Root].Last, len(m.Candidates()), len(m.Errors), *m.Summary)
+	if len(m.Errors) != 1 || m.Errors[f.Second.Root] == nil || m.ByRoot[f.First.Root].Last == nil || *m.ByRoot[f.First.Root].Last != r.Observations[f.First.Root] || m.Records.Observations[f.First.Root] != r.Observations[f.First.Root] || len(m.Candidates()) != 1 {
+		t.Error("后根拒写抹去了首根已保存的成功")
 	}
 }
 
@@ -516,5 +611,42 @@ func TestRescanBeforeCommitS9S14(t *testing.T) {
 	saved := disk.Observations[f.Second.Root]
 	if err != nil || !saved.Succeeded || m.Records.Observations[f.Second.Root] != saved || m.ByRoot[f.Second.Root].State != p.UpdateAvailable || len(m.Candidates()) != 2 {
 		t.Fatal(err, saved, m.ByRoot[f.Second.Root], m.Records.Observations)
+	}
+}
+
+func TestRefreshPublishedCopies(t *testing.T) {
+	l := testkit.New(t)
+	_, history := managedCopy(t, l)
+	a := Open(l)
+	calls := 0
+	a.history = func(ctx context.Context, name string) (p.History, error) {
+		calls++
+		history.Repository = name
+		return history, nil
+	}
+	a.WindowOpened()
+	a.CheckNow()
+	a.DismissCheckSummary()
+	m := a.Model()
+	if len(m.Copies) != 1 || m.Copies[0].State != p.CopyUpdateAvailable {
+		t.Fatal(m.Copies)
+	}
+	testkit.Write(t, filepath.Join(string(m.Records.Managed[0].CheckoutRoot), "notes"), "本地修改")
+	wait := desktop(t, a)
+	for range 2 {
+		previous := a.Model()
+		a.refresh(a.registry.Load, func(next *Scan, view *CheckView) {
+			view.reuseCheck(*next, previous.CheckView)
+		})
+		wait(func(m SkillReadModel) bool { return !m.Loading })
+		m = a.Model()
+		if calls != 1 || m.Progress != nil || m.Summary != nil || len(m.Copies) != 1 || m.Copies[0].State != p.CopyModified || m.Copies[0].Base != (p.TreeVersion{}) || m.Copies[0].Tip != (p.TreeVersion{}) {
+			t.Fatal(calls, m.CheckView)
+		}
+	}
+	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	if m := a.Model(); len(m.Copies) != 0 || m.copyHistory != nil || calls != 1 {
+		t.Fatal(calls, m.CheckView)
 	}
 }

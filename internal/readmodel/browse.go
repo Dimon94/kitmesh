@@ -43,6 +43,24 @@ type Entry struct {
 	Checkouts []p.Checkout
 }
 
+// AutomaticProjects 按宿主记录的实际工作区计数，设置不受浏览代表和搜索条件影响。
+func AutomaticProjects(catalog p.Catalog) []Group {
+	counts := make(map[p.CanonicalPath]int)
+	for _, skill := range catalog.Skills {
+		counts[skill.Workspace]++
+	}
+	for _, row := range catalog.Unattributed {
+		counts[row.Workspace]++
+	}
+	var groups []Group
+	for _, path := range slices.Sorted(maps.Keys(catalog.Projects)) {
+		if len(catalog.Projects[path].Hosts) > 0 {
+			groups = append(groups, Group{Workspace: path, Count: counts[path]})
+		}
+	}
+	return groups
+}
+
 func repository(skill p.Skill) (owner, label string) {
 	source := string(skill.ID.Source)
 	if skill.Upstream != nil {

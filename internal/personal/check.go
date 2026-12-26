@@ -83,7 +83,8 @@ type TreeVersion struct {
 	Commit, Tree string
 }
 
-// 每个仓库按相对目录索引完整树，仓库根用空串。取回失败时保留错误，不能据此判定目录已删除。
+// 每个仓库按相对目录索引完整树，仓库根用空串。Current 只含有普通文件 SKILL.md 的目录。
+// 取回失败时保留错误，不能据此判定技能已删除。
 type History struct {
 	Repository string
 	Current    map[string]TreeVersion

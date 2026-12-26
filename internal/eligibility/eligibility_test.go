@@ -2,6 +2,8 @@ package eligibility_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/eligibility"
+	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/identity"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -106,6 +109,72 @@ func TestS9ObservationFollowsCurrentFacts(t *testing.T) {
 	if got := eligibility.Evaluate(c, f, &last); got.State != p.UpToDate || got.Last == nil || *got.Last != saved {
 		t.Fatalf("HEAD 追平后应重算并保留观察：%+v", got)
 	}
+}
+
+func TestS9LegacyPathAndPhysicalIdentity(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	c := f.First
+	root := string(c.Root)
+	testkit.Git(t, root, "fetch", "--no-tags", "--", f.Remote, "+refs/heads/main:refs/remotes/origin/main")
+	g := git.New(f.Locations)
+	inspect := func() p.Facts {
+		t.Helper()
+		facts, err := g.Inspect(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return facts
+	}
+	facts := inspect()
+	_, legacy := behind(c, facts.Head, facts.TrackingSHA)
+	legacy.CommonDirID = filepath.Join(root, ".git")
+	t.Run("旧成功", func(t *testing.T) {
+		got := eligibility.Evaluate(c, facts, &legacy)
+		if got.State != p.UpdateAvailable || got.Last == nil || *got.Last != legacy {
+			t.Fatalf("旧成功未按原字段语义读回：%+v", got)
+		}
+		mismatch := legacy
+		mismatch.RemoteTipSHA = facts.Head
+		if got := eligibility.Evaluate(c, facts, &mismatch); got.State != p.CheckUnknown || got.Last != nil {
+			t.Fatalf("采信了跟踪提交不符的旧成功：%+v", got)
+		}
+		mismatch = legacy
+		mismatch.CommonDirID = filepath.Join(root, "elsewhere", ".git")
+		if got := eligibility.Evaluate(c, facts, &mismatch); got.State != p.CheckUnknown || got.Last != nil {
+			t.Fatalf("采信了公共目录不符的旧成功：%+v", got)
+		}
+	})
+	t.Run("旧失败", func(t *testing.T) {
+		failed := legacy
+		failed.Succeeded, failed.RemoteTipSHA = false, ""
+		got := eligibility.Evaluate(c, facts, &failed)
+		if got.State != p.CheckUnknown || got.Last == nil || *got.Last != failed {
+			t.Fatalf("旧失败未按原字段语义读回：%+v", got)
+		}
+	})
+	t.Run("同路径替换", func(t *testing.T) {
+		current := legacy
+		current.CommonDirID = facts.Identity.CommonDirID
+		if got := eligibility.Evaluate(c, facts, &current); got.State != p.UpdateAvailable {
+			t.Fatalf("当前物理标识未被采信：%+v", got)
+		}
+		common, moved := string(facts.CommonDir), filepath.Join(f.Home, "previous-git")
+		if err := os.Rename(common, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(common, os.DirFS(moved)); err != nil {
+			t.Fatal(err)
+		}
+		replacement := inspect()
+		if replacement.CommonDir != facts.CommonDir || replacement.TrackingSHA != facts.TrackingSHA {
+			t.Fatalf("样本改变了公共目录路径或跟踪提交：%+v", replacement)
+		}
+		got := eligibility.Evaluate(c, replacement, &current)
+		t.Logf("同路径替换物理标识 %s → %s，资格=%s", current.CommonDirID, replacement.Identity.CommonDirID, got.State)
+		if got.State != p.CheckUnknown || got.Last != nil {
+			t.Fatalf("采信了被替换仓库的物理标识：%+v", got)
+		}
+	})
 }
 
 func TestS2S6S10CandidatesByPhysicalRoot(t *testing.T) {

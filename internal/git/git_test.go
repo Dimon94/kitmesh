@@ -6,10 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Dimon94/kitmesh/internal/eligibility"
 	"github.com/Dimon94/kitmesh/internal/git"
+	"github.com/Dimon94/kitmesh/internal/identity"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -192,6 +195,55 @@ func TestDirtyAndPosition(t *testing.T) {
 	}
 }
 
+func TestPendingCherryPickS10(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	root := string(f.First.Root)
+	run := func(args ...string) string { return testkit.Git(t, root, args...) }
+	writeSkill := func(body string) { testkit.Write(t, filepath.Join(root, "SKILL.md"), body) }
+	run("switch", "-qc", "topic")
+	writeSkill("topic")
+	run("commit", "-qam", "one")
+	writeSkill("next")
+	run("commit", "-qam", "two")
+	run("switch", "-q", "main")
+	writeSkill("main")
+	run("commit", "-qam", "base")
+	cmd := exec.CommandContext(t.Context(), "git", "cherry-pick", "topic~1", "topic")
+	cmd.Dir = root
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_COMMITTER_NAME=KitMesh", "GIT_COMMITTER_EMAIL=test@example.invalid"}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT") {
+		t.Fatalf("预期首个提交冲突：%s %v", out, err)
+	}
+	writeSkill("merged")
+	run("commit", "-qam", "resolve first")
+	remote := filepath.Join(f.Home, "mirror")
+	run("clone", "-q", "--no-local", root, remote)
+	testkit.Write(t, filepath.Join(remote, "SKILL.md"), "later")
+	testkit.Git(t, remote, "commit", "-qam", "later")
+	localTransport(t, "https://example.invalid/Demo/Repo.git", remote)
+	g := git.New(f.Locations)
+	item := target(t, g, f.First)
+	if err := g.Fetch(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	facts := inspect(t, g, f.First)
+	id := facts.Identity
+	last := p.Observation{CheckoutRoot: id.CheckoutRoot, CommonDirID: id.CommonDirID, NormalizedRemoteURL: id.NormalizedRemoteURL,
+		Branch: id.Branch, UpstreamRef: id.UpstreamRef, Succeeded: true, RemoteTipSHA: facts.TrackingSHA}
+	got := eligibility.Evaluate(f.First, facts, &last)
+	status := run("status")
+	t.Logf("git status=%q，脏状态=%t，资格=%s", status, facts.Dirty, got.State)
+	if run("status", "--porcelain") != "" || facts.Position == nil || *facts.Position != (p.Position{Behind: 1}) ||
+		!facts.Dirty || got.State != p.Dirty || eligibility.Evaluate(f.First, facts, nil).State != p.CheckUnknown {
+		t.Fatalf("未完成拣选的事实或裁决错误：%+v", got)
+	}
+	run("cherry-pick", "--quit")
+	if got := eligibility.Evaluate(f.First, inspect(t, g, f.First), &last); got.State != p.UpdateAvailable {
+		t.Fatalf("拣选结束后应恢复资格：%+v", got)
+	}
+}
+
 func TestFetchBoundaries(t *testing.T) {
 	f := testkit.NewCheckouts(t)
 	g := git.New(f.Locations)
@@ -227,6 +279,7 @@ func TestHistory(t *testing.T) {
 	g := git.New(loc)
 	remote := filepath.Join(loc.Home, "upstream")
 	dir := "skills/示例"
+	testkit.Write(t, filepath.Join(remote, "SKILL.md"), "root")
 	testkit.Write(t, filepath.Join(remote, dir, "SKILL.md"), "same")
 	testkit.Write(t, filepath.Join(remote, dir, "data"), "v1")
 	testkit.Repository(t, remote, "")
@@ -268,6 +321,49 @@ func TestHistory(t *testing.T) {
 	}
 	if _, err := g.History(ctx, "../outside"); err == nil {
 		t.Fatal("越过缓存目录")
+	}
+}
+
+func TestHistoryRequiresRegularSkillEntryS12(t *testing.T) {
+	loc := testkit.New(t)
+	remote := filepath.Join(loc.Home, "upstream")
+	const repository = "Demo/Repo"
+	localTransport(t, "https://github.com/"+repository+".git", remote)
+	var records []p.ManagedSkill
+	for i, folder := range []string{"", "skills/demo", "linked", "directory"} {
+		local := p.CanonicalPath(filepath.Join(loc.Home, "copy", strconv.Itoa(i)))
+		for _, root := range []string{filepath.Join(remote, folder), string(local)} {
+			testkit.Write(t, filepath.Join(root, "SKILL.md"), "demo")
+			testkit.Write(t, filepath.Join(root, "README"), "保留")
+		}
+		records = append(records, p.ManagedSkill{ID: p.SkillID{Source: p.SourceKey(local)}, CheckoutRoot: local,
+			Upstream: &p.Upstream{Repository: repository, File: filepath.ToSlash(filepath.Join(folder, "SKILL.md"))}})
+	}
+	testkit.Repository(t, remote, "")
+	testkit.Git(t, remote, "rm", "SKILL.md", "skills/demo/SKILL.md", "linked/SKILL.md", "directory/SKILL.md")
+	testkit.Write(t, filepath.Join(remote, "directory", "SKILL.md", "README"), "目录")
+	testkit.Write(t, filepath.Join(remote, "other", "SKILL.md"), "另一个技能")
+	if err := os.Symlink("README", filepath.Join(remote, "linked", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Git(t, remote, "add", ".")
+	testkit.Git(t, remote, "commit", "-qm", "移除技能入口")
+	h, err := git.New(loc).History(t.Context(), repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := identity.CompareCopies(records, p.LocalEvidence{}, h)
+	if len(got) != len(records) {
+		t.Fatalf("结果数不符：%+v", got)
+	}
+	for i, a := range got {
+		t.Logf("%s → %s", records[i].Upstream.File, a.State)
+		if a.Dir != records[i].CheckoutRoot || a.State != p.CopyDeleted || a.Base != (p.TreeVersion{}) || a.Tip != (p.TreeVersion{}) {
+			t.Errorf("预期入口已删除且无候选：%+v", a)
+		}
+		if read(t, filepath.Join(string(a.Dir), "SKILL.md")) != "demo" || read(t, filepath.Join(string(a.Dir), "README")) != "保留" {
+			t.Error("本地原件发生变化")
+		}
 	}
 }
 

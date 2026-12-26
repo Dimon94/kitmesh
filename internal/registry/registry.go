@@ -67,7 +67,7 @@ func (r *Registry) Load() (personal.Records, error) {
 	r.loaded, r.known, r.restricted = false, nil, nil
 	data, info, err := r.read()
 	if err != nil {
-		return personal.Records{}, err
+		return personal.Records{}, &LoadError{r.path, Unreadable, err}
 	}
 	var records personal.Records
 	if data == nil && r.failedResetPath != "" {
@@ -94,20 +94,23 @@ func (r *Registry) Load() (personal.Records, error) {
 func (r *Registry) read() ([]byte, os.FileInfo, error) {
 	file, err := os.Open(r.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		// Open 也会跟随失联链接。只有目录项本身不存在才允许首次建档。
+		if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
 	}
 	if err != nil {
-		return nil, nil, &LoadError{r.path, Unreadable, err}
+		return nil, nil, err
 	}
 	defer file.Close()
 	// Windows 的路径查询可能延迟取得文件身份。用读取原字节的句柄固定身份。
 	info, err := file.Stat()
 	if err != nil {
-		return nil, nil, &LoadError{r.path, Unreadable, err}
+		return nil, nil, err
 	}
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return nil, nil, &LoadError{r.path, Unreadable, err}
+		return nil, nil, err
 	}
 	return data, info, nil
 }

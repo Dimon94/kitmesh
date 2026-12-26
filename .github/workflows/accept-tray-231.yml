@@ -1,0 +1,91 @@
+name: "KitMesh #231 · 桌面专项验收"
+
+on:
+  push:
+    branches: [test/231-tray-acceptance]
+
+permissions:
+  contents: read
+
+jobs:
+  accept:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {scenario: no-host, runner: ubuntu-24.04, target: linux/amd64}
+          - {scenario: reject, runner: ubuntu-24.04, target: linux/amd64}
+          - {scenario: panel, runner: ubuntu-24.04, target: linux/amd64}
+          - {scenario: explorer, runner: windows-2025, target: windows/amd64}
+          - {scenario: focus, runner: macos-15, target: darwin/arm64}
+    name: ${{ matrix.scenario }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      TARGET: ${{ matrix.target }}
+      PRODUCT: fd8fcdaa81f45fb4ee2346448f492b5147e8e337
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.13'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          packages=(libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11 xdotool wmctrl openbox x11-utils scrot)
+          if [[ "$SCENARIO" == panel ]]; then
+            packages+=(xfce4-panel xfconf libdbusmenu-gtk3-4)
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - if: runner.os == 'Windows'
+        run: python -m pip install pywinauto pillow
+      - name: 按场景操作原生桌面并读回
+        shell: bash
+        run: |
+          set -eo pipefail
+          out="$RUNNER_TEMP/tray-231"
+          mkdir -p "$out"
+          {
+            set -x
+            echo "product=$PRODUCT acceptance=$GITHUB_SHA runner=$RUNNER_OS/$RUNNER_ARCH image=$ImageVersion"
+            git rev-parse HEAD
+            go version
+            go list -m github.com/egoist/mygo
+            python3 -V
+            git --version
+            uname -a
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              sw_vers
+              CGO_ENABLED=0 go test -mod=readonly -tags mygo_nowebview -c -o "$out/../focus.test" ./cmd/kitmesh
+              python3 -u -B script/accept_tray_231.py "$out/../focus.test" "$out"
+            else
+              binary=$(script/build_desktop.sh "$TARGET" --automation)
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                dpkg-query -W dbus-daemon systemd openbox libgtk-4-1 xdotool
+                export XDG_RUNTIME_DIR=$(mktemp -d)
+                xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash script/accept_tray_231.sh "$binary" "$out"
+              else
+                python -m pip show pywinauto pillow
+                python -u -B script/accept_tray_231.py "$binary" "$out"
+              fi
+            fi
+          } 2>&1 | tee "$out/desktop.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tray-231-${{ matrix.scenario }}-${{ github.sha }}
+          path: ${{ runner.temp }}/tray-231
+          if-no-files-found: error

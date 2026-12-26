@@ -31,10 +31,11 @@ func main() {
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
 		a := app.Open(personal.Locations{Home: home, ConfigDir: config})
-		mygo.NewWindow(mygo.WindowOptions{
+		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 940, Height: 720, MinWidth: 540, MinHeight: 360,
 			Content: ui.View(func() { mainWindow(a, icon) }),
 		})
+		attachDesktop(a, window)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

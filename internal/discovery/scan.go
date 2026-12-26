@@ -50,7 +50,7 @@ func Scan(roots personal.PersonalRoots, originals []personal.Original) personal.
 			continue
 		}
 		r := rootScan{scan: &s, root: root, seen: make(map[personal.FileID]bool)}
-		if r.visit(root.Path, info.Mode(), "") {
+		if r.visit(root.Path, info.Mode(), "", 0) {
 			readable = true
 		}
 	}
@@ -76,12 +76,17 @@ func (s *scan) issue(path, reason string) {
 
 type rootScan struct {
 	*scan
-	root personal.PersonalRoot
-	seen map[personal.FileID]bool
+	root      personal.PersonalRoot
+	seen      map[personal.FileID]bool
+	workspace personal.CanonicalPath
+	projects  map[personal.CanonicalPath]personal.Project
+	warnings  *[]personal.Issue
+	home      string
 }
 
-func (r *rootScan) visit(path string, mode os.FileMode, link string) bool {
-	if mode&os.ModeSymlink != 0 {
+func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) bool {
+	isLink := mode&os.ModeSymlink != 0
+	if isLink {
 		target, err := os.Readlink(path)
 		if err != nil {
 			r.issue(path, err.Error())
@@ -96,7 +101,7 @@ func (r *rootScan) visit(path string, mode os.FileMode, link string) bool {
 		mode = info.Mode()
 	}
 	if !mode.IsDir() {
-		if path == r.root.Path {
+		if path == r.root.Path && r.workspace == "" {
 			r.issue(path, "个人技能根不是目录。请恢复目录后重新扫描。")
 		}
 		return false
@@ -104,6 +109,9 @@ func (r *rootScan) visit(path string, mode os.FileMode, link string) bool {
 	dir, id, err := directoryIdentity(path, nil)
 	if err != nil {
 		r.issue(path, err.Error())
+		return false
+	}
+	if r.workspace != "" && !r.enterProject(path, dir, depth, isLink) {
 		return false
 	}
 	if r.seen[id] {
@@ -139,14 +147,14 @@ func (r *rootScan) visit(path string, mode os.FileMode, link string) bool {
 	}
 	if skill || projection != nil {
 		r.addSkill(personal.Entry{
-			Root: r.root.Path, Hosts: r.root.Hosts, AsFound: path, Dir: personal.CanonicalPath(dir),
+			Workspace: r.workspace, Root: r.root.Path, Hosts: r.root.Hosts, AsFound: path, Dir: personal.CanonicalPath(dir),
 			DirectoryID: id, LinkTarget: link, Projection: projection,
 		})
 		return true
 	}
 	for _, child := range children {
-		if child.Name() != ".git" && (child.IsDir() || child.Type()&os.ModeSymlink != 0) {
-			r.visit(filepath.Join(path, child.Name()), child.Type(), link)
+		if (child.Name() != ".git" || r.workspace != "") && (child.IsDir() || child.Type()&os.ModeSymlink != 0) {
+			r.visit(filepath.Join(path, child.Name()), child.Type(), link, depth+1)
 		}
 	}
 	return true
@@ -191,7 +199,7 @@ func (s *scan) addSkill(entry personal.Entry) bool {
 		entry.WorktreeRoot, err = s.nearestWorktree(dir)
 		if err != nil {
 			s.issue(entry.AsFound, err.Error())
-		} else if entry.WorktreeRoot == "" {
+		} else if entry.WorktreeRoot == "" && entry.Workspace == "" {
 			entry.Fingerprint, err = fingerprint(dir)
 			if err != nil {
 				var pathErr *os.PathError
@@ -233,13 +241,17 @@ func (s *scan) recordWorktree(dir string) {
 		return
 	}
 	s.worktrees[dir] = true
-	cmd := exec.Command("git", "config", "--local", "--get", "remote.origin.url")
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
-	out, err := cmd.Output()
+	out, err := localGit(dir, "config", "--local", "--get", "remote.origin.url")
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
 		s.issue(dir, fmt.Sprintf("本地 Git 来源读取失败。请检查工作树后重新扫描。%v", err))
 	}
 	s.Worktrees = append(s.Worktrees, personal.Worktree{Root: personal.CanonicalPath(dir), Origin: strings.TrimSpace(string(out))})
+}
+
+func localGit(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}
+	return cmd.Output()
 }

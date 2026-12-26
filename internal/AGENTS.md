@@ -92,6 +92,11 @@
 | #246 主窗口 | `PreviewSource`、`PreviewRetained`、`CancelPreview`、`Model` 核对输入、候选与取消 | S1、S2、S3、S4、S5、S6、S7、S8、S10、S15 |
 | #247 主窗口 | `SelectInstall`、`ConfirmInstall`、`CancelPreview`、`Model` 核对确认、逐项结果、重开和补齐 | S1–S15 |
 
+- repo://internal/hostprofile/available.go 的 `Available(locations)` 仅列可执行且有专属根写入资格的宿主。默认档位为按需搜索。共享根附实际读者，只说明影响。
+- 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
+- repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标，整批预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
+- repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。
+
 ## 旧版宿主残留
 
 - repo://internal/legacyresidue/residue.go 的 `Inspect(home)` 只读用户主目录。`Report` 分列已核实的 Pi 文件、归属不明的 Pi 路径、共享配置手动指引和各宿主检查错误。四项都为空时 `Empty()` 才返回真。Codex 的 `# kitmesh-project-skills` 项目段不算旧配置。

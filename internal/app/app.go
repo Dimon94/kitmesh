@@ -4,9 +4,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/Dimon94/kitmesh/internal/audit"
 	"github.com/Dimon94/kitmesh/internal/discovery"
+	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/identity"
+	"github.com/Dimon94/kitmesh/internal/legacyresidue"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
@@ -25,6 +29,9 @@ const (
 )
 
 type Scan struct {
+	Residue  Residue
+	Located  *readmodel.Location
+	Mapping  *MappingReceipt
 	Blocked  error
 	Records  p.Records
 	Roots    []p.RootReport
@@ -32,15 +39,21 @@ type Scan struct {
 	Issues   []p.Issue
 	Catalog  p.Catalog
 	Projects discovery.ProjectScan
+	evidence p.LocalEvidence
 }
 
 type SkillReadModel struct {
 	Scan
-	Loading bool
-	Scope   Scope
-	Query   string
-	Library readmodel.Library
-	Reader  *Selection
+	CheckView
+	Activity     *Activity
+	ConfirmReset bool
+	ResetError   error
+	Preserved    string
+	Loading      bool
+	Scope        Scope
+	Query        string
+	Library      readmodel.Library
+	Reader       *Selection
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -60,14 +73,30 @@ type Selection struct {
 }
 
 type App struct {
-	locations p.Locations
-	registry  *registry.Registry
-	model     ui.Signal[SkillReadModel]
-	expanded  []p.GroupID
+	locations                        p.Locations
+	registry                         *registry.Registry
+	model                            ui.Signal[SkillReadModel]
+	expanded                         []p.GroupID
+	git                              *git.Git
+	audit                            *audit.Audit
+	fetch                            p.Fetch
+	history                          p.ReadHistory
+	post                             func(func())
+	now                              func() time.Time
+	windowOpen, pendingOpen, exiting bool
+	inFlight                         *operation
+	afterScan                        []func()
 }
 
 func Open(locations p.Locations) *App {
-	a := &App{locations: locations, registry: registry.New(locations)}
+	g := git.New(locations)
+	a := &App{
+		locations: locations, registry: registry.New(locations),
+		git: g, audit: audit.New(locations), fetch: g.Fetch, history: g.History, now: time.Now,
+	}
+	if mygo.App.IsReady() {
+		a.post = mygo.App.WhenReady
+	}
 	a.Rescan()
 	return a
 }
@@ -90,7 +119,7 @@ func (a *App) scan(records p.Records, err error) Scan {
 			issues = append(issues, p.Issue{Path: string(path), Reason: mapping.Reason})
 		}
 	}
-	return Scan{Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects}
+	return Scan{Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
@@ -99,6 +128,8 @@ func (a *App) Rescan() {
 	if m.Loading || m.Reader != nil {
 		return
 	}
+	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
+	a.model.Set(m)
 	a.refresh(func() Scan { return a.scan(a.registry.Load()) })
 }
 
@@ -129,13 +160,24 @@ func (a *App) commitProject(change registry.Change) error {
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
 func (a *App) refresh(scan func() Scan) {
-	publish := func(next Scan) {
+	publish := func(next Scan, view CheckView) {
+		if a.exiting {
+			return
+		}
 		m := a.model.Peek()
 		m.Loading, m.Scan = false, next
+		view.Progress = m.Progress
+		m.CheckView = view
 		a.publish(m)
+		for _, publish := range a.afterScan {
+			publish()
+		}
+		a.afterScan = nil
+		a.checkOnOpen()
 	}
-	if !mygo.App.IsReady() {
-		publish(scan())
+	if a.post == nil {
+		next := scan()
+		publish(next, a.inspect(next))
 		return
 	}
 	m := a.model.Peek()
@@ -143,7 +185,8 @@ func (a *App) refresh(scan func() Scan) {
 	a.model.Set(m)
 	go func() {
 		next := scan()
-		mygo.App.WhenReady(func() { publish(next) })
+		view := a.inspect(next)
+		a.post(func() { publish(next, view) })
 	}()
 }
 

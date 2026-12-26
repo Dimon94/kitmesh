@@ -1,6 +1,7 @@
 package personal
 
 type Resolve func(scan ScanResult, records Records, evidence LocalEvidence) Catalog
+type MappingTargets func(catalog Catalog, path CanonicalPath) []Skill
 
 // ReadEvidence 在 Resolve 前读取本地证据。只有完成的交接才进入 Completed。
 type ReadEvidence func(locations Locations, scan ScanResult, records Records) LocalEvidence
@@ -25,8 +26,10 @@ type Catalog struct {
 	Skills        []Skill
 	Unattributed  []Row
 	Installations []Installation
-	Checkouts     []Checkout
-	Mappings      map[CanonicalPath]MappingResult
+	// 失效和未核实的映射仍占用安装位置，显式移除后才能重新绑定。
+	BindableCopies []Installation
+	Checkouts      []Checkout
+	Mappings       map[CanonicalPath]MappingResult
 }
 
 type Skill struct {
@@ -47,8 +50,10 @@ type Row struct {
 }
 
 type Installation struct {
-	Workspace     CanonicalPath
-	RowID         RowID
+	Workspace CanonicalPath
+	RowID     RowID
+	// 内容相同的安装合组时，缺省名称仍取各自的目录名。
+	Name          string
 	Root, AsFound string
 	Dir           CanonicalPath
 	Hosts         []Host

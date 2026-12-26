@@ -41,3 +41,56 @@ func TestDurabilityUnconfirmed(t *testing.T) {
 		t.Fatalf("没有读到实际替换结果 %+v %v", got, err)
 	}
 }
+
+func TestResetS19WriteFailure(t *testing.T) {
+	l := testkit.New(t)
+	r := New(l)
+	dir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+	path := filepath.Join(dir, "registry.json")
+	history := filepath.Join(dir, "audit-history.json")
+	testkit.Write(t, history, "history")
+	testkit.Write(t, path, "{")
+	if _, err := r.Load(); err == nil {
+		t.Fatal("坏登记未受限")
+	}
+	r.replace = func(from, to string) (bool, error) {
+		files, err := filepath.Glob(filepath.Join(dir, "registry.reset-*.json"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("替换前未保全 %v %v", files, err)
+		}
+		if b, err := os.ReadFile(files[0]); err != nil || string(b) != "{" {
+			t.Fatalf("保留原件 %q %v", b, err)
+		}
+		return false, os.ErrPermission
+	}
+	saved, err := r.Reset(true)
+	if !errors.Is(err, os.ErrPermission) || saved == "" || !strings.Contains(err.Error(), saved) ||
+		!strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "重新读取") {
+		t.Fatalf("无法定位写入失败 %q %v", saved, err)
+	}
+	t.Log(err)
+	if _, err := r.Commit(RemoveProject("/projects")); err == nil || !strings.Contains(err.Error(), "重新读取") {
+		t.Fatalf("失败后允许提交 %v", err)
+	}
+	if _, err := New(l).Load(); err == nil {
+		t.Fatal("重开误报首次使用")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Load(); err == nil || !strings.Contains(err.Error(), saved) {
+		t.Fatalf("失败后缺失登记未保留恢复方向 %v", err)
+	}
+	if _, err := r.Reset(true); err == nil {
+		t.Fatal("重放了过期确认")
+	}
+	for p, want := range map[string]string{saved: "{", history: "history"} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Fatalf("文件变化 %s %q %v", p, b, err)
+		}
+	}
+	testkit.Write(t, path, `{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}`)
+	if got, err := r.Load(); err != nil || got.SchemaVersion != 1 {
+		t.Fatalf("修复后未按盘面重读 %+v %v", got, err)
+	}
+}

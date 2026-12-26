@@ -23,12 +23,21 @@
 - `personal/reader.go` 固定 `Open`、`Browse` 和 `Reader` 的参数。App 和读模型各自定义返回类型。
 - `testkit/fixture.go` 提供 `New(t)` 创建隔离目录，`Write(t, path, text)` 写入样本，`Repository(t, root, origin)` 提交本地目录，`Git(t, root, args...)` 操作样本历史。只传测试目录。用 `go test -v ./internal/testkit -run TestIsolatedCheckout` 复跑 `fixture_test.go` 的磁盘与 Git 读回。
 
-## 手动项目和逐检出观察
+## 手动项目、逐检出观察和来源映射
 
 - repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。
 - 同一用户会话共用一个 `registry.New(locations)` 实例。先 `Load()`，再用 repo://internal/registry/commit.go 的 `Commit(change)` 提交 `AddProject(root)`、`RemoveProject(path)` 或 `PutObservation(value)`。移除只认手动项。检查方先核对身份，按 `CheckoutRoot` 交单槽观察。完成时间按旧格式存 UTC 整秒。
+- 来源映射沿用同一 `Commit`。`AddMapping(path, target)` 不覆盖已有目标。`RemoveMapping(path, target)` 按展示时的安装规范路径、来源键和相对目录删除，无需安装仍在。只有 `err == nil` 才发布返回的记录并追加历史。`errors.Is(err, registry.ErrNoChange)` 表示重复同值或移除缺项，未写入。目标不符时重新读取并选择。
 - repo://internal/registry/registry.go 保留已知字节，按来源版本读回。提交检测到外部漂移或替换后未确认持久化时，须重新 `Load` 再选择。repo://internal/registry/replace_unix.go 在替换后同步目录，repo://internal/registry/replace_windows.go 执行同卷写穿替换。
 - 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
+- 运行 `go test -v ./internal/registry -run Mapping`。repo://internal/registry/mapping_test.go 核对逐位置增删、四种旧登记交错提交、无变化零写和拒绝误删。
+
+## 受限登记重置
+
+- repo://internal/registry/registry.go 的 `Load` 失败时原件留在原位。只对读到原字节的损坏或未来版登记开放重置。调用方每次重读都要废弃旧确认。
+- repo://internal/registry/commit.go 的 `Reset(confirmed bool) (preservedPath string, err error)` 与 `Load`、`Commit` 共用同一实例和锁。取消保持原受限结果。确认后核对身份与字节，在同目录写入独立的 `registry.reset-*.json` 并同步，再经 `save` 复核并原子替换为空 v3。只有成功才恢复扫描。
+- 保全失败时原件仍在原路径。保全后写入失败时同时返回保留路径和错误。提示用户核对登记、修复后重读，不重放确认。该实例在失败后遇到缺文件仍保持受限。
+- 运行 `go test -v ./internal/registry -run Reset`。repo://internal/registry/reset_test.go 核对取消、原件变化、保全、重开和其他文件不变。repo://internal/registry/replace_test.go 在原子替换处制造失败，核对保留位置、拒写和修复后重读。
 
 ## 项目发现、展示代表与实际检出
 
@@ -75,9 +84,15 @@
 | 票与模块 | 入口及读回 | 场景 |
 | --- | --- | --- |
 | #241 Git | `ParsePublic`、`StagePublic`、`Retain`、`Discard` 核对分支、完整检出和取消清理 | S1、S2、S3、S6、S15 |
-| #242 Discovery、Identity | `ScanSource`、`OriginalAt`、`Resolve` 核对原件、物理根和内容 | S1、S2、S4、S5、S6、S7、S15 |
+| #242 Discovery、Identity | 仓库用 `ScanSource`，本机用 `ScanLocalSource`，`OriginalAt` 和 `Resolve` 核对原件、物理根和内容 | S1、S2、S4、S5、S6、S7、S15 |
 | #243 Host Profile | `Available` 核对可执行宿主、专属根、档位与共享读者 | S1、S4、S5、S8、S10、S11、S12、S13、S15 |
 | #244 Registry | `RegisterOriginals`、`Commit`、`Load` 核对仅入库、主张、升级与失败保全 | S4、S5、S9、S10、S11、S13 |
 | #245 Projection、Skill Index | `PreviewInstallation`、`Install`、`InspectInstallation` 核对目标、入口、资源、索引和规则 | S1、S5、S7、S8、S10、S11、S12、S13、S14、S15 |
 | #246 主窗口 | `PreviewSource`、`PreviewRetained`、`CancelPreview`、`Model` 核对输入、候选与取消 | S1、S2、S3、S4、S5、S6、S7、S8、S10、S15 |
 | #247 主窗口 | `SelectInstall`、`ConfirmInstall`、`CancelPreview`、`Model` 核对确认、逐项结果、重开和补齐 | S1–S15 |
+
+## 旧版宿主残留
+
+- repo://internal/legacyresidue/residue.go 的 `Inspect(home)` 只读用户主目录。`Report` 分列已核实的 Pi 文件、归属不明的 Pi 路径、共享配置手动指引和各宿主检查错误。四项都为空时 `Empty()` 才返回真。Codex 的 `# kitmesh-project-skills` 项目段不算旧配置。
+- repo://internal/legacyresidue/pi.go 的 `UninstallLegacyPi(home, shown)` 接收本轮展示的 `VerifiedPiArtifacts` 原值。App 负责登记状态、操作互斥和明确意图。卸载按 Reefward、Pagugu 分别复核脚本声明、文件身份和披露范围。同一扩展的文件变化时保留标记，返回新报告供重新选择。先删独占配置及两种精确备份，再删标记脚本，只清腾空目录。失败即停，`UninstallError` 给出失败路径和已移除文件。
+- repo://internal/legacyresidue/residue_test.go 通过两个公开入口检查隔离目录、链接、共享文件和失败后的剩余范围。运行 `go test -v ./internal/legacyresidue`。

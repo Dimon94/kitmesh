@@ -128,9 +128,7 @@ def windows_setup():
     capture("explorer-before")
 
 
-def explorer_menu(action):
-    from ctypes import wintypes
-    from pywinauto import mouse
+def explorer_icon():
     user = ctypes.windll.user32
 
     def icon():
@@ -151,6 +149,14 @@ def explorer_menu(action):
             arrow.click_input()
         target = wait("Explorer 未显示 KitMesh 图标", icon)
     print("Explorer 图标", target.element_info, target.rectangle())
+    return target
+
+
+def explorer_menu(action):
+    from ctypes import wintypes
+    from pywinauto import mouse
+    user = ctypes.windll.user32
+    target = explorer_icon()
     target.right_click_input()
     popup = wait("缺少 Win32 弹出菜单", lambda: user.FindWindowW("#32768", None))
     pid = ctypes.c_uint()
@@ -169,6 +175,30 @@ def explorer_menu(action):
     mouse.move(coords=point)
     capture("explorer-open" if action == opening else "explorer-quit")
     mouse.click(coords=point)
+
+
+def windows_system_exit():
+    from ctypes import wintypes
+
+    class UniqueProcess(ctypes.Structure):
+        _fields_ = [("pid", wintypes.DWORD), ("created", wintypes.FILETIME)]
+
+    target = UniqueProcess(process.pid)
+    times = [wintypes.FILETIME() for _ in range(3)]
+    assert ctypes.windll.kernel32.GetProcessTimes(
+        wintypes.HANDLE(int(process._handle)), ctypes.byref(target.created),
+        *(ctypes.byref(t) for t in times))
+    rm = ctypes.windll.rstrtmgr
+    session = wintypes.DWORD()
+    assert rm.RmStartSession(ctypes.byref(session), 0, ctypes.create_unicode_buffer(33)) == 0
+    try:
+        assert rm.RmRegisterResources(session, 0, None, 1, ctypes.byref(target), 0, None) == 0
+        print("Windows Restart Manager 非强制退出", target.pid, state())
+        result = rm.RmShutdown(session, 0, None)
+        print("RmShutdown", result, "进程返回值", process.poll())
+        assert result == 0
+    finally:
+        rm.RmEndSession(session)
 
 
 def mac(command, reply=False):
@@ -315,6 +345,11 @@ def desktop(resident):
     else:
         menu = explorer_menu
     if not resident:
+        if scenario == "windows-system":
+            explorer_icon()
+            capture("visible-exit")
+            windows_system_exit()
+            return
         capture("visible-exit")
         if scenario == "panel":
             print("系统退出 SIGTERM")
@@ -387,6 +422,6 @@ if __name__ == "__main__":
         linux_setup()
     elif os.name == "nt":
         windows_setup()
-    run_case(True)
+    run_case(scenario != "windows-system")
     if scenario in ("panel", "explorer"):
         run_case(False)

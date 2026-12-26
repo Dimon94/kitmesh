@@ -1,6 +1,10 @@
 package eligibility
 
-import p "github.com/Dimon94/kitmesh/internal/personal"
+import (
+	"slices"
+
+	p "github.com/Dimon94/kitmesh/internal/personal"
+)
 
 var (
 	_ p.Evaluate   = Evaluate
@@ -69,7 +73,7 @@ func Candidates(scan p.ScanOutcome, catalog p.Catalog, byRoot map[p.CanonicalPat
 	for _, skill := range catalog.Skills {
 		for _, c := range skill.Checkouts {
 			ids := members[c]
-			if skill.ID.Source == c.Source && (len(ids) == 0 || ids[len(ids)-1] != skill.ID) {
+			if skill.ID.Source == c.Source && !slices.Contains(ids, skill.ID) {
 				members[c] = append(ids, skill.ID)
 			}
 		}

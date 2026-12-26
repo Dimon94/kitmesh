@@ -115,7 +115,9 @@ func TestS2S6S10CandidatesByPhysicalRoot(t *testing.T) {
 	first, second := repos.First, repos.Second
 	shared := p.SkillID{Source: first.Source}
 	extra := p.SkillID{Source: first.Source, RelativeDir: "extra"}
-	catalog.Skills = append(catalog.Skills, p.Skill{ID: extra, Checkouts: []p.Checkout{first}})
+	firstOnly := p.Skill{ID: extra, Checkouts: []p.Checkout{first}}
+	catalog.Skills = append([]p.Skill{firstOnly}, catalog.Skills...)
+	catalog.Skills = append(catalog.Skills, firstOnly)
 	byRoot := make(map[p.CanonicalPath]p.Assessment)
 	check := func(c p.Checkout, remote string, skills ...p.SkillID) p.Candidate {
 		t.Helper()
@@ -130,7 +132,7 @@ func TestS2S6S10CandidatesByPhysicalRoot(t *testing.T) {
 		byRoot[c.Root] = eligibility.Evaluate(c, f, &last)
 		return p.Candidate{Target: target, Skills: skills, Head: head, Tip: tip}
 	}
-	a := check(first, string(second.Root), shared, extra)
+	a := check(first, string(second.Root), extra, shared)
 	b := check(second, repos.Remote, shared)
 	for _, outcome := range []p.ScanOutcome{p.Partial, p.Failed} {
 		if got := eligibility.Candidates(outcome, catalog, byRoot); len(got) != 0 {

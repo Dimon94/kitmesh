@@ -34,18 +34,18 @@ func mainWindow(a *app.App, icon *ui.Bitmap) {
 	ui.Current().SetThemes(&light, &dark)
 	settings := ui.NewSignal(false)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(900), s.AlignSelf(s.Center), s.Padding(20, 24, 0), s.Gap(16)).Children(func() {
-		ui.Show(func() bool { return settings.Get() && a.Model().Blocked == nil }, func() {
-			ui.Show(func() bool { return a.Model().Loading }, loading, func() {
-				projectSettings(a, func() { settings.Set(false) })
-			})
-		}, func() {
-			toolbar(a, icon, func() { settings.Set(true) })
-			ui.Show(func() bool { return a.Model().Loading }, loading, func() {
-				ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
-					ui.ScrollView().Style(s.Grow(1)).Children(func() {
-						ui.Text(ui.Untrack(a.Model).Blocked.Error()).Style(card, s.Padding(16), s.BreakAll(true)).Selectable()
-					})
-				}, func() { library(a) })
+		ui.Show(func() bool { return a.Model().Activity != nil }, func() { historyView(a) }, func() {
+			ui.Show(func() bool { return settings.Get() && a.Model().Blocked == nil }, func() {
+				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+					projectSettings(a, func() { settings.Set(false) })
+				})
+			}, func() {
+				toolbar(a, icon, func() { settings.Set(true) })
+				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+					ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
+						recoveryView(a)
+					}, func() { library(a) })
+				})
 			})
 		})
 	})
@@ -105,6 +105,14 @@ func library(a *app.App) {
 		}).Role(ui.RoleStatus).Style(muted)
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
+		maintenance(a)
+		currentSkill(a)
+		if m := ui.Untrack(a.Model); m.Preserved != "" {
+			ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {
+				ui.Text("登记已重置。原文件已保留在以下位置。").Role(ui.RoleStatus)
+				readable(m.Preserved)
+			})
+		}
 		mappingStatus(ui.Untrack(a.Model))
 		checkStatus(a)
 		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Personal }, func() {

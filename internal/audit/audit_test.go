@@ -38,12 +38,31 @@ func readHistory(t *testing.T, path string) []map[string]any {
 	return doc.Records
 }
 
+func appendedRecord(t *testing.T, records, previous []map[string]any, start time.Time) map[string]any {
+	t.Helper()
+	if len(records) != len(previous)+1 || !reflect.DeepEqual(records[:len(previous)], previous) {
+		t.Fatalf("应保留旧记录并只追加一条，读到 %v", records)
+	}
+	last := records[len(previous)]
+	id, _ := last["id"].(string)
+	stamp, _ := last["recordedAt"].(string)
+	when, err := time.Parse(time.RFC3339, stamp)
+	if id == "" || err != nil || when.Before(start) || when.After(time.Now()) {
+		t.Fatalf("记录标识或时间错误 %v", last)
+	}
+	for _, old := range previous {
+		if old["id"] == id {
+			t.Fatalf("记录标识重复 %s", id)
+		}
+	}
+	return last
+}
+
 func TestRecordCheckRun(t *testing.T) {
 	loc := testkit.New(t)
 	path := historyPath(loc)
 	testkit.Write(t, path, `{"schemaVersion":1,"records":[`+legacy+`]}`)
 	previous := readHistory(t, path)
-	ids := map[string]bool{"legacy": true}
 	for _, tc := range []struct {
 		summary    personal.Summary
 		outcome    string
@@ -59,19 +78,9 @@ func TestRecordCheckRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		records := readHistory(t, path)
-		if len(records) != len(previous)+1 || !reflect.DeepEqual(records[:len(previous)], previous) {
-			t.Fatalf("应保留旧记录并只追加一条，读到 %v", records)
-		}
-		last := records[len(previous)]
-		id, _ := last["id"].(string)
-		stamp, _ := last["recordedAt"].(string)
-		when, err := time.Parse(time.RFC3339, stamp)
-		if id == "" || ids[id] || err != nil || when.Before(start) || when.After(time.Now()) {
-			t.Fatalf("记录标识或时间错误 %v", last)
-		}
-		ids[id] = true
+		last := appendedRecord(t, records, previous, start)
 		want := map[string]any{
-			"id": id, "recordedAt": stamp, "action": "check-run", "outcome": tc.outcome,
+			"id": last["id"], "recordedAt": last["recordedAt"], "action": "check-run", "outcome": tc.outcome,
 			"checkRunScope": map[string]any{"checkableCount": 2.0, "succeededCount": tc.ok, "failedCount": tc.failed, "skippedCount": 1.0},
 		}
 		if !reflect.DeepEqual(last, want) {
@@ -79,6 +88,65 @@ func TestRecordCheckRun(t *testing.T) {
 		}
 		t.Logf("读回 %d 条，首条 %s，末条 %v", len(records), records[0]["id"], last)
 		previous = records
+	}
+}
+
+func TestRecordMapping(t *testing.T) {
+	loc := testkit.New(t)
+	path := historyPath(loc)
+	testkit.Write(t, path, `{"schemaVersion":1,"records":[`+legacy+`]}`)
+	writer := audit.New(loc)
+	if err := writer.RecordCheckRun(personal.Summary{Outcome: personal.RunPartial, Succeeded: 1, Failed: 1, Skipped: 1}); err != nil {
+		t.Fatal(err)
+	}
+	previous := readHistory(t, path)
+	a := personal.SkillID{Source: "github.com/Owner/a", RelativeDir: "skills/example"}
+	b := personal.SkillID{Source: "github.com/Owner/b"}
+	gone := personal.SkillID{Source: "github.com/Owner/repo", RelativeDir: "skills/example"}
+	for _, tc := range []struct {
+		event   audit.MappingEvent
+		outcome string
+	}{
+		{audit.MappingEvent{Outcome: audit.MappingCreated, Path: "/second", Target: a}, "created"},
+		{audit.MappingEvent{Outcome: audit.MappingCreated, Path: "/first", Target: a}, "created"},
+		{audit.MappingEvent{Outcome: audit.MappingDeleted, Path: "/first", Target: a}, "deleted"},
+		{audit.MappingEvent{Outcome: audit.MappingCreated, Path: "/first", Target: b}, "created"},
+		{audit.MappingEvent{Outcome: audit.MappingDeleted, Path: "/installation", Target: gone}, "deleted"},
+	} {
+		start := time.Now().Truncate(time.Second)
+		if err := writer.RecordMapping(tc.event); err != nil {
+			t.Fatal(err)
+		}
+		records := readHistory(t, path)
+		last := appendedRecord(t, records, previous, start)
+		want := map[string]any{
+			"id": last["id"], "recordedAt": last["recordedAt"], "action": "source-mapping", "outcome": tc.outcome,
+			"installationCanonicalPath": string(tc.event.Path),
+			"target":                    map[string]any{"skillSourceKey": string(tc.event.Target.Source), "repositoryRelativePath": tc.event.Target.RelativeDir},
+		}
+		if !reflect.DeepEqual(last, want) {
+			t.Fatalf("读到 %v，预期 %v", last, want)
+		}
+		t.Logf("读回 %d 条，末条 %v", len(records), last)
+		previous = records
+	}
+	files, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(path) {
+		t.Fatalf("应只有一份操作记录，读到 %v (%v)", files, err)
+	}
+}
+
+func TestMappingStateDoesNotAppend(t *testing.T) {
+	loc := testkit.New(t)
+	path := historyPath(loc)
+	testkit.Write(t, path, `{"schemaVersion":1,"records":[`+legacy+`]}`)
+	before := readHistory(t, path)
+	target := personal.SkillID{Source: "github.com/Owner/repo", RelativeDir: "skills/example"}
+	for _, state := range []audit.MappingOutcome{"invalid", "unverified", "valid", "failed"} {
+		err := audit.New(loc).RecordMapping(audit.MappingEvent{Outcome: state, Path: "/installation", Target: target})
+		if err == nil || !reflect.DeepEqual(readHistory(t, path), before) {
+			t.Fatalf("映射状态 %s 不应写入历史，读到 %v", state, err)
+		}
 	}
 }
 
@@ -105,9 +173,18 @@ func TestHistoryUnavailable(t *testing.T) {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := audit.New(loc).RecordCheckRun(personal.Summary{Outcome: personal.RunFailed, Failed: 1})
+	writer := audit.New(loc)
+	err := writer.RecordCheckRun(personal.Summary{Outcome: personal.RunFailed, Failed: 1})
 	if err == nil || !strings.Contains(err.Error(), "历史不可用") {
 		t.Fatalf("历史路径被目录占用，应返回历史错误，读到 %v", err)
+	}
+	for _, outcome := range []audit.MappingOutcome{audit.MappingCreated, audit.MappingDeleted} {
+		event := audit.MappingEvent{Outcome: outcome, Path: "/copy", Target: personal.SkillID{Source: "/local"}}
+		err := writer.RecordMapping(event)
+		if err == nil || !strings.Contains(err.Error(), "来源映射已更改，操作记录未保存") || !strings.Contains(err.Error(), path) {
+			t.Fatalf("应单独说明映射历史拒写，读到 %v", err)
+		}
+		t.Log(outcome, err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "registry.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("历史拒写不应创建登记，读到 %v", err)

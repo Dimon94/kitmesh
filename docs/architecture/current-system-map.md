@@ -22,6 +22,8 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 独占查询、展开项和扫描模型。打开与重扫依次调用 Registry、Discovery 和 Identity。登记受限时仅发布错误。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生分组和计数。repo://cmd/kitmesh/window.go 订阅 Signals，按行 ID 定位技能。
 
+repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。
+
 repo://internal/legacyresidue 独占旧版宿主残留检查和已披露的 Pi 独占文件卸载。共享配置及其备份只给出手动处理指引。入口和验证见 repo://internal/AGENTS.md 的「旧版宿主残留」。
 
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。

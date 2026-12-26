@@ -137,38 +137,54 @@ func TestProjectParentAfterLinkS4(t *testing.T) {
 	}
 }
 
-func TestProjectRootSkillAndInstallationS6(t *testing.T) {
-	for _, host := range []string{".claude", ".agents"} {
+func TestProjectRootSkillAndInstallationS5S6(t *testing.T) {
+	for _, host := range []string{".claude", ".agents", ".codex", ".pi", ".agent", "_agents", "_agent"} {
 		t.Run(host, func(t *testing.T) {
 			l := testkit.New(t)
 			root := filepath.Join(l.Home, "Atlas")
+			claude := filepath.Join(l.Home, ".claude.json")
+			installed := filepath.Join(root, host, "skills/publish")
 			testkit.Write(t, filepath.Join(root, "SKILL.md"), skill("build"))
-			testkit.Write(t, filepath.Join(root, host, "skills/release/SKILL.md"), skill("release"))
-			writeJSON(t, filepath.Join(l.Home, ".claude.json"), map[string]any{"projects": map[string]bool{root: true}})
+			testkit.Write(t, filepath.Join(installed, "SKILL.md"), skill("publish"))
 			a := app.Open(l)
-			check := func(rows int) {
+			check := func(stage string, rows, saved, sources int) {
 				t.Helper()
 				m := a.Model()
-				if m.Library.Count != rows || len(m.Catalog.Installations) != 1 || len(m.Projects.Entries) != rows {
-					t.Fatal(m)
+				project := m.Catalog.Projects[p.CanonicalPath(root)]
+				if m.Library.Count != rows || len(m.Catalog.Installations) != 1 || len(m.Projects.Entries) != rows ||
+					len(m.Records.ProjectRoots) != saved || len(project.Hosts) != sources ||
+					m.Catalog.Installations[0].Dir != p.CanonicalPath(installed) || len(m.Projects.Issues) != 0 {
+					t.Errorf("%s: %+v", stage, m)
 				}
-				a.Search("release")
+				a.Search("build")
+				if m := a.Model(); m.Library.Count != saved || saved == 1 && len(m.Library.Groups[0].Rows[0].Hosts) != 0 {
+					t.Errorf("%s: 根源码搜索 %+v", stage, m.Library)
+				}
+				a.Search("publish")
 				if m := a.Model(); m.Library.Count != 1 || len(m.Library.Groups[0].Rows[0].Hosts) == 0 {
-					t.Fatal(m)
+					t.Errorf("%s: 安装搜索 %+v", stage, m.Library)
 				}
 				a.Search("")
 			}
-			check(1)
 			if err := a.AddProject(root); err != nil {
 				t.Fatal(err)
 			}
-			check(2)
+			check("直接添加", 2, 1, 0)
+			records := map[string]any{"projects": map[string]bool{root: true}}
+			writeJSON(t, claude, records)
+			a.Rescan()
+			check("双来源", 2, 1, 1)
+			testkit.Write(t, claude, "{}")
+			a.Rescan()
+			check("移去宿主记录后重扫", 2, 1, 0)
 			a = app.Open(l)
-			check(2)
+			check("移去宿主记录后重开", 2, 1, 0)
+			writeJSON(t, claude, records)
+			a.Rescan()
 			if err := a.RemoveProject(p.CanonicalPath(root)); err != nil {
 				t.Fatal(err)
 			}
-			check(1)
+			check("移去手动登记", 1, 0, 1)
 		})
 	}
 }

@@ -39,6 +39,14 @@
 - 独立遍历 `Catalog.Mappings`，用规范路径关联仍在的安装。完整扫描只采用 `Valid`，`Invalid` 保留原因和恢复动作。部分或失败扫描统一为 `Unverified`。显式移除使用展示时的键和 `Target`。
 - 运行 `go test -v ./internal/identity ./internal/readmodel -run 'Mapping|Bindable'`。repo://internal/identity/mappings_test.go 核对逐处重验、移除、改绑与接管，repo://internal/readmodel/mappings_test.go 核对合组安装、跨工作区候选和实际检出。
 
+## 窗口按安装位置维护来源映射
+
+- repo://internal/readmodel/browse.go 的 `Entry.BindableCopies` 按行列出可选安装。repo://cmd/kitmesh/mapping.go 为单个位置打开无预选的面板。用完整目录列出目标，空相对目录显示「来源根目录」。应用菜单按 `Catalog.Mappings` 列出全部登记，安装消失时仍可查阅和移除。
+- repo://internal/app/mapping.go 的 `CreateMapping(path, target)` 用当前登记重扫，核对可绑定位置与完整 `SkillID`，保留 Commit 的外部变更检测。`RemoveMapping(path, target)` 接受展示时的键和旧身份，无需扫描成功。提交失败返回错误，重新读取不重放。
+- 只有实际提交才向同一 repo://internal/audit/audit.go 的 `Audit.RecordMapping` 交入一次 `MappingCreated` 或 `MappingDeleted`。与 `RecordCheckRun` 共用 append 和 200 条留存上限。创建记录带新目标，删除记录带实际旧目标。保留无 action 的旧记录。
+- `Model().Mapping` 在提交后随本轮扫描发布。`HistoryError` 单独表示历史写入失败。归属看联合扫描的 `Catalog.Mappings`。重扫保留范围、搜索、展开项、在途检查与本地差异，不发起检查。
+- 运行 `CGO_ENABLED=0 go test -v ./internal/app ./cmd/kitmesh -run Mapping`。repo://internal/app/mapping_test.go 核对增删、重启、漂移、未确认写入和历史失败。repo://internal/app/mapping_checks_test.go 核对检查交错和副本差异。repo://cmd/kitmesh/mapping_test.go 核对扫描反馈。repo://script/verify_desktop.py 的 `--mapping` 单独复跑正式窗口键盘操作和磁盘读回。
+
 ## 项目发现、展示代表与实际检出
 
 - repo://internal/discovery/records.go 只读取 Claude Code 的 `projects` 和 Codex 项目表头。repo://internal/discovery/projects.go 的 `ScanProjects(home, records.ProjectRoots)` 返回 `ProjectScan`。`Sources` 按 Claude Code、Codex 记录文件位置和缺失情况。`Manual` 与登记同序，`Missing` 表示本次无法使用。`Warnings` 包括预期排除与缺少两份记录的提示。失联、读取失败和深度截断进入 `Issues`，使扫描不完整。

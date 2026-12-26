@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -76,7 +77,7 @@ type App struct {
 	post                             func(func())
 	now                              func() time.Time
 	windowOpen, pendingOpen, exiting bool
-	inFlight                         *operation
+	inFlight, scanning               *operation
 	afterScan                        []func()
 }
 
@@ -167,16 +168,26 @@ func (a *App) refresh(scan func() Scan) {
 	}
 	if a.post == nil {
 		next := scan()
-		publish(next, a.inspect(next))
+		publish(next, a.inspect(context.Background(), next))
 		return
 	}
 	m := a.model.Peek()
 	m.Loading = true
 	a.model.Set(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	op := &operation{cancel: cancel, done: make(chan struct{})}
+	a.scanning = op
 	go func() {
+		defer close(op.done)
+		defer cancel()
 		next := scan()
-		view := a.inspect(next)
-		a.post(func() { publish(next, view) })
+		view := a.inspect(ctx, next)
+		if ctx.Err() == nil {
+			a.post(func() {
+				a.scanning = nil
+				publish(next, view)
+			})
+		}
 	}()
 }
 

@@ -274,13 +274,13 @@ func TestCheckClosingScanS3(t *testing.T) {
 	}
 }
 
-func TestManagedOnlyS12(t *testing.T) {
-	l := testkit.New(t)
+func managedCopy(t *testing.T, l p.Locations) (map[string]string, p.History) {
+	t.Helper()
 	support := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
 	dir := filepath.Join(support, "Sources", "97FC440B-5760-45BC-B13D-EC43B70090B3", "demo")
 	const body = "---\nname: demo\ndescription: 示例\n---\n正文\n"
 	testkit.Write(t, filepath.Join(dir, "SKILL.md"), body)
-	remote := filepath.Join(l.Home, "remote")
+	remote := filepath.Join(l.Home, "copy-upstream")
 	testkit.Write(t, filepath.Join(remote, "SKILL.md"), body)
 	testkit.Repository(t, remote, "")
 	version := func() p.TreeVersion {
@@ -295,9 +295,19 @@ func TestManagedOnlyS12(t *testing.T) {
 	content := fmt.Sprintf(`{"schemaVersion":3,"projectScanRoots":[{"canonicalPath":%q,"asFoundPath":%q}],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[],"managedSkills":[{"skillSourceKey":%q,"repositoryRelativePath":"","upstreamCheckoutCanonicalPath":%q,"directorySlug":"demo","githubUpstream":{"repository":"Demo/Tools","file":"SKILL.md","revision":%q,"historical":true,"matchesContent":true}}]}`, dir, dir, dir, dir, base.Commit)
 	file := filepath.Join(support, "registry.json")
 	testkit.Write(t, file, content)
+	return map[string]string{file: content, filepath.Join(dir, "SKILL.md"): body}, p.History{
+		Current: map[string]p.TreeVersion{"": tip}, Previous: map[string][]p.TreeVersion{"": {base}},
+	}
+}
+
+func TestManagedOnlyS12(t *testing.T) {
+	l := testkit.New(t)
+	files, history := managedCopy(t, l)
+	base, tip := history.Previous[""][0], history.Current[""]
 	a := Open(l)
 	a.history = func(ctx context.Context, name string) (p.History, error) {
-		return p.History{Repository: name, Current: map[string]p.TreeVersion{"": tip}, Previous: map[string][]p.TreeVersion{"": {base}}}, nil
+		history.Repository = name
+		return history, nil
 	}
 	a.WindowOpened()
 	if m := a.Model(); m.Progress != nil || m.Summary != nil || m.Blocked != nil {
@@ -308,18 +318,84 @@ func TestManagedOnlyS12(t *testing.T) {
 	if len(m.Copies) != 1 || m.Copies[0].State != p.CopyUpdateAvailable || m.Copies[0].Base != base || m.Copies[0].Tip != tip || len(m.ByRoot) != 0 || m.Summary.Succeeded != 0 {
 		t.Fatal(m.CheckView, m.Records)
 	}
-	for path, want := range map[string]string{file: content, filepath.Join(dir, "SKILL.md"): body} {
+	for path, want := range files {
 		if data, err := os.ReadFile(path); err != nil || string(data) != want {
 			t.Fatal(path, err)
 		}
 	}
 	t.Logf("副本独立核对 %+v", m.Copies)
 	local := filepath.Join(l.Home, ".agents", "skills", "notes")
-	testkit.Write(t, filepath.Join(local, "SKILL.md"), body)
+	testkit.Write(t, filepath.Join(local, "SKILL.md"), "---\nname: notes\ndescription: 示例\n---\n")
 	testkit.Repository(t, local, "")
 	a.Rescan()
 	a.CheckNow()
 	if mixed := a.Model(); mixed.Summary.Skipped != 1 || len(mixed.ByRoot) != 1 || len(mixed.Copies) != 1 || mixed.Copies[0] != m.Copies[0] || len(mixed.Records.Observations) != 0 {
 		t.Fatal(mixed.CheckView)
+	}
+}
+
+func TestMixedFreezeS7S12(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	_, history := managedCopy(t, f.Locations)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	entered, release := make(chan struct{}), make(chan struct{})
+	a.history = func(ctx context.Context, name string) (p.History, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			return p.History{}, ctx.Err()
+		case <-release:
+			history.Repository = name
+			return history, nil
+		}
+	}
+	a.WindowOpened()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("未读到副本历史")
+	}
+	testkit.Git(t, string(f.First.Root), "checkout", "-qb", "replacement", "--track", "origin/main")
+	close(release)
+	wait(finished)
+	m := a.Model()
+	rec, err := registry.New(f.Locations).Load()
+	if err != nil || len(rec.Observations) != 1 || !rec.Observations[f.Second.Root].Succeeded || m.Summary.Succeeded != 1 || m.Summary.Failed != 1 || len(m.Copies) != 1 || m.Copies[0].State != p.CopyUpdateAvailable {
+		t.Fatal(err, rec.Observations, *m.Summary, m.Copies)
+	}
+}
+
+func TestRescanQueuedS7S9S14(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	a.WindowOpened()
+	<-a.inFlight.done
+	root := string(f.First.Root)
+	testkit.Git(t, root, "checkout", "-qb", "local-only")
+	a.Rescan()
+	wait(finished)
+	m := a.Model()
+	if v := m.ByRoot[f.First.Root]; v.State != p.NoUpstream || v.Facts.Identity.Branch != "local-only" || v.Last != nil || len(m.Candidates()) != 1 {
+		t.Errorf("重扫后分支 %s 状态 %s，候选 %d，另一根 %+v，摘要 %+v，错误 %v", v.Facts.Identity.Branch, v.State, len(m.Candidates()), m.ByRoot[f.Second.Root], *m.Summary, m.Errors)
+	}
+
+	testkit.Git(t, root, "checkout", "-q", "main")
+	a.CheckNow()
+	<-a.inFlight.done
+	testkit.Write(t, filepath.Join(root, "local.txt"), "本地")
+	second := string(f.Second.Root)
+	testkit.Git(t, second, "commit", "--allow-empty", "-qm", "本地提交")
+	head := strings.TrimSpace(testkit.Git(t, second, "rev-parse", "HEAD"))
+	testkit.Git(t, second, "update-ref", "refs/remotes/origin/main", head)
+	a.Rescan()
+	wait(finished)
+	m = a.Model()
+	first, other := m.ByRoot[f.First.Root], m.ByRoot[f.Second.Root]
+	if first.State != p.Dirty || first.Last == nil || other.Facts.Head != head || other.Facts.TrackingSHA != head || other.Last != nil || len(m.Candidates()) != 0 {
+		t.Fatalf("重扫后状态 %s，HEAD %s，跟踪 %s，候选 %d", first.State, other.Facts.Head, other.Facts.TrackingSHA, len(m.Candidates()))
 	}
 }

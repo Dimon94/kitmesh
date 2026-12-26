@@ -26,6 +26,7 @@ type CheckView struct {
 	CheckBlocked string
 	Errors       map[p.CanonicalPath]error
 	HistoryError error
+	inspectedAt  map[p.CanonicalPath]time.Time
 }
 
 type operation struct {
@@ -50,7 +51,15 @@ func (m SkillReadModel) Candidates() []p.Candidate {
 	return eligibility.Candidates(m.Outcome, m.Catalog, m.ByRoot)
 }
 
-func (a *App) inspect(s Scan) CheckView {
+// 以每根读取 Git 事实的顺序合并，登记保存和桌面投递都可能延迟。
+func (a *App) inspector(at map[p.CanonicalPath]time.Time) p.Inspect {
+	return func(ctx context.Context, c p.Checkout) (p.Facts, error) {
+		at[c.Root] = time.Now()
+		return a.git.Inspect(ctx, c)
+	}
+}
+
+func (a *App) inspect(ctx context.Context, s Scan) CheckView {
 	var v CheckView
 	if s.Blocked != nil {
 		v.CheckBlocked = s.Blocked.Error()
@@ -65,8 +74,13 @@ func (a *App) inspect(s Scan) CheckView {
 		return v
 	}
 	v.ByRoot = make(map[p.CanonicalPath]p.Assessment)
+	v.inspectedAt = make(map[p.CanonicalPath]time.Time)
+	inspect := a.inspector(v.inspectedAt)
 	for _, c := range s.Catalog.Checkouts {
-		f, _ := a.git.Inspect(context.Background(), c)
+		if ctx.Err() != nil {
+			break
+		}
+		f, _ := inspect(ctx, c)
 		var last *p.Observation
 		if o, ok := s.Records.Observations[c.Root]; ok {
 			last = &o
@@ -133,15 +147,21 @@ func (a *App) CheckNow() {
 	}
 	a.model.Set(m)
 	scope := p.Scope{Scan: m.Outcome, Catalog: m.Catalog, Records: m.Records}
-	runner := checkrun.New(a.git.Inspect, a.fetch, a.registry, a.audit.RecordCheckRun)
+	at := make(map[p.CanonicalPath]time.Time)
+	runner := checkrun.New(a.inspector(at), a.fetch, a.registry, a.audit.RecordCheckRun)
 	run := func() {
 		defer close(op.done)
 		defer cancel()
-		copies := a.compareCopies(ctx, m.Scan)
+		var copies []p.CopyAssessment
 		runner.Check(ctx, scope, func(e p.Event) {
+			// 总数事件在所有检出身份绑定后发出，此时才可取回副本历史。
+			if e.Result == "" && e.Summary == nil {
+				copies = a.compareCopies(ctx, m.Scan)
+			}
+			inspected := at[e.Checkout.Root]
 			publish := func() {
 				if !a.exiting {
-					a.applyCheck(e, copies)
+					a.applyCheck(e, inspected, copies)
 				}
 			}
 			if a.post == nil {
@@ -165,7 +185,7 @@ func (a *App) CheckNow() {
 }
 
 // 回传只改当前 Signal 的检查字段和本项已保存的观察。重扫期间先等新范围发布。
-func (a *App) applyCheck(e p.Event, copies []p.CopyAssessment) {
+func (a *App) applyCheck(e p.Event, inspected time.Time, copies []p.CopyAssessment) {
 	m := a.model.Peek()
 	if e.Summary != nil {
 		a.inFlight = nil
@@ -179,13 +199,13 @@ func (a *App) applyCheck(e p.Event, copies []p.CopyAssessment) {
 		progress.Total = e.Total
 		m.Progress = &progress
 		if e.Result != "" {
-			m.applyResult(e)
+			m.applyResult(e, inspected)
 		}
 	}
 	a.model.Set(m)
 }
 
-func (m *SkillReadModel) applyResult(e p.Event) {
+func (m *SkillReadModel) applyResult(e p.Event, inspected time.Time) {
 	root := e.Checkout.Root
 	m.Progress.Pending = maps.Clone(m.Progress.Pending)
 	delete(m.Progress.Pending, root)
@@ -202,7 +222,13 @@ func (m *SkillReadModel) applyResult(e p.Event) {
 		return
 	}
 	m.ByRoot = maps.Clone(m.ByRoot)
-	m.ByRoot[root] = e.Assessment
+	if m.inspectedAt[root].After(inspected) {
+		if e.Observation != nil {
+			m.ByRoot[root] = eligibility.Evaluate(e.Checkout, m.ByRoot[root].Facts, e.Observation)
+		}
+	} else {
+		m.ByRoot[root] = e.Assessment
+	}
 	if e.Err != nil {
 		errs := make(map[p.CanonicalPath]error, len(m.Errors)+1)
 		maps.Copy(errs, m.Errors)
@@ -246,6 +272,9 @@ func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
 func (a *App) TerminateInFlight() {
 	a.WindowClosed()
 	a.exiting = true
+	if a.scanning != nil {
+		a.scanning.cancel()
+	}
 	if op := a.inFlight; op != nil {
 		op.cancel()
 		<-op.done
@@ -253,5 +282,9 @@ func (a *App) TerminateInFlight() {
 		m := a.model.Peek()
 		m.Progress = nil
 		a.model.Set(m)
+	}
+	if a.scanning != nil {
+		<-a.scanning.done
+		a.scanning = nil
 	}
 }

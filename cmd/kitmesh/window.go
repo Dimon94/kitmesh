@@ -60,7 +60,7 @@ func toolbar(a *app.App, icon *ui.Bitmap, settings func()) {
 	ui.Watch(query.Get, func(value, _ string) { a.Search(value) })
 	ui.Row().Style(line, s.Wrap(true)).Children(func() {
 		ui.Image(icon).Style(s.Width(32), s.Height(32))
-		ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
+		applicationMenu(a)
 		ui.Box().Style(s.Grow(1))
 		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
 			search := ui.SearchField(query).Placeholder("搜索个人和项目技能").Label("搜索个人和项目技能").Key("lookup").
@@ -105,6 +105,7 @@ func library(a *app.App) {
 		}).Role(ui.RoleStatus).Style(muted)
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
+		mappingStatus(ui.Untrack(a.Model))
 		checkStatus(a)
 		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Personal }, func() {
 			m := ui.Untrack(a.Model)
@@ -244,6 +245,7 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 		ui.For(func() []readmodel.Entry { return store.Get().Rows }, func(row readmodel.Entry) p.RowID { return row.RowID }, func(row readmodel.Entry) {
 			ui.Column().Children(func() {
 				skillRow(a, row)
+				mappingLocations(a, row.BindableCopies)
 				rowResults(a, row)
 			})
 		})

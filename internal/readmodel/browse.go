@@ -39,8 +39,9 @@ type Group struct {
 
 type Entry struct {
 	p.Row
-	Hosts     []p.Host
-	Checkouts []p.Checkout
+	Hosts          []p.Host
+	BindableCopies []p.Installation
+	Checkouts      []p.Checkout
 }
 
 // AutomaticProjects 按宿主记录的实际工作区计数，设置不受浏览代表和搜索条件影响。
@@ -89,6 +90,10 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 			}
 		}
 	}
+	copies := make(map[p.RowID][]p.Installation)
+	for _, i := range catalog.BindableCopies {
+		copies[i.RowID] = append(copies[i.RowID], i)
+	}
 	checkouts := map[p.SkillID][]p.Checkout{}
 	for _, skill := range catalog.Skills {
 		for _, checkout := range skill.Checkouts {
@@ -100,7 +105,7 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 	projects := map[p.CanonicalPath][]Entry{}
 	accounts := map[string]map[string][]Entry{}
 	add := func(skill p.Skill) {
-		entry := Entry{Row: skill.Row, Hosts: hosts[skill.RowID], Checkouts: checkouts[skill.ID]}
+		entry := Entry{Row: skill.Row, Hosts: hosts[skill.RowID], BindableCopies: copies[skill.RowID], Checkouts: checkouts[skill.ID]}
 		hit := matches(skill.Name) || matches(skill.Description)
 		if path := skill.Workspace; path != "" {
 			if catalog.Projects[path].Representative == path && (hit || matches(filepath.Base(string(path)))) {

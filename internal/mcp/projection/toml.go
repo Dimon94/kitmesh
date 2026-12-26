@@ -64,7 +64,8 @@ func (d tomlDocument) replace(change mcp.PersonalChange) []byte {
 			}
 		}
 	}
-	return out.Bytes()
+	// nil 表示恢复到原文件缺失。撤掉最后一个表时仍保留空配置文件。
+	return append([]byte{}, out.Bytes()...)
 }
 
 type tomlKind uint8

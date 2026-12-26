@@ -180,3 +180,21 @@ func TestPiReceiptPreflightIsReadOnly(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexWithdrawLastEntryKeepsFile(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("CODEX_HOME", filepath.Join(loc.Home, ".codex"))
+	hosts := New(loc).(projections)
+	target := mcp.PersonalTarget{Host: personal.Codex, ServerID: "A", Name: "demo", Operation: mcp.OperationID{ID: "add"}}
+	server := mcp.LocalServer{ID: "A", Name: "demo", Command: "never-start"}
+	created := apply(t, hosts, mcp.PersonalChange{Target: target, Desired: &server})
+	created.Operation.ID = "remove"
+	fact, err := hosts.Apply(mcp.PersonalChange{Target: created})
+	if err != nil || fact.Evidence != mcp.Written || fact.State != mcp.Missing {
+		t.Fatalf("撤回最后一项未读回缺失，%v", err)
+	}
+	if raw := read(t, hosts[personal.Codex].path); raw != "" {
+		t.Fatal("已撤回最后一项的配置仍有内容")
+	}
+}

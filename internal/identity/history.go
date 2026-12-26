@@ -1,15 +1,16 @@
 package identity
 
 import (
+	"context"
 	"crypto/sha1"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/Dimon94/kitmesh/internal/git"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -31,8 +32,8 @@ func blobID(dir string) (string, error) {
 
 type repository struct{ dir, name string }
 
-func (r repository) git(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+func (r repository) git(ctx context.Context, args ...string) (string, error) {
+	cmd := git.CommandContext(ctx, args...)
 	cmd.Dir = r.dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
@@ -50,23 +51,23 @@ type fileHistory struct {
 	renamed       map[string]bool
 }
 
-func (r repository) history() (map[string]*fileHistory, error) {
-	ref, err := r.git("for-each-ref", "--format=%(objectname)", "refs/kitmesh/upstream")
+func (r repository) history(ctx context.Context) (map[string]*fileHistory, error) {
+	ref, err := r.git(ctx, "for-each-ref", "--format=%(objectname)", "refs/kitmesh/upstream")
 	if err != nil {
 		return nil, err
 	}
 	if ref == "" {
-		ref, err = r.git("rev-parse", "--verify", "HEAD")
+		ref, err = r.git(ctx, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return nil, err
 		}
 	}
 	head := strings.TrimSpace(ref)
-	tree, err := r.git("ls-tree", "-rz", head)
+	tree, err := r.git(ctx, "ls-tree", "-rz", head)
 	if err != nil {
 		return nil, err
 	}
-	log, err := r.git("log", "--format=%H", "--raw", "--no-abbrev", "--find-renames=100%", "--no-ext-diff", "--no-textconv", "-z", head, "--", "*/SKILL.md", "SKILL.md")
+	log, err := r.git(ctx, "log", "--format=%H", "--raw", "--no-abbrev", "--find-renames=100%", "--no-ext-diff", "--no-textconv", "-z", head, "--", "*/SKILL.md", "SKILL.md")
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func (f *fileHistory) link(repo, name, hash string) p.Upstream {
 	return p.Upstream{Repository: repo, File: name, Revision: v.revision, Historical: f.current.revision == "", MatchesContent: v.blob == hash}
 }
 
-func repositories(cache string, trees []p.Worktree, issues *[]p.Issue) []repository {
+func repositories(ctx context.Context, cache string, trees []p.Worktree, issues *[]p.Issue) []repository {
 	var repos []repository
 	owners, err := os.ReadDir(cache)
 	if err != nil && !os.IsNotExist(err) {
@@ -147,7 +148,7 @@ func repositories(cache string, trees []p.Worktree, issues *[]p.Issue) []reposit
 				continue
 			}
 			r := repository{filepath.Join(dir, entry.Name()), owner.Name() + "/" + entry.Name()}
-			origin, err := r.git("config", "--local", "--get", "remote.origin.url")
+			origin, err := r.git(ctx, "config", "--local", "--get", "remote.origin.url")
 			if err != nil || sourceKey(p.Worktree{Origin: origin}) != p.SourceKey("github.com/"+r.name) {
 				*issues = append(*issues, p.Issue{Path: r.dir, Reason: "无法核实历史仓库的来源，请核对 origin 后重新扫描。"})
 				continue
@@ -163,12 +164,12 @@ func repositories(cache string, trees []p.Worktree, issues *[]p.Issue) []reposit
 	return repos
 }
 
-func readHistory(cache string, trees []p.Worktree, bodies map[p.CanonicalPath]string, e *p.LocalEvidence) {
+func readHistory(ctx context.Context, cache string, trees []p.Worktree, bodies map[p.CanonicalPath]string, e *p.LocalEvidence) {
 	start := len(e.Issues)
-	repos := repositories(cache, trees, &e.Issues)
+	repos := repositories(ctx, cache, trees, &e.Issues)
 	known := make(map[string]map[string]*fileHistory)
 	for _, r := range repos {
-		files, err := r.history()
+		files, err := r.history(ctx)
 		if err != nil {
 			e.Issues = append(e.Issues, p.Issue{Path: r.dir, Reason: "无法读取本地历史，请检查仓库后重新扫描。" + err.Error()})
 			continue

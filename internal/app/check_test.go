@@ -399,3 +399,122 @@ func TestRescanQueuedS7S9S14(t *testing.T) {
 		t.Fatalf("重扫后状态 %s，HEAD %s，跟踪 %s，候选 %d", first.State, other.Facts.Head, other.Facts.TrackingSHA, len(m.Candidates()))
 	}
 }
+
+func TestInterdiffRejectedQueued(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	a.WindowOpened()
+	wait(finished)
+	if len(a.Model().Candidates()) != 2 {
+		t.Fatal("seed", a.Model().CheckView)
+	}
+	file := filepath.Join(f.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, file, string(data)+"\n")
+	a.SelectScope(Personal)
+	a.Search("demo")
+	a.CheckNow()
+	<-a.inFlight.done
+	a.Rescan()
+	wait(finished)
+	m := a.Model()
+	t.Logf("summary=%+v errors=%d candidates=%d state=%s", m.Summary, len(m.Errors), len(m.Candidates()), m.ByRoot[f.First.Root].State)
+	if m.Summary.Failed != 2 || len(m.Errors) != 2 || len(m.Candidates()) != 0 {
+		t.Error("登记拒写后仍有候选")
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != string(data)+"\n" || m.Scope != Personal || m.Query != "demo" {
+		t.Fatal("拒写改变登记或浏览状态", err, m.Scope, m.Query)
+	}
+}
+
+func TestInterdiffNewerObservation(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	a.WindowOpened()
+	<-a.inFlight.done
+	reg := registry.New(f.Locations)
+	r, err := reg.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.Observations[f.First.Root]
+	if !o.Succeeded {
+		t.Fatal(o)
+	}
+	o.Succeeded = false
+	o.RemoteTipSHA = ""
+	o.CompletedAt = o.CompletedAt.Add(time.Second)
+	if _, err = reg.Commit(registry.PutObservation(o)); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	wait(finished)
+	m := a.Model()
+	disk, err := registry.New(f.Locations).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("diskSuccess=%v modelSuccess=%v state=%s candidates=%d", disk.Observations[f.First.Root].Succeeded, m.Records.Observations[f.First.Root].Succeeded, m.ByRoot[f.First.Root].State, len(m.Candidates()))
+	if m.Records.Observations[f.First.Root] != disk.Observations[f.First.Root] || m.ByRoot[f.First.Root].State != p.CheckUnknown || len(m.Candidates()) != 1 {
+		t.Error("旧成功覆盖了重扫后的失败")
+	}
+}
+
+func TestInterdiffCopyRescan(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	_, hist := managedCopy(t, f.Locations)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	calls := 0
+	a.history = func(ctx context.Context, name string) (p.History, error) {
+		calls++
+		hist.Repository = name
+		return hist, nil
+	}
+	a.fetch = testkit.NewTransport(f.Remote).Fetch
+	a.WindowOpened()
+	<-a.inFlight.done
+	dir := a.Model().Records.Managed[0].CheckoutRoot
+	testkit.Write(t, filepath.Join(string(dir), "notes"), "user edit")
+	a.Rescan()
+	wait(finished)
+	m := a.Model()
+	t.Logf("queued=%+v", m.Copies)
+	if calls != 1 || len(m.Copies) != 1 || m.Copies[0].State != p.CopyModified || m.Copies[0].Base != (p.TreeVersion{}) || m.Copies[0].Tip != (p.TreeVersion{}) {
+		t.Error("副本变更后必须撤销候选且不得再次取回", calls, m.Copies)
+	}
+}
+
+func TestRescanBeforeCommitS9S14(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	a := Open(f.Locations)
+	wait := desktop(t, a)
+	tr := testkit.NewTransport(f.Remote)
+	_, release := tr.Pause(f.Second.Root)
+	a.fetch = tr.Fetch
+	a.WindowOpened()
+	wait(func(m SkillReadModel) bool { return m.Progress != nil && m.Progress.Completed == 1 })
+	a.Rescan()
+	<-a.scanning.done
+	release()
+	<-a.inFlight.done
+	wait(finished)
+	m := a.Model()
+	disk, err := registry.New(f.Locations).Load()
+	saved := disk.Observations[f.Second.Root]
+	if err != nil || !saved.Succeeded || m.Records.Observations[f.Second.Root] != saved || m.ByRoot[f.Second.Root].State != p.UpdateAvailable || len(m.Candidates()) != 2 {
+		t.Fatal(err, saved, m.ByRoot[f.Second.Root], m.Records.Observations)
+	}
+}

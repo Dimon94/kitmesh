@@ -40,6 +40,13 @@ const (
 	network = 30 * time.Second
 )
 
+// CommandContext 让扫描、历史和检查共用进程树取消。参数与环境由各读取入口决定。
+func CommandContext(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cancelTree(cmd)
+	return cmd
+}
+
 // 每条命令随本轮上下文结束。等待进程退出后才把取消或超时交还给调用方。
 func (r repository) run(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -63,12 +70,11 @@ func (r repository) run(ctx context.Context, timeout time.Duration, args ...stri
 			}
 		}
 	}
-	cmd := exec.CommandContext(ctx, "git", append(flags, args...)...)
+	cmd := CommandContext(ctx, append(flags, args...)...)
 	cmd.Dir = r.dir
 	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=false", "SSH_ASKPASS=false", "GCM_INTERACTIVE=never",
 		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes",
 		"GIT_ALLOW_PROTOCOL="+protocols, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
-	cancelTree(cmd)
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()

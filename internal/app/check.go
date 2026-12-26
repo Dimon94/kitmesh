@@ -30,8 +30,9 @@ type CheckView struct {
 }
 
 type operation struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	rescanned bool
 }
 
 func (m SkillReadModel) LastChecked() time.Time {
@@ -152,7 +153,7 @@ func (a *App) CheckNow() {
 	run := func() {
 		defer close(op.done)
 		defer cancel()
-		var copies []p.CopyAssessment
+		var copies copyBatch
 		runner.Check(ctx, scope, func(e p.Event) {
 			// 总数事件在所有检出身份绑定后发出，此时才可取回副本历史。
 			if e.Result == "" && e.Summary == nil {
@@ -185,50 +186,62 @@ func (a *App) CheckNow() {
 }
 
 // 回传只改当前 Signal 的检查字段和本项已保存的观察。重扫期间先等新范围发布。
-func (a *App) applyCheck(e p.Event, inspected time.Time, copies []p.CopyAssessment) {
+func (a *App) applyCheck(e p.Event, inspected time.Time, copies copyBatch) {
 	m := a.model.Peek()
 	if e.Summary != nil {
+		if m.CheckBlocked == "" {
+			m.Copies = copies.results
+			if a.inFlight.rescanned {
+				m.Copies = copies.compare(m.Scan)
+			}
+		}
 		a.inFlight = nil
 		m.Progress = nil
 		m.Summary, m.HistoryError = e.Summary, e.Err
-		if m.CheckBlocked == "" {
-			m.Copies = copies
-		}
 	} else {
 		progress := *m.Progress
 		progress.Total = e.Total
 		m.Progress = &progress
 		if e.Result != "" {
-			m.applyResult(e, inspected)
+			a.applyResult(&m, e, inspected)
 		}
 	}
 	a.model.Set(m)
 }
 
-func (m *SkillReadModel) applyResult(e p.Event, inspected time.Time) {
+func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 	root := e.Checkout.Root
 	m.Progress.Pending = maps.Clone(m.Progress.Pending)
 	delete(m.Progress.Pending, root)
 	if e.Result != p.CheckSkipped {
 		m.Progress.Completed++
 	}
+	// 逐根只接纳登记当前仍持有的提交。拒写保留旧槽，但不能沿用它的资格。
 	if e.Observation != nil && m.Blocked == nil {
-		records := make(map[p.CanonicalPath]p.Observation, len(m.Records.Observations)+1)
-		maps.Copy(records, m.Records.Observations)
-		records[root] = *e.Observation
-		m.Records.Observations = records
+		current, ok := a.registry.Observation(root)
+		if !ok {
+			e.Observation = nil
+		} else if current != *e.Observation {
+			return
+		} else if previous, exists := m.Records.Observations[root]; !exists || previous != current {
+			records := make(map[p.CanonicalPath]p.Observation, len(m.Records.Observations)+1)
+			maps.Copy(records, m.Records.Observations)
+			records[root] = current
+			m.Records.Observations = records
+		}
 	}
 	if m.CheckBlocked != "" || !slices.Contains(m.Catalog.Checkouts, e.Checkout) {
 		return
 	}
-	m.ByRoot = maps.Clone(m.ByRoot)
+	facts := e.Assessment.Facts
 	if m.inspectedAt[root].After(inspected) {
-		if e.Observation != nil {
-			m.ByRoot[root] = eligibility.Evaluate(e.Checkout, m.ByRoot[root].Facts, e.Observation)
+		if e.Result == p.CheckSkipped {
+			return
 		}
-	} else {
-		m.ByRoot[root] = e.Assessment
+		facts = m.ByRoot[root].Facts
 	}
+	m.ByRoot = maps.Clone(m.ByRoot)
+	m.ByRoot[root] = eligibility.Evaluate(e.Checkout, facts, e.Observation)
 	if e.Err != nil {
 		errs := make(map[p.CanonicalPath]error, len(m.Errors)+1)
 		maps.Copy(errs, m.Errors)
@@ -237,9 +250,27 @@ func (m *SkillReadModel) applyResult(e p.Event, inspected time.Time) {
 	}
 }
 
-func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
+type copyBatch struct {
+	results []p.CopyAssessment
+	history map[p.SkillID]p.History
+}
+
+// 重扫后只对本批仍在库中的原件复用已有历史，按当前关联和完整目录重新判断。
+func (b copyBatch) compare(s Scan) []p.CopyAssessment {
+	var results []p.CopyAssessment
+	for _, record := range s.Records.Managed {
+		h, ok := b.history[record.ID]
+		if !ok || !slices.ContainsFunc(s.Catalog.Skills, func(skill p.Skill) bool { return skill.ID == record.ID }) {
+			continue
+		}
+		results = append(results, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
+	}
+	return results
+}
+
+func (a *App) compareCopies(ctx context.Context, s Scan) copyBatch {
 	histories := make(map[string]p.History)
-	var copies []p.CopyAssessment
+	copies := copyBatch{history: make(map[p.SkillID]p.History)}
 	for _, record := range s.Records.Managed {
 		if ctx.Err() != nil {
 			break
@@ -261,7 +292,8 @@ func (a *App) compareCopies(ctx context.Context, s Scan) []p.CopyAssessment {
 					histories[name] = h
 				}
 			}
-			copies = append(copies, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
+			copies.history[record.ID] = h
+			copies.results = append(copies.results, identity.CompareCopies([]p.ManagedSkill{record}, s.evidence, h)...)
 			break
 		}
 	}

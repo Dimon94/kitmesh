@@ -31,7 +31,12 @@ func attachDesktop(a *app.App, window *mygo.Window) {
 			window.Hide()
 		}
 	})
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { tray.Destroy() })
+	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+		tray.Destroy()
+		if runtime.GOOS == "windows" && e.SessionEnding {
+			mygo.App.Quit()
+		}
+	})
 }
 
 func showMain(window *mygo.Window) {

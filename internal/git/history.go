@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -99,18 +100,27 @@ func (g *Git) history(ctx context.Context, name string) (p.History, error) {
 	if !ok {
 		return h, fmt.Errorf("无法读取 %s 的历史提交，请核对默认分支", name)
 	}
-	trees, err := r.run(ctx, local, "ls-tree", "-drz", commit)
+	entries, err := r.run(ctx, local, "ls-tree", "-rtz", commit)
 	if err != nil {
 		return h, err
 	}
 	h = p.History{Repository: name, Current: map[string]p.TreeVersion{"": {Commit: commit, Tree: root}}, Previous: make(map[string][]p.TreeVersion)}
-	for line := range strings.SplitSeq(trees, "\x00") {
-		meta, path, ok := strings.Cut(line, "\t")
-		if ok {
-			h.Current[path] = p.TreeVersion{Commit: commit, Tree: strings.TrimPrefix(meta, "040000 tree ")}
+	skillDirs := make(map[string]bool)
+	for entry := range strings.SplitSeq(entries, "\x00") {
+		meta, name, _ := strings.Cut(entry, "\t")
+		if tree, ok := strings.CutPrefix(meta, "040000 tree "); ok {
+			h.Current[name] = p.TreeVersion{Commit: commit, Tree: tree}
+		} else if dir, file := path.Split(name); file == "SKILL.md" &&
+			(strings.HasPrefix(meta, "100644 blob ") || strings.HasPrefix(meta, "100755 blob ")) {
+			skillDirs[strings.TrimSuffix(dir, "/")] = true
 		}
 	}
 	previous(&h, log)
+	for dir := range h.Current {
+		if !skillDirs[dir] {
+			delete(h.Current, dir)
+		}
+	}
 	return h, nil
 }
 

@@ -1,7 +1,8 @@
-"""用 MyGo 的原生窗口自动化协议复跑 #193 的主窗场景。"""
+"""用 MyGo 的原生窗口自动化协议复跑 #193 与 #215 的主窗场景。"""
 
 import base64
 from contextlib import contextmanager, ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,14 @@ def write_skill(directory, name, summary):
     )
 
 
-def fixture(home, env):
-    for repo, rows in {
+def fixture(home, env, north=True):
+    repos = {
         "Demo/one": [("release", "整理提交记录"), ("review", "检查改动")],
         "Demo/two": [("outline", "提取文章提纲")],
-        "North/book": [("release", "撰写公告")],
-    }.items():
+    }
+    if north:
+        repos["North/book"] = [("release", "撰写公告")]
+    for repo, rows in repos.items():
         root = home / ".agents/skills" / repo
         for name, summary in rows:
             write_skill(root / name, name, summary)
@@ -48,7 +51,7 @@ def unavailable(expect, path, previous):
     print("S11 读取失败，旧正文已清除", path, flush=True)
 
 
-def exercise(stream, home, config, output):
+def exercise(stream, home, config, output, phase):
     def request(method, **params):
         stream.write((json.dumps(dict(id=1, method=method, params=params)) + "\n").encode())
         reply = json.loads(stream.readline())
@@ -90,6 +93,9 @@ def exercise(stream, home, config, output):
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase:
+        projects(phase, home, config, request, press, key, search, expect, capture)
+        return
     total = "个人 · 4 个技能"
     owner = "Demo　2 个仓库 · 3 个技能"
     repo = "Demo/one　2 个技能"
@@ -128,6 +134,7 @@ def exercise(stream, home, config, output):
         before = original.read_bytes()
         key("Tab")
         if directory == demo:
+            key("Tab")
             key("Tab")
             key("Tab")
         request("idle")
@@ -271,9 +278,159 @@ def exercise(stream, home, config, output):
     root.rename(home / "outside")
     press("scan")
     expect("还没有个人技能。添加技能后重新扫描。", "个人 · 0 个技能")
+    press("projects")
+    expect("0 个项目 · 0 个技能", "没有找到项目？在设置里添加项目文件夹。",
+           str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
+    capture("project-empty")
+    press("personal")
     root.write_text("not a directory")
     press("scan")
     expect("扫描失败。请检查目录和读取权限后重新扫描。", "个人 · 0 个技能")
+
+
+def projects(phase, home, config, request, press, key, search, expect, capture):
+    registry = config / "com.dimon.kitmesh/registry.json"
+    manual, auto = home / "Handbook", home / "Atlas"
+
+    def selected(name):
+        tabs = [n["key"] for n in request("tree")["nodes"] if n["role"] == "radio" and "checked" in n["states"]]
+        assert tabs == [name], tabs
+
+    def read(summary, directory, after):
+        row = next(n for n in request("tree")["nodes"] if n["role"] == "listItem" and summary in n["label"])
+        press(row["key"])
+        expect(str(directory / "SKILL.md"), summary, "关闭")
+        capture(f"project-reader-{summary}")
+        press("close")
+        expect(after, "release")
+
+    if phase == 1:
+        expect("1 个项目 · 1 个技能", "Atlas　1 个技能 · Claude Code 自动发现")
+        selected("projects")
+        capture("project-only")
+        press("personal")
+        expect("还没有个人技能。添加技能后重新扫描。")
+        selected("personal")
+        press("projects")
+        press("settings")
+        expect("自动发现", str(auto), "手动添加")
+        press("add")
+        press("cancel")
+        press("done")
+        expect("1 个项目 · 1 个技能")
+        assert not registry.exists()
+        press("settings")
+        press("add")
+        request("act", key="folder", action="focus")
+        request("input", events=[dict(type="text", text=str(manual))])
+        external = '{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}'
+        registry.write_text(external)
+        press("save")
+        expect(f"登记 {registry} 已在外部更改。请重新读取后再选择。", "重新读取")
+        capture("project-failure")
+        assert registry.read_text() == external
+        press("reload")
+        assert str(manual) not in expect("项目文件夹", str(auto))
+        press("add")
+        request("act", key="folder", action="focus")
+        request("input", events=[dict(type="text", text=str(manual))])
+        if os.name != "nt" and os.geteuid() != 0:
+            registry.parent.chmod(0o500)
+            try:
+                press("save")
+                shown = expect("未能确认保存")
+                assert any(str(registry) in label and "目录权限" in label for label in shown)
+                assert registry.read_text() == external and "移除" not in shown
+                capture("project-denied")
+            finally:
+                registry.parent.chmod(0o700)
+        press("save")
+        expect(str(manual), "移除")
+        capture("project-settings")
+        press("done")
+        expect("2 个项目 · 2 个技能")
+        press("workspace:" + str(manual))
+        expect("为文档站整理版本说明", "未安装")
+        read("为文档站整理版本说明", manual / "draft", "2 个项目 · 2 个技能")
+        search("ReLeAsE", 2, ["release"] * 2)
+        expect("项目 · 2 个技能")
+        key("Escape")
+        expect("为文档站整理版本说明", "2 个项目 · 2 个技能")
+    else:
+        expect("个人 · 3 个技能")
+        selected("personal")
+        press("owner:Demo")
+        press("repo:Demo/one")
+        expect("review", "release")
+        search("ReLeAsE", 3, ["release"] * 3)
+        expect("个人 · 1 个技能", "项目 · 2 个技能", "Handbook　1 个技能 · 手动添加", "Atlas　1 个技能 · Codex 自动发现")
+        capture("project-search")
+        for summary, directory in [("整理提交记录", home / ".agents/skills/Demo/one/release"),
+                                   ("核对桌面签名", auto / ".claude/skills/release"),
+                                   ("为文档站整理版本说明", manual / "draft")]:
+            read(summary, directory, "找到 3 个技能")
+            assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "ReLeAsE"
+        search("Demo", 3, ["release", "review", "outline"])
+        search("one", 2, ["release", "review"])
+        search("签名", 1, ["release"])
+        expect("Atlas　1 个技能 · Codex 自动发现", "项目 · 1 个技能")
+        search("HandBook", 1, ["release"])
+        expect("Handbook　1 个技能 · 手动添加", "未安装")
+        search("无此技能", 0, [])
+        key("Escape")
+        expect("个人 · 3 个技能", "review", "release")
+        press("projects")
+        expect("2 个项目 · 2 个技能", "Atlas　1 个技能 · Codex 自动发现")
+        selected("projects")
+        capture("project-restart")
+        press("workspace:" + str(auto))
+        expect("核对桌面签名")
+        search("rEleASe", 3, ["release"] * 3)
+        expect("个人 · 1 个技能", "项目 · 2 个技能")
+        key("Escape")
+        assert "为文档站整理版本说明" not in expect("2 个项目 · 2 个技能", "核对桌面签名")
+        selected("projects")
+        press("settings")
+        expect(str(manual), str(auto), "移除")
+        press("remove:" + str(manual))
+        assert str(manual) not in expect("项目文件夹", str(auto))
+        press("done")
+        expect("1 个项目 · 1 个技能")
+    roots = json.loads(registry.read_text())["projectScanRoots"]
+    assert [item["asFoundPath"] for item in roots] == ([str(manual)] if phase == 1 else []), roots
+    print("S11/S12 手动清单", phase, roots, flush=True)
+
+
+def project_fixture(home, config, env, phase):
+    auto = home / "Atlas"
+    claude, codex = home / ".claude.json", home / ".codex/config.toml"
+    if phase == 1:
+        write_skill(auto / ".claude/skills/release", "release", "核对桌面签名")
+        write_skill(home / "Handbook/draft", "release", "为文档站整理版本说明")
+        subprocess.run(["git", "init", "-q", auto], env=env, check=True)
+        (auto / "notes").write_text("uncommitted")
+        support = config / "com.dimon.kitmesh"
+        support.mkdir(parents=True)
+        (support / "magpie-takeover-journal.json").write_text('{"skills":[]}')
+        codex.parent.mkdir()
+        codex.write_text("")
+    else:
+        fixture(home, env, north=False)
+        codex.write_text(f"[projects.{json.dumps(str(auto))}]")
+    claude.write_text(json.dumps(dict(projects={str(auto): {}} if phase == 1 else {}, mcpServers={"keep": {}})))
+    index = home / ".codex/skills/kitmesh-skill-index/catalog.tsv"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("keep")
+
+
+def protected_files(home, config, env):
+    roots = [home / part for part in ("Atlas", "Handbook", ".agents", ".codex", ".claude.json")]
+    roots.append(config / "com.dimon.kitmesh/magpie-takeover-journal.json")
+    files = {str(path.relative_to(home)): hashlib.sha256(path.read_bytes()).hexdigest()
+             for root in roots for path in ([root] if root.is_file() else root.rglob("*"))
+             if path.is_file() and ".git" not in path.parts}
+    files["git status"] = subprocess.check_output(["git", "-C", home / "Atlas", "status", "--porcelain"], env=env, text=True)
+    return files
 
 
 @contextmanager
@@ -300,28 +457,41 @@ def automation_stream(process, address):
 def main():
     binary, output = (Path(arg).resolve() for arg in sys.argv[1:])
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as temp:
-        home = Path(temp).resolve()
-        config = home / ("Library/Application Support" if sys.platform == "darwin" else ".config")
-        env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), USERPROFILE=str(home),
-                   APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
-                   XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
-                   LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
+    for phases in [(0,), (1, 2)]:
+        with tempfile.TemporaryDirectory() as temp:
+            for phase in phases:
+                run(binary, output, Path(temp).resolve(), phase)
+
+
+def run(binary, output, home, phase):
+    config = home / ("Library/Application Support" if sys.platform == "darwin" else ".config")
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), USERPROFILE=str(home),
+               APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
+               XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+               LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
+    if phase:
+        project_fixture(home, config, env, phase)
+        before = protected_files(home, config, env)
+    else:
         fixture(home, env)
-        if os.name == "nt":
-            with socket.socket() as port:
-                port.bind(("127.0.0.1", 0))
-                address = port.getsockname()
-            env["MYGO_AUTOMATION"] = f"tcp:{address[0]}:{address[1]}"
-        else:
-            address = env["MYGO_AUTOMATION"] = str(home / "app.sock")
-        print("启动", binary, env["MYGO_AUTOMATION"], flush=True)
-        with subprocess.Popen([binary], env=env, cwd=home) as process:
-            try:
-                with automation_stream(process, address) as stream:
-                    exercise(stream, home, config, output)
-            finally:
-                process.terminate()
+    if os.name == "nt":
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            address = port.getsockname()
+        env["MYGO_AUTOMATION"] = f"tcp:{address[0]}:{address[1]}"
+    else:
+        address = env["MYGO_AUTOMATION"] = str(home / f"app{phase}.sock")
+    print("启动", binary, env["MYGO_AUTOMATION"], flush=True)
+    with subprocess.Popen([binary], env=env, cwd=home) as process:
+        try:
+            with automation_stream(process, address) as stream:
+                exercise(stream, home, config, output, phase)
+        finally:
+            process.terminate()
+    if phase:
+        after = protected_files(home, config, env)
+        assert before == after and after["git status"].strip(), (before, after)
+        print("S12 文件摘要及 Git 状态未变", json.dumps(after, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

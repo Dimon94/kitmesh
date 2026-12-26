@@ -25,18 +25,25 @@ func New(locations personal.Locations) *Audit {
 }
 
 type checkRunScope struct {
-	Checkable int `json:"checkableCount"`
-	Succeeded int `json:"succeededCount"`
-	Failed    int `json:"failedCount"`
-	Skipped   int `json:"skippedCount"`
+	Checkable *int `json:"checkableCount"`
+	Succeeded *int `json:"succeededCount"`
+	Failed    *int `json:"failedCount"`
+	Skipped   *int `json:"skippedCount"`
+}
+
+type mappingTarget struct {
+	Source      personal.SourceKey `json:"skillSourceKey"`
+	RelativeDir *string            `json:"repositoryRelativePath"`
 }
 
 type record struct {
-	ID         string           `json:"id"`
-	RecordedAt time.Time        `json:"recordedAt"`
-	Action     string           `json:"action"`
-	Outcome    personal.Outcome `json:"outcome"`
-	Scope      checkRunScope    `json:"checkRunScope"`
+	ID         string                 `json:"id"`
+	RecordedAt time.Time              `json:"recordedAt"`
+	Action     string                 `json:"action"`
+	Outcome    string                 `json:"outcome"`
+	Scope      *checkRunScope         `json:"checkRunScope,omitzero"`
+	Path       personal.CanonicalPath `json:"installationCanonicalPath,omitzero"`
+	Target     *mappingTarget         `json:"target,omitzero"`
 }
 
 // RecordCheckRun 只接收正常收尾的摘要。返回的错误只表示历史不可用，不改变检查结果。
@@ -48,12 +55,12 @@ func (a *Audit) RecordCheckRun(summary personal.Summary) error {
 	}
 	err := a.append(record{
 		Action:  "check-run",
-		Outcome: summary.Outcome,
-		Scope: checkRunScope{
-			Checkable: summary.Succeeded + summary.Failed,
-			Succeeded: summary.Succeeded,
-			Failed:    summary.Failed,
-			Skipped:   summary.Skipped,
+		Outcome: string(summary.Outcome),
+		Scope: &checkRunScope{
+			Checkable: new(summary.Succeeded + summary.Failed),
+			Succeeded: new(summary.Succeeded),
+			Failed:    new(summary.Failed),
+			Skipped:   new(summary.Skipped),
 		},
 	})
 	if err != nil {
@@ -62,9 +69,40 @@ func (a *Audit) RecordCheckRun(summary personal.Summary) error {
 	return nil
 }
 
+type MappingOutcome string
+
+const (
+	MappingCreated MappingOutcome = "created"
+	MappingDeleted MappingOutcome = "deleted"
+)
+
+// MappingEvent 的 Target 是新建时选中的目标或删除时实际移除的旧目标。
+type MappingEvent struct {
+	Outcome MappingOutcome
+	Path    personal.CanonicalPath
+	Target  personal.SkillID
+}
+
+// RecordMapping 只在登记确认变更后调用一次。历史写入失败时保留登记，不重交。
+func (a *Audit) RecordMapping(event MappingEvent) error {
+	if event.Outcome != MappingCreated && event.Outcome != MappingDeleted {
+		return errors.New("操作记录只接受来源映射的创建或删除")
+	}
+	err := a.append(record{
+		Action:  "source-mapping",
+		Outcome: string(event.Outcome),
+		Path:    event.Path,
+		Target:  &mappingTarget{Source: event.Target.Source, RelativeDir: new(event.Target.RelativeDir)},
+	})
+	if err != nil {
+		return fmt.Errorf("来源映射已更改，操作记录未保存。请检查 %s 的内容和写入权限：%w", a.path, err)
+	}
+	return nil
+}
+
 type document struct {
 	Version int `json:"schemaVersion"`
-	// 旧映射可能没有 action。保留各动作自己的字段，不按本次检查的结构重编码。
+	// 旧映射可能没有 action。保留各动作自己的字段，不按本次追加的结构重编码。
 	Records []jsontext.Value `json:"records"`
 }
 
@@ -72,20 +110,9 @@ func (a *Audit) append(entry record) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	var doc document
-	data, err := os.ReadFile(a.path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		doc.Version = 1
-	case err != nil:
+	doc, _, err := a.read()
+	if err != nil {
 		return err
-	default:
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return err
-		}
-		if doc.Version != 1 || doc.Records == nil {
-			return errors.New("历史文件格式不受支持")
-		}
 	}
 	entry.ID = rand.Text()
 	entry.RecordedAt = time.Now().UTC().Truncate(time.Second)

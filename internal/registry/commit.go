@@ -20,6 +20,7 @@ type Change struct {
 	add         *personal.RegisteredRoot
 	remove      personal.CanonicalPath
 	observation *personal.Observation
+	mapping     *mappingChange
 }
 
 // AddProject 接受 discovery.ProjectRoot 核准的目录。
@@ -30,14 +31,53 @@ func RemoveProject(path personal.CanonicalPath) Change { return Change{remove: p
 // PutObservation 由检查方复核检出身份。失败观察替换整个旧结果。
 func PutObservation(value personal.Observation) Change { return Change{observation: &value} }
 
+type mappingChange struct {
+	path   personal.CanonicalPath
+	target personal.SkillID
+	remove bool
+}
+
+// AddMapping 只为未登记的位置新增来源映射。改绑须先移除旧目标。
+func AddMapping(path personal.CanonicalPath, target personal.SkillID) Change {
+	return Change{mapping: &mappingChange{path: path, target: target}}
+}
+
+// RemoveMapping 核对展示时的路径和完整目标，安装目录可以已不存在。
+func RemoveMapping(path personal.CanonicalPath, target personal.SkillID) Change {
+	return Change{mapping: &mappingChange{path: path, target: target, remove: true}}
+}
+
+// ErrNoChange 表示重复新增同一目标或移除缺项。登记未写入，无需追加历史。
+var ErrNoChange = errors.New("来源映射没有变化。")
+
+type mappingRecord struct {
+	skill
+	Extra jsontext.Value `json:",embed"`
+}
+
 // 只展开可改集合。其余字段沿用来源版本的表示，包括 v2 的旧档位。
 type document struct {
 	Roots        []jsontext.Value                          `json:"projectScanRoots"`
+	Mappings     map[personal.CanonicalPath]mappingRecord  `json:"sourceMappings"`
 	Observations map[personal.CanonicalPath]jsontext.Value `json:"checkoutObservations"`
 	Other        jsontext.Value                            `json:",embed"`
 }
 
 func (d *document) apply(c Change, support string) error {
+	if m := c.mapping; m != nil {
+		old, exists := d.Mappings[m.path]
+		switch {
+		case exists && (old.Source != m.target.Source || *old.Relative != m.target.RelativeDir):
+			return fmt.Errorf("%s 已映射到其他目标。请重新读取后再选择。", m.path)
+		case m.remove && exists:
+			delete(d.Mappings, m.path)
+		case !m.remove && !exists:
+			d.Mappings[m.path] = mappingRecord{skill: skill{Source: m.target.Source, Relative: &m.target.RelativeDir}}
+		default:
+			return ErrNoChange
+		}
+		return nil
+	}
 	if c.observation != nil {
 		return d.put(*c.observation)
 	}
@@ -101,7 +141,7 @@ func (d *document) put(value personal.Observation) error {
 	return nil
 }
 
-// Commit 与 Load 共用同一把锁。仅在替换和持久化都成功后推进已知内容。
+// Commit 仅在替换和持久化都成功后返回最新记录。映射无变化返回空记录和 ErrNoChange。
 func (r *Registry) Commit(change Change) (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -111,6 +151,9 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	}
 	dir := filepath.Dir(r.path)
 	if r.known == nil {
+		if change.mapping != nil && change.mapping.remove {
+			return empty, r.noChange()
+		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return empty, r.writeError(err)
 		}
@@ -121,12 +164,16 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	}
 	var doc document
 	if r.known == nil {
+		doc.Mappings = make(map[personal.CanonicalPath]mappingRecord)
 		doc.Observations = make(map[personal.CanonicalPath]jsontext.Value)
-		doc.Other = jsontext.Value(`{"schemaVersion":3,"sourceMappings":{},"managedSkills":[],"visibilityClaims":[]}`)
+		doc.Other = jsontext.Value(`{"schemaVersion":3,"managedSkills":[],"visibilityClaims":[]}`)
 	} else if err := json.Unmarshal(r.known, &doc); err != nil {
 		return empty, err
 	}
 	if err := doc.apply(change, support); err != nil {
+		if err == ErrNoChange {
+			return empty, r.noChange()
+		}
 		return empty, err
 	}
 	data, err := json.Marshal(doc, json.Deterministic(true))
@@ -148,6 +195,26 @@ func (r *Registry) writeError(err error) error {
 	return fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)
 }
 
+func (r *Registry) noChange() error {
+	if err := r.checkCurrent(); err != nil {
+		return err
+	}
+	return ErrNoChange
+}
+
+func (r *Registry) checkCurrent() error {
+	current, err := r.read()
+	if err != nil {
+		r.loaded = false
+		return fmt.Errorf("无法核对登记 %s。请检查文件和链接后重新读取。%w", r.path, err)
+	}
+	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
+		r.loaded = false
+		return fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)
+	}
+	return nil
+}
+
 func (r *Registry) save(data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(r.path), ".registry-*")
 	if err != nil {
@@ -162,14 +229,8 @@ func (r *Registry) save(data []byte) error {
 		return r.writeError(err)
 	}
 
-	current, err := r.read()
-	if err != nil {
-		r.loaded = false
-		return fmt.Errorf("无法核对登记 %s。请检查文件和链接后重新读取。%w", r.path, err)
-	}
-	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
-		r.loaded = false
-		return fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)
+	if err := r.checkCurrent(); err != nil {
+		return err
 	}
 	replaced, err := r.replace(tmp.Name(), r.path)
 	if err != nil {

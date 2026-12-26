@@ -49,6 +49,11 @@
 
 ## 主窗口、阅读器与读模型
 
+- #219 在 repo://internal/app/app.go 的 `Open` 创建会话唯一的 Registry。`Rescan` 先 Load，`AddProject` 和 `RemoveProject` 只在 Commit 成功后用返回记录刷新。扫描回传只替换当前模型的 `Scan` 和加载状态，调用 `publish` 更新同一 Signal。后续检查从同一 App 取完整 Catalog，不从列表推断检查范围。
+- `SelectScope` 保留用户选择。初始层由 `ActiveScope` 判定。`Browse` 按工作区挑选代表行，`Library.Layer` 返回该层分组和计数。搜索跨层，清空后恢复选择和展开项。repo://cmd/kitmesh/settings.go 展示自动项目、手动登记和读取问题。选择目录或输入完整路径后提交，失败可重新读取。
+- repo://internal/app/projects_test.go 经 App 验证工作树选择、只读、拒写与重开。repo://internal/app/app_test.go 另验旧版增删和接管。repo://script/verify_desktop.py 复跑 #215 S11、S12，按语义读取范围、同名原文与错误，重启后对照手动清单、宿主记录、项目内容和 Git 状态。
+
+
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。
 - repo://internal/readmodel/browse.go 的 `Browse` 按完整目录确定账号层级，按命中行计数。搜索期间忽略折叠，清空后恢复。repo://internal/readmodel/browse_test.go 核对 S9。
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。

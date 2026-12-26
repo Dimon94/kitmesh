@@ -204,6 +204,33 @@ func TestS7HistoryUnavailable(t *testing.T) {
 	}
 }
 
+func TestS7DanglingHistoryLink(t *testing.T) {
+	loc := testkit.New(t)
+	a := audit.New(loc)
+	path := historyPath(loc)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join("unmounted", "history.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := a.History(); err == nil || !strings.Contains(err.Error(), "历史不可用") || len(h.Items) != 0 {
+		t.Errorf("失联链接应返回历史不可用，读到 %v，%v", h, err)
+	}
+	event := audit.MappingEvent{Outcome: audit.MappingCreated, Path: "/copy", Target: personal.SkillID{Source: "github.com/Owner/repo"}}
+	if err := a.RecordMapping(event); err == nil || !strings.Contains(err.Error(), "操作记录未保存") {
+		t.Errorf("失联链接应拒绝追加，读到 %v", err)
+	}
+	if got, err := os.Readlink(path); err != nil || got != target {
+		t.Errorf("历史链接应保留 %q，读到 %q，%v", target, got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, target)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("失联目标应保持缺失，读到 %v", err)
+	}
+}
+
 func chmod(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
 	if err := os.Chmod(path, mode); err != nil {

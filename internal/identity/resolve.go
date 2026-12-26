@@ -171,6 +171,8 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 		}
 		seen[loc] = true
 		id, known := byDir[e.Dir]
+		copyInstallation := isCopy(e, known)
+		mapping, claimed := c.Mappings[e.Dir]
 		if e.Workspace != "" && e.WorktreeRoot != "" {
 			id, known = skillID(e, roots), true
 		}
@@ -181,8 +183,8 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 			checkout := p.Checkout{Source: id.Source, Root: root}
 			known = slices.Contains(projectTargets[id], checkout) || found && (id.RelativeDir == "" && c.Skills[i].Dir == root ||
 				slices.Contains(c.Skills[i].Checkouts, checkout))
-		} else if m := c.Mappings[e.Dir]; m.State == p.Valid && e.LinkTarget == "" {
-			id, known = m.Target, true
+		} else if copyInstallation && mapping.State == p.Valid {
+			id, known = mapping.Target, true
 		}
 		var rowID p.RowID
 		if e.Workspace != "" {
@@ -223,19 +225,25 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 				c.Unattributed = append(c.Unattributed, row(e, rowID, evidence))
 			}
 		}
-		c.Installations = append(c.Installations, p.Installation{Workspace: e.Workspace, RowID: rowID, Root: e.Root, AsFound: e.AsFound, Dir: e.Dir, Hosts: e.Hosts})
+		install := p.Installation{Workspace: e.Workspace, RowID: rowID, Name: e.Name, Root: e.Root, AsFound: e.AsFound, Dir: e.Dir, Hosts: e.Hosts}
+		c.Installations = append(c.Installations, install)
+		if copyInstallation && !claimed {
+			c.BindableCopies = append(c.BindableCopies, install)
+		}
 	}
 	return c
+}
+
+func isCopy(e p.Entry, known bool) bool {
+	return !known && !e.Original && e.WorktreeRoot == "" && e.LinkTarget == "" && e.Projection == nil &&
+		(e.Workspace == "" || len(e.Hosts) > 0)
 }
 
 func validateMappings(scan p.ScanResult, claims map[p.CanonicalPath]p.SkillID, byDir map[p.CanonicalPath]p.SkillID, sources map[p.SourceKey]bool, index map[p.SkillID]int, projectTargets map[p.SkillID][]p.Checkout) map[p.CanonicalPath]p.MappingResult {
 	mappings := make(map[p.CanonicalPath]p.MappingResult)
 	copies := make(map[p.CanonicalPath]bool)
 	for _, e := range scan.Entries {
-		if e.Workspace != "" && (len(e.Hosts) == 0 || e.WorktreeRoot != "") {
-			continue
-		}
-		if _, known := byDir[e.Dir]; !known && !e.Original && e.LinkTarget == "" && e.Projection == nil {
+		if _, known := byDir[e.Dir]; isCopy(e, known) {
 			copies[e.Dir] = true
 		}
 	}

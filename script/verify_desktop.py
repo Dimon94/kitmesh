@@ -1,4 +1,4 @@
-"""用 MyGo 的原生窗口自动化协议复跑 #193 与 #215 的主窗场景。"""
+"""用 MyGo 的原生窗口自动化协议复跑 #193、#215、#216 与 #221 的主窗场景。"""
 
 import base64
 from contextlib import contextmanager, ExitStack
@@ -32,8 +32,118 @@ def fixture(home, env, north=True):
         for name, summary in rows:
             write_skill(root / name, name, summary)
         subprocess.run(["git", "init", "-q", root], env=env, check=True)
+        commit(root, env)
         subprocess.run(["git", "-C", root, "remote", "add", "origin",
                         f"https://github.com/{repo}.git"], env=env, check=True)
+
+
+def check_fixture(home, env):
+    remote = home / "remote"
+    root = home / ".agents/skills"
+    first, local = root / "demo", root / "local"
+    write_skill(remote, "release", "核对上游版本")
+    write_skill(local, "notes", "保留本机笔记")
+    for path in (remote, local):
+        subprocess.run(["git", "init", "-q", "-b", "main", path], env=env, check=True)
+        commit(path, env)
+    subprocess.run(["git", "clone", "-q", "--no-local", remote, first], env=env, check=True)
+    subprocess.run(["git", "-C", first, "remote", "set-url", "origin",
+                    "git@example.invalid:Demo/one.git"], env=env, check=True)
+    (remote / "release.txt").write_text("下一版", encoding="utf-8")
+    commit(remote, env)
+    ssh = home / "ssh"
+    ssh.write_text("""#!/bin/sh
+cd "$HOME" || exit 1
+echo $$ $PPID >> transfers
+while test ! -f proceed; do sleep 0.02; done
+exec git upload-pack remote
+""", encoding="utf-8", newline="\n")
+    ssh.chmod(0o755)
+    env["PATH"] = str(home) + os.pathsep + env["PATH"]
+
+
+def commit(root, env):
+    subprocess.run(["git", "-C", root, "add", "."], env=env, check=True)
+    subprocess.run(["git", "-C", root, "-c", "user.name=KitMesh", "-c",
+                    "user.email=test@example.invalid", "commit", "-qm", "fixture"], env=env, check=True)
+
+
+def check_files(home, env):
+    files = {}
+    for root in (home / ".agents/skills").iterdir():
+        for file in ["SKILL.md", ".git/HEAD", ".git/config", ".git/index"]:
+            files[str(root / file)] = hashlib.sha256((root / file).read_bytes()).hexdigest()
+        files[root.name] = subprocess.check_output(
+            ["git", "-C", root, "show-ref", "--heads", "--tags"], env=env, text=True)
+    return files
+
+
+def check_window(home, config, request, press, key, search, expect, capture):
+    first, local = (home / ".agents/skills" / name for name in ("demo", "local"))
+    gate = home / "proceed"
+    summary = "检查完成 · 成功 1 · 失败 0 · 可更新 1 · 跳过 1"
+    expect("检查中 0/1", "检查更新")
+    gate.touch()
+    expect(summary)
+    press("repo:example.invalid/Demo/one")
+    search("release", 1, ["release"])
+    gate.unlink()
+    press("check")
+    expect("检查中 0/1", "检查中 · 可更新", "找到 1 个技能")
+    capture("check-running")
+    gate.touch()
+    shown = expect(summary, "收起摘要", "可更新", str(first), "找到 1 个技能")
+    assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "release"
+    assert any(s.startswith("上次检查于 ") for s in shown)
+    details = next(n for n in request("tree")["nodes"] if n.get("label") == "› 查看分支和版本")
+    request("act", id=details["id"], action="press")
+    request("idle")
+    version = next(n["label"] for n in request("tree")["nodes"] if n.get("label", "").startswith("当前分支 main"))
+    assert "origin/main" in version and "技能 example.invalid/Demo/one" in version, version
+    print("S13 成员与版本", version, flush=True)
+    capture("check-versions")
+    request("act", id=details["id"], action="press")
+    press("results")
+    expect(str(first), str(local), "仅本地来源", "此仓库没有可用的远程来源。配置 origin 后重新扫描。")
+    capture("check-paths")
+    press("results")
+    press("dismiss")
+    shown = expect("可更新", str(first), "找到 1 个技能")
+    assert summary not in shown and any(s.startswith("上次检查于 ") for s in shown)
+    key("CmdOrCtrl+F")
+    key("Escape")
+    expect("个人 · 2 个技能", "release", "可更新")
+    capture("check-dismissed")
+    row = next(n for n in request("tree")["nodes"] if n["role"] == "listItem" and "release" in n["label"])
+    request("act", id=row["id"], action="press")
+    expect("关闭", str(first / "SKILL.md"), "核对上游版本")
+    capture("check-reader")
+    press("close")
+    expect("可更新", "release")
+    assert len((home / "transfers").read_text().splitlines()) == 2
+    registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
+    slots = registry["checkoutObservations"]
+    assert list(slots) == [str(first)], slots
+    print("S13 两轮取回，仅一份观察", slots, flush=True)
+    pids = []
+    if sys.platform == "darwin":
+        gate.unlink()
+        press("check")
+        expect("检查中 0/1")
+        deadline = time.monotonic() + 10
+        while len((home / "transfers").read_text().splitlines()) < 3:
+            if time.monotonic() >= deadline:
+                raise AssertionError("关窗前 Git 尚未进入第三轮传输")
+            request("idle")
+        ssh_pid = int((home / "transfers").read_text().splitlines()[-1].split()[0])
+        git_pid = os.getpgid(ssh_pid)
+        pids = [git_pid, ssh_pid]
+        command = subprocess.check_output(["ps", "-p", str(git_pid), "-o", "command="], text=True)
+        assert " fetch " in command and "example.invalid" in command, command
+        print("S3 退出前 Git", git_pid, command.strip(), "传输", ssh_pid, flush=True)
+        capture("check-quitting")
+    key("CmdOrCtrl+W")
+    return slots, pids
 
 
 def choose_file(request, key, *moves):
@@ -49,6 +159,104 @@ def unavailable(expect, path, previous):
     shown = expect("重试", "关闭", reason)
     assert previous not in shown and "复制路径" not in shown and "显示位置" not in shown, shown
     print("S11 读取失败，旧正文已清除", path, flush=True)
+
+
+def mapping_window(phase, home, config, request, key, search, expect, capture):
+    first, second = (home / folder / "skills/release" for folder in (".claude", ".codex"))
+    support = config / "com.dimon.kitmesh"
+    registry, history = support / "registry.json", support / "audit-history.json"
+    target = dict(skillSourceKey="github.com/North/book", repositoryRelativePath="release")
+
+    def enter(name):
+        request("act", key=name, action="focus")
+        request("idle")
+        tree = request("tree")
+        assert next(n for n in tree["nodes"] if n["id"] == tree["focus"])["key"] == name
+        key("Enter")
+
+    def choose(path, host):
+        enter("bind:" + str(path))
+        expect("设置来源绑定", str(path), host, "github.com/Demo/one", "github.com/North/book",
+               "review　·　review", "release　·　release", "保存映射")
+        nodes = request("tree")["nodes"]
+        assert not any(n["role"] == "radio" and "checked" in n.get("states", []) for n in nodes)
+        assert "disabled" in next(n for n in nodes if n.get("key") == "save-mapping")["states"]
+
+    def records(state):
+        enter("app-menu")
+        expect("来源映射…")
+        key("Enter")
+        expect("来源映射", state, str(second), "github.com/North/book　·　release")
+
+    def readback(outcomes):
+        doc = json.loads(registry.read_text(encoding="utf-8"))
+        assert doc["sourceMappings"] == ({str(second): target} if len(outcomes) == 1 else {}), doc
+        records = json.loads(history.read_text(encoding="utf-8"))["records"]
+        assert [r["outcome"] for r in records] == outcomes, records
+        assert all(r["action"] == "source-mapping" and r["target"] == target
+                   and r["installationCanonicalPath"] == str(second) for r in records)
+        print("S12 登记与操作记录", doc, records, flush=True)
+
+    expect("我的技能")
+    if phase == 4:
+        search("本地编辑", 1, ["release"])
+        expect(str(first), "Claude Code", str(second), "Codex")
+        capture("mapping-locations")
+        choose(second, "Codex")
+        enter("target:github.com/Demo/one:release")
+        enter("target:github.com/Demo/one:review")
+        expect("github.com/Demo/one　·　review　名称不同，仍可绑定。")
+        capture("mapping-alias")
+        key("Escape")
+        expect("找到 1 个技能")
+        choose(first, "Claude Code")
+        enter("cancel-mapping")
+        expect("找到 1 个技能")
+        assert not registry.exists() and not history.exists()
+        print("S12 取消两次，登记和操作记录都未写入", flush=True)
+        choose(second, "Codex")
+        enter("target:github.com/North/book:release")
+        moved = home / "moved"
+        second.rename(moved)
+        enter("save-mapping")
+        expect(f"安装位置 {second} 已不可用。请核对复制目录后重新读取。", "重新读取")
+        capture("mapping-refused")
+        moved.rename(second)
+        enter("reload-mapping")
+        expect("找到 1 个技能", str(second))
+        assert not registry.exists() and not history.exists()
+        choose(second, "Codex")
+        enter("target:github.com/North/book:release")
+        expect("github.com/North/book　·　release")
+        capture("mapping-choose")
+        enter("save-mapping")
+        expect("来源映射已保存，已核实", "找到 1 个技能", str(first))
+        assert not any(n.get("key") == "bind:" + str(second) for n in request("tree")["nodes"])
+        capture("mapping-saved")
+        readback(["created"])
+    else:
+        readback(["created"])
+        records("已核实")
+        expect("Codex")
+        capture("mapping-restart")
+        moved = home / "moved"
+        second.rename(moved)
+        enter("rescan-mapping")
+        expect("我的技能", "个人 · 5 个技能")
+        records("安装已移除或不再是复制目录。请核对安装路径。")
+        capture("mapping-missing")
+        moved.rename(second)
+        enter("rescan-mapping")
+        expect("我的技能", "个人 · 5 个技能")
+        records("已核实")
+        readback(["created"])
+        enter("unmap:" + str(second))
+        expect("映射已移除，技能文件已保留。")
+        readback(["created", "deleted"])
+        search("本地编辑", 1, ["release"])
+        expect(str(first), str(second), "Claude Code", "Codex")
+        capture("mapping-removed")
+    key("CmdOrCtrl+W")
 
 
 def exercise(stream, home, config, output, phase):
@@ -93,6 +301,10 @@ def exercise(stream, home, config, output, phase):
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase in (4, 5):
+        return mapping_window(phase, home, config, request, key, search, expect, capture)
+    if phase == 3:
+        return check_window(home, config, request, press, key, search, expect, capture)
     if phase:
         projects(phase, home, config, request, press, key, search, expect, capture)
         return
@@ -132,9 +344,7 @@ def exercise(stream, home, config, output, phase):
             if directory == demo:
                 f.write("\n分段阅读。\n" * 40 + "\n## 文末核对\n")
         before = original.read_bytes()
-        key("Tab")
-        if directory == demo:
-            key("Tab")
+        for _ in range(5 if directory == demo else 1):
             key("Tab")
         request("idle")
         tree = request("tree")
@@ -407,6 +617,7 @@ def project_fixture(home, config, env, phase):
         write_skill(auto / ".claude/skills/release", "release", "核对桌面签名")
         write_skill(home / "Handbook/draft", "release", "为文档站整理版本说明")
         subprocess.run(["git", "init", "-q", auto], env=env, check=True)
+        commit(auto, env)
         (auto / "notes").write_text("uncommitted")
         support = config / "com.dimon.kitmesh"
         support.mkdir(parents=True)
@@ -454,9 +665,10 @@ def automation_stream(process, address):
 
 
 def main():
-    binary, output = (Path(arg).resolve() for arg in sys.argv[1:])
+    binary, output = (Path(arg).resolve() for arg in sys.argv[1:3])
     output.mkdir(parents=True, exist_ok=True)
-    for phases in [(0,), (1, 2)]:
+    scenarios = [(4, 5)] if sys.argv[3:] == ["--mapping"] else [(3,), (0,), (1, 2), (4, 5)]
+    for phases in scenarios:
         with tempfile.TemporaryDirectory() as temp:
             for phase in phases:
                 run(binary, output, Path(temp).resolve(), phase)
@@ -468,7 +680,18 @@ def run(binary, output, home, phase):
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-    if phase:
+    if phase in (4, 5):
+        installs = [home / folder / "skills/release" for folder in (".claude", ".codex")]
+        if phase == 4:
+            fixture(home, env)
+            for path in installs:
+                write_skill(path, "release", "本地编辑")
+                (path / "asset").write_bytes(b"local asset")
+        before = {file: file.read_bytes() for path in installs for file in path.iterdir()}
+    elif phase == 3:
+        check_fixture(home, env)
+        before = check_files(home, env)
+    elif phase:
         project_fixture(home, config, env, phase)
         before = protected_files(home, config, env)
     else:
@@ -484,10 +707,40 @@ def run(binary, output, home, phase):
     with subprocess.Popen([binary], env=env, cwd=home) as process:
         try:
             with automation_stream(process, address) as stream:
-                exercise(stream, home, config, output, phase)
+                result = exercise(stream, home, config, output, phase)
+            if phase in (4, 5):
+                assert process.wait(timeout=5) == 0
+            elif phase == 3:
+                slots, pids = result
+                assert process.wait(timeout=5) == 0
+                if pids:
+                    for pid in pids:
+                        try:
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            continue
+                        raise AssertionError(f"退出后 Git 传输仍存活 {pid}")
+                    print("S3 关窗实际退出，已回收 Git 和传输进程", pids, flush=True)
         finally:
-            process.terminate()
-    if phase:
+            if process.poll() is None:
+                process.terminate()
+    if phase in (4, 5):
+        assert before == {file: file.read_bytes() for path in installs for file in path.iterdir()}
+        print("S12 两处安装正文及资源字节未变", list(before), flush=True)
+    elif phase == 3:
+        after = check_files(home, env)
+        assert before == after, (before, after)
+        def rev(root, ref):
+            return subprocess.check_output(["git", "-C", root, "rev-parse", ref], env=env, text=True).strip()
+        first = home / ".agents/skills/demo"
+        tip = rev(home / "remote", "HEAD")
+        assert tip == rev(first, "origin/main") and tip != rev(first, "HEAD")
+        assert slots[str(first)]["remoteTipSHA"] == tip
+        registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
+        assert registry["checkoutObservations"] == slots, registry
+        assert not (first / "release.txt").exists()
+        print("S13 关窗退出，跟踪版本", tip, "原文、分支、索引和配置未变", after, flush=True)
+    elif phase:
         after = protected_files(home, config, env)
         assert before == after and after["git status"].strip(), (before, after)
         print("S12 文件摘要及 Git 状态未变", json.dumps(after, ensure_ascii=False), flush=True)

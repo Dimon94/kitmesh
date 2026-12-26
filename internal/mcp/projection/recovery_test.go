@@ -71,7 +71,7 @@ func TestS9InterruptedApply(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			f := setup(t)
 			testkit.Write(t, f.path, original)
-			p := New(f.loc).(*projection)
+			p := New(f.loc).(projections)[personal.Claude]
 			c := request(f.target, "write", &f.server)
 			switch point {
 			case "replacing", "replaced", "recorded":
@@ -242,7 +242,7 @@ func TestS10RejectMismatchedRestore(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := setup(t)
 			testkit.Write(t, f.path, original)
-			p := New(f.loc).(*projection)
+			p := New(f.loc).(projections)[personal.Claude]
 			target := apply(t, p, request(f.target, "write", &f.server))
 			op := mcp.OperationID{ID: "undo", RestoreOf: "write"}
 			slot := filepath.Join(f.private, "slot.json")
@@ -269,7 +269,7 @@ func TestS10RejectMismatchedRestore(t *testing.T) {
 				}
 			}
 			oldSlot := read(t, slot)
-			fact, err := p.RestoreLastWrite(personal.Claude, op)
+			fact, err := p.RestoreLastWrite(op)
 			if err == nil || fact.Evidence != mcp.NotWritten || read(t, f.path) != raw || read(t, slot) != oldSlot {
 				t.Fatal("错误恢复或覆盖原件")
 			}
@@ -283,10 +283,10 @@ func TestS9S10InterruptedRestore(t *testing.T) {
 	for _, point := range []string{"replacing", "replaced", "recorded"} {
 		t.Run(point, func(t *testing.T) {
 			f := setup(t)
-			p := New(f.loc).(*projection)
+			p := New(f.loc).(projections)[personal.Claude]
 			target := apply(t, p, request(f.target, "add", &f.server))
 			target.Operation = mcp.OperationID{ID: "undo", RestoreOf: "add"}
-			interrupt(t, p, point, func() { p.RestoreLastWrite(personal.Claude, target.Operation) })
+			interrupt(t, p, point, func() { p.RestoreLastWrite(target.Operation) })
 			if point == "replacing" {
 				assertHost(t, f, `{"mcpServers":{}}`, &f.server)
 			} else if _, err := os.Stat(f.path); !os.IsNotExist(err) {

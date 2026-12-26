@@ -94,7 +94,7 @@ func TestS8RejectUnreadableOrDamagedHost(t *testing.T) {
 
 func TestS8PresenceChangedBeforeCommit(t *testing.T) {
 	f := setup(t)
-	p := New(f.loc).(*projection)
+	p := New(f.loc).(projections)[personal.Claude]
 	p.at = func(point string) {
 		if point == "beforeCheck" {
 			testkit.Write(t, f.path, original)
@@ -113,7 +113,7 @@ func TestS12LatestHostAndS8Drift(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			f := setup(t)
 			testkit.Write(t, f.path, original)
-			p := New(f.loc).(*projection)
+			p := New(f.loc).(projections)[personal.Claude]
 			target := apply(t, p, request(f.target, "add", &f.server))
 			var host struct {
 				Servers map[string]map[string]any `json:"mcpServers"`
@@ -181,7 +181,7 @@ func TestS12LatestHostAndS8Drift(t *testing.T) {
 
 func TestS8NeighborChangesAtReplacement(t *testing.T) {
 	f := setup(t)
-	p := New(f.loc).(*projection)
+	p := New(f.loc).(projections)[personal.Claude]
 	target := apply(t, p, request(f.target, "add", &f.server))
 	slot := filepath.Join(f.private, "slot.json")
 	previous := read(t, slot)

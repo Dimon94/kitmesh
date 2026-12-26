@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 type stage struct {
 	Request mcp.PersonalTarget
 	Stopped bool
+	Path    string `json:",omitempty"`
 }
 
 func (s stage) stoppedBefore(target mcp.PersonalTarget) bool {
@@ -38,6 +40,7 @@ type receipt struct {
 	Original, After [32]byte
 	Identity        string
 	Removed         bool
+	Path            string `json:",omitempty"`
 }
 
 func (r receipt) matches(d document) bool {
@@ -57,8 +60,18 @@ func (p *projection) load(name string, into any) error {
 
 func (p *projection) receipt() (receipt, error) {
 	var r receipt
-	err := p.load("receipt", &r)
-	return r, err
+	if err := p.load("receipt", &r); err != nil {
+		return receipt{}, err
+	}
+	if !p.sameScope(r.Request.Host, r.Path) || r.Result.Host != p.host {
+		_, err := p.unknown(r.Request)
+		return receipt{}, err
+	}
+	return r, nil
+}
+
+func (p *projection) sameScope(host mcp.AgentHost, path string) bool {
+	return host == p.host && (path == p.path || path == "" && host == personal.Claude)
 }
 
 // 文件身份取自待提交的打开句柄。替换后按路径取身份会误认同时写入的同值文件。
@@ -101,7 +114,7 @@ func (p *projection) save(name string, value any) error {
 func (p *projection) stop(fact mcp.HostFact, err error) (mcp.HostFact, error) {
 	fact.Evidence = mcp.NotWritten
 	// 即时调用明确未写。若阶段也无法保存，重开只能按证据未知处理。
-	if saveErr := p.save("stage", stage{fact.Target, true}); saveErr != nil {
+	if saveErr := p.save("stage", stage{Request: fact.Target, Stopped: true, Path: p.path}); saveErr != nil {
 		return fact, &mcp.Failure{Code: mcp.BackupFailed, Path: p.dir, Reason: "未写入个人配置，也无法记录停止状态。", Remedy: "检查应用数据目录权限后重试。"}
 	}
 	return fact, err
@@ -112,11 +125,11 @@ func (p *projection) changed() error {
 }
 
 func (p *projection) writeFailure() error {
-	return &mcp.Failure{Code: mcp.WriteFailed, Path: p.path, Reason: "无法写入 Claude Code 个人配置。", Remedy: "检查目录权限和剩余空间后重试。"}
+	return &mcp.Failure{Code: mcp.WriteFailed, Path: p.path, Reason: "无法写入个人配置。", Remedy: "检查目录权限和剩余空间后重试。"}
 }
 
 func (p *projection) unknown(t mcp.PersonalTarget) (mcp.HostFact, error) {
-	return mcp.HostFact{Target: t, Evidence: mcp.WriteUnknown}, &mcp.Failure{Code: mcp.ReceiptFailed, Path: p.path, Field: "mcpServers." + t.Name, Reason: "无法确认这次写入，个人入口可能已改变。", Remedy: "重新载入核对，或保留现场并结束。"}
+	return mcp.HostFact{Target: t, Evidence: mcp.WriteUnknown}, &mcp.Failure{Code: mcp.ReceiptFailed, Path: p.path, Field: p.location(t.Name), Reason: "无法确认这次写入，个人入口可能已改变。", Remedy: "重新载入核对，或保留现场并结束。"}
 }
 
 func (p *projection) verify(r receipt) (mcp.HostFact, error) {
@@ -124,7 +137,7 @@ func (p *projection) verify(r receipt) (mcp.HostFact, error) {
 	if err != nil || !r.matches(current) {
 		return mcp.HostFact{Target: r.Request}, &mcp.Failure{Code: mcp.ReadbackFailed, Path: p.path, Reason: "写后配置与本次提交无法核对。", Remedy: "重新载入核对，或保留现场并结束。"}
 	}
-	fact, err := p.check(current, r.Result)
+	fact, err := p.profile.Inspect(current.raw, r.Result)
 	if err != nil {
 		return p.unknown(r.Request)
 	}
@@ -134,9 +147,12 @@ func (p *projection) verify(r receipt) (mcp.HostFact, error) {
 
 func (p *projection) commit(before document, fact mcp.HostFact, result mcp.PersonalTarget, next []byte) (mcp.HostFact, error) {
 	slot := backup{fact.Target.Operation, before.raw}.encode()
-	r := receipt{Request: fact.Target, Result: result, Original: sha256.Sum256(slot), After: sha256.Sum256(next), Removed: next == nil}
+	r := receipt{Request: fact.Target, Result: result, Original: sha256.Sum256(slot), After: sha256.Sum256(next), Removed: next == nil, Path: p.path}
 	var tmp string
 	if !r.Removed {
+		if err := os.MkdirAll(filepath.Dir(p.path), 0700); err != nil {
+			return p.stop(fact, p.writeFailure())
+		}
 		var err error
 		tmp, r.Identity, err = prepare(filepath.Dir(p.path), next)
 		if err != nil {
@@ -146,7 +162,7 @@ func (p *projection) commit(before document, fact mcp.HostFact, result mcp.Perso
 	}
 	p.at("beforeCheck")
 	backupFailure := &mcp.Failure{Code: mcp.BackupFailed, Path: p.dir, Reason: "无法保存上次写入前的个人配置。", Remedy: "检查应用数据目录权限和剩余空间后重试。"}
-	if p.save("stage", stage{fact.Target, false}) != nil {
+	if p.save("stage", stage{Request: fact.Target, Path: p.path}) != nil {
 		fact.Evidence = mcp.NotWritten
 		return fact, backupFailure
 	}
@@ -170,7 +186,7 @@ func (p *projection) commit(before document, fact mcp.HostFact, result mcp.Perso
 	if err != nil {
 		return p.stop(fact, err)
 	}
-	if (before.raw == nil) != (current.raw == nil) || !bytes.Equal(before.raw, current.raw) || (r.Request.Operation.RestoreOf != "" && before.identity != current.identity) {
+	if before.identity != current.identity || (before.raw == nil) != (current.raw == nil) || !bytes.Equal(before.raw, current.raw) {
 		return p.stop(fact, p.changed())
 	}
 	if os.Rename(staged, slotPath) != nil {

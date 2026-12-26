@@ -39,10 +39,12 @@ func request(target mcp.PersonalTarget, id string, desired *mcp.LocalServer) mcp
 	return mcp.PersonalChange{Target: target, Desired: desired}
 }
 
-func apply(t *testing.T, p mcp.Projection, c mcp.PersonalChange) mcp.PersonalTarget {
+func apply(t *testing.T, p interface {
+	Apply(mcp.PersonalChange) (mcp.HostFact, error)
+}, c mcp.PersonalChange) mcp.PersonalTarget {
 	t.Helper()
 	fact, err := p.Apply(c)
-	if err != nil || fact.Evidence != mcp.Written || fact.Target.ServerID != c.Target.ServerID || fact.Target.Host != personal.Claude {
+	if err != nil || fact.Evidence != mcp.Written || fact.Target.ServerID != c.Target.ServerID || fact.Target.Host != c.Target.Host {
 		t.Fatalf("写入未确认 %s %v", fact.Evidence, err)
 	}
 	if c.Desired == nil {
@@ -130,7 +132,7 @@ func TestS2ToS6PersonalLifecycle(t *testing.T) {
 	f.server.Arguments[0] = "green"
 	rename := request(target, "rename", &f.server)
 	writes := 0
-	p.(*projection).at = func(point string) {
+	p.(projections)[personal.Claude].at = func(point string) {
 		if point == "replaced" {
 			writes++
 		}

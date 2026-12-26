@@ -159,11 +159,17 @@ type v1 struct {
 type rootRecord struct {
 	Path    personal.CanonicalPath `json:"canonicalPath"`
 	AsFound string                 `json:"asFoundPath"`
-	Local   *struct {
-		Volume  *uint64  `json:"volume"`
-		Inode   *uint64  `json:"inode"`
-		Created *float64 `json:"created"`
-	} `json:"localSkillDirectory,omitzero"`
+	Local   *directoryAnchor       `json:"localSkillDirectory,omitzero"`
+}
+
+type directoryAnchor struct {
+	Volume  *uint64  `json:"volume"`
+	Inode   *uint64  `json:"inode"`
+	Created *float64 `json:"created"`
+}
+
+func (a *directoryAnchor) value() personal.DirectoryAnchor {
+	return personal.DirectoryAnchor{Volume: *a.Volume, Inode: *a.Inode, Created: *a.Created}
 }
 
 type observationRecord struct {
@@ -194,7 +200,8 @@ type claimFields struct {
 
 type visibilityClaim struct {
 	claimFields
-	Previous *personal.ExposureLevel `json:"previousLevel"`
+	Previous *personal.ExposureLevel `json:"previousLevel,omitzero"`
+	Extra    jsontext.Value          `json:",embed"`
 }
 
 type v3 struct {
@@ -214,7 +221,11 @@ type projectClaim struct {
 func (doc *v3) decodeV2(data []byte) error {
 	var old struct {
 		v1
-		Claims []claimFields `json:"visibilityClaims"`
+		Claims []struct {
+			claimFields
+			Previous jsontext.Value `json:"previousLevel"`
+			Extra    jsontext.Value `json:",embed"`
+		} `json:"visibilityClaims"`
 	}
 	if err := json.Unmarshal(data, &old); err != nil {
 		return err
@@ -234,7 +245,7 @@ func (doc *v3) decodeV2(data []byte) error {
 			return errors.New("visibilityClaims.host")
 		}
 		c.Level = levels[c.Level]
-		doc.Claims = append(doc.Claims, visibilityClaim{claimFields: c})
+		doc.Claims = append(doc.Claims, visibilityClaim{claimFields: c.claimFields, Extra: c.Extra})
 	}
 	return nil
 }
@@ -266,8 +277,8 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 			if a.Volume == nil || a.Inode == nil || a.Created == nil {
 				return out, errors.New("localSkillDirectory")
 			}
-			anchor := &personal.DirectoryAnchor{Volume: *a.Volume, Inode: *a.Inode, Created: *a.Created}
-			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root, Anchor: anchor})
+			anchor := a.value()
+			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root, Anchor: &anchor})
 		} else if retainedCheckout(support, r.Path) {
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root})
 		} else {

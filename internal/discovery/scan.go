@@ -30,7 +30,8 @@ func Roots(home string) personal.PersonalRoots {
 
 type scan struct {
 	personal.ScanResult
-	worktrees map[string]bool
+	worktrees  map[string]bool
+	sourceRoot string
 }
 
 // Scan 按个人根分别去重。登记原件只读所选目录，投影标记不扩大扫描范围。
@@ -86,6 +87,12 @@ type rootScan struct {
 
 func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) bool {
 	isLink := mode&os.ModeSymlink != 0
+	if isLink && r.sourceRoot != "" {
+		if err := sourceLink(path, r.sourceRoot); err != nil {
+			r.issue(path, err.Error())
+		}
+		return false
+	}
 	if isLink {
 		target, err := os.Readlink(path)
 		if err != nil {
@@ -128,6 +135,9 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 	for _, child := range children {
 		switch child.Name() {
 		case markerName:
+			if r.sourceRoot != "" {
+				return false
+			}
 			projection, err = readMarker(dir, filepath.Base(path))
 			if err != nil {
 				r.issue(filepath.Join(path, markerName), err.Error())
@@ -143,6 +153,12 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 		}
 	}
 	if repository {
+		if r.sourceRoot != "" && depth > 0 {
+			if !r.worktrees[r.sourceRoot] {
+				r.issue(path, localGitReason)
+			}
+			return false
+		}
 		r.recordWorktree(dir)
 	}
 	if skill || projection != nil {
@@ -175,11 +191,19 @@ func (s *scan) original(original personal.Original) bool {
 		s.issue(dir, "登记路径已改指其他目录。请恢复原件后重新扫描。")
 		return false
 	}
+	if err := checkOriginal(canonical); err != nil {
+		s.issue(found, err.Error())
+		return false
+	}
 	return s.addSkill(personal.Entry{Root: dir, AsFound: found, Dir: personal.CanonicalPath(canonical), DirectoryID: id, Original: true})
 }
 
 func (s *scan) addSkill(entry personal.Entry) bool {
 	dir := string(entry.Dir)
+	if s.sourceRoot != "" {
+		entry.Original = true
+		entry.Root = dir
+	}
 	var err error
 	md := filepath.Join(dir, "SKILL.md")
 	entry.Name, entry.Description, err = metadata(md)
@@ -196,11 +220,18 @@ func (s *scan) addSkill(entry personal.Entry) bool {
 		return false
 	}
 	if entry.Projection == nil {
-		entry.WorktreeRoot, err = s.nearestWorktree(dir)
+		boundary := s.sourceRoot
+		if boundary == "" {
+			entry.WorktreeRoot, err = s.nearestWorktree(dir)
+		} else if s.worktrees[boundary] {
+			entry.WorktreeRoot = personal.CanonicalPath(boundary)
+		} else {
+			boundary = dir
+		}
 		if err != nil {
 			s.issue(entry.AsFound, err.Error())
-		} else if entry.WorktreeRoot == "" && entry.Workspace == "" {
-			entry.Fingerprint, err = fingerprint(dir)
+		} else if boundary != "" || entry.WorktreeRoot == "" && entry.Workspace == "" {
+			entry.Fingerprint, err = fingerprint(dir, boundary)
 			if err != nil {
 				var pathErr *os.PathError
 				path := entry.AsFound
@@ -216,13 +247,20 @@ func (s *scan) addSkill(entry personal.Entry) bool {
 }
 
 func (s *scan) nearestWorktree(dir string) (personal.CanonicalPath, error) {
+	root, err := worktreeRoot(dir, s.worktrees)
+	if root != "" {
+		s.recordWorktree(string(root))
+	}
+	return root, err
+}
+
+func worktreeRoot(dir string, known map[string]bool) (personal.CanonicalPath, error) {
 	for {
-		if s.worktrees[dir] {
+		if known[dir] {
 			return personal.CanonicalPath(dir), nil
 		}
-		_, err := os.Stat(filepath.Join(dir, ".git"))
+		_, err := os.Lstat(filepath.Join(dir, ".git"))
 		if err == nil {
-			s.recordWorktree(dir)
 			return personal.CanonicalPath(dir), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {

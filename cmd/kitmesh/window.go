@@ -58,17 +58,21 @@ func loading() {
 func toolbar(a *app.App, icon *ui.Bitmap, settings func()) {
 	query := ui.NewSignal(ui.Untrack(a.Model).Query)
 	ui.Watch(query.Get, func(value, _ string) { a.Search(value) })
-	ui.Row().Style(line).Children(func() {
+	ui.Row().Style(line, s.Wrap(true)).Children(func() {
 		ui.Image(icon).Style(s.Width(32), s.Height(32))
 		ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
 		ui.Box().Style(s.Grow(1))
 		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
 			search := ui.SearchField(query).Placeholder("搜索个人和项目技能").Label("搜索个人和项目技能").Key("lookup").
-				Style(s.Width(340), s.MinWidth(130), s.Height(34)).Disabled(func() bool { return a.Model().Loading })
+				Style(s.Grow(1), s.MaxWidth(340), s.Basis(130), s.MinWidth(120), s.Height(34)).Disabled(func() bool { return a.Model().Loading })
 			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 		})
 		ui.Button("↻  重新扫描").Key("scan").Label("重新扫描").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
 		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
+			ui.PrimaryButton("检查更新").Key("check").Style(s.Height(34)).Disabled(func() bool {
+				m := a.Model()
+				return m.Loading || m.Progress != nil || m.CheckBlocked != ""
+			}).OnClick(a.CheckNow)
 			ui.Button("设置").Key("settings").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(settings)
 		})
 	})
@@ -101,6 +105,7 @@ func library(a *app.App) {
 		}).Role(ui.RoleStatus).Style(muted)
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
+		checkStatus(a)
 		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Personal }, func() {
 			m := ui.Untrack(a.Model)
 			directories(m)
@@ -237,7 +242,10 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 			ui.Text(count).Style(muted, s.MaxWidth(s.Percent(50)))
 		})
 		ui.For(func() []readmodel.Entry { return store.Get().Rows }, func(row readmodel.Entry) p.RowID { return row.RowID }, func(row readmodel.Entry) {
-			skillRow(a, row)
+			ui.Column().Children(func() {
+				skillRow(a, row)
+				rowResults(a, row)
+			})
 		})
 	})
 }

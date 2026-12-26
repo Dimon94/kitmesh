@@ -31,10 +31,18 @@ func main() {
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
 		a := app.Open(personal.Locations{Home: home, ConfigDir: config})
-		mygo.NewWindow(mygo.WindowOptions{
+		var window *mygo.Window
+		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 940, Height: 720, MinWidth: 540, MinHeight: 360,
-			Content: ui.View(func() { mainWindow(a, icon) }),
+			Content: ui.View(func() {
+				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
+				mainWindow(a, icon)
+			}),
 		})
+		window.OnShow(a.WindowOpened)
+		window.OnHide(a.WindowClosed)
+		window.OnClosed(a.WindowClosed)
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { a.TerminateInFlight() })
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

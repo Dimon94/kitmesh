@@ -89,7 +89,8 @@ func TestSourceVersions(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("v%d", tc.version), func(t *testing.T) {
 			l := testkit.New(t)
-			raw := fmt.Sprintf(`{"schemaVersion":%d,%s%s}`, tc.version, common, tc.extra)
+			raw := fmt.Sprintf(`{"schemaVersion":%d,%s%s,"extension":{"id":18446744073709551610}}`, tc.version, common, tc.extra)
+			raw = strings.Replace(raw, `"asFoundPath":"/alias"`, `"asFoundPath":"/alias","extension":"原见"`, 1)
 			testkit.Write(t, registryPath(l), raw)
 			for range 2 {
 				got, err := registry.New(l).Load()
@@ -108,6 +109,7 @@ func TestSourceVersions(t *testing.T) {
 				}
 			}
 			checkOnlyRegistry(t, registryPath(l), raw)
+			roundTrip(t, l, raw)
 		})
 	}
 }
@@ -153,7 +155,7 @@ func TestReopenOriginalsAndTakeover(t *testing.T) {
 	}
 	raw := fmt.Sprintf(`{"schemaVersion":3,"projectScanRoots":[
 		{"canonicalPath":%[1]s,"asFoundPath":%[1]s,"localSkillDirectory":{"volume":42,"inode":18446744073709551610,"created":785001234.125}},
-		{"canonicalPath":%[2]s,"asFoundPath":%[2]s},{"canonicalPath":%[3]s,"asFoundPath":%[3]s}],
+		{"canonicalPath":%[3]s,"asFoundPath":%[3]s},{"canonicalPath":%[2]s,"asFoundPath":%[2]s}],
 		"sourceMappings":{},"checkoutObservations":{},
 		"managedSkills":[{"skillSourceKey":%[1]s,"repositoryRelativePath":"","upstreamCheckoutCanonicalPath":%[1]s,"directorySlug":"local",
 		"confirmedSharedLinks":[{"path":%[4]s,"device":-1,"inode":12,"creationSeconds":123,"creationNanoseconds":456}],
@@ -194,6 +196,14 @@ func TestReopenOriginalsAndTakeover(t *testing.T) {
 		}
 	}
 	checkFile(t, registryPath(l), raw)
+	r := registry.New(l)
+	load(t, r)
+	for _, p := range []string{local, selected} {
+		rejected(t, r, registry.RemoveProject(personal.CanonicalPath(p)), "手动")
+		rejected(t, r, registry.AddProject(root(p)), "原件")
+	}
+	checkFile(t, registryPath(l), raw)
+	roundTrip(t, l, raw)
 	for path, text := range files {
 		checkFile(t, path, text)
 	}
@@ -234,6 +244,7 @@ func TestRecoveryAndReload(t *testing.T) {
 			if !errors.As(err, &failure) || failure.Path != path || failure.Reason != tc.reason || !reflect.DeepEqual(got, personal.Records{}) {
 				t.Fatalf("受限恢复错误 %#v，%v", got, err)
 			}
+			rejected(t, r, registry.AddProject(project(t, l, filepath.Join(l.Home, "new"))), "重新读取")
 			if tc.reason == registry.Unreadable {
 				if !errors.Is(err, fs.ErrPermission) {
 					t.Fatal(err)

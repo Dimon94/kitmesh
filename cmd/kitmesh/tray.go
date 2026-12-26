@@ -21,7 +21,7 @@ func trayMenu(m app.SkillReadModel, open, quit func()) *mygo.Menu {
 func trayStatus(m app.SkillReadModel) string {
 	switch {
 	case m.Loading:
-		return "正在读取个人技能…"
+		return "正在读取技能…"
 	case m.Blocked != nil:
 		return "登记受限，请打开 KitMesh 查看详情"
 	case m.Outcome == personal.Failed:

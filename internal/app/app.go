@@ -122,7 +122,7 @@ func (a *App) Rescan() {
 	if m.Loading || m.Reader != nil {
 		return
 	}
-	a.refresh(a.registry.Load)
+	a.refresh(a.registry.Load, nil)
 }
 
 func (a *App) AddProject(path string) error {
@@ -146,12 +146,20 @@ func (a *App) commitProject(change registry.Change) error {
 	if err != nil {
 		return err
 	}
-	a.refresh(func() (p.Records, error) { return records, nil })
+	a.refresh(func() (p.Records, error) { return records, nil }, nil)
 	return nil
 }
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
-func (a *App) refresh(load func() (p.Records, error)) {
+func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
+	read := func(ctx context.Context) (Scan, CheckView) {
+		next := a.scan(ctx, load)
+		view := a.inspect(ctx, next)
+		if prepare != nil && ctx.Err() == nil {
+			prepare(&next, &view)
+		}
+		return next, view
+	}
 	publish := func(next Scan, view CheckView) {
 		if a.exiting {
 			return
@@ -171,9 +179,7 @@ func (a *App) refresh(load func() (p.Records, error)) {
 		a.checkOnOpen()
 	}
 	if a.post == nil {
-		ctx := context.Background()
-		next := a.scan(ctx, load)
-		publish(next, a.inspect(ctx, next))
+		publish(read(context.Background()))
 		return
 	}
 	m := a.model.Peek()
@@ -185,8 +191,7 @@ func (a *App) refresh(load func() (p.Records, error)) {
 	go func() {
 		defer close(op.done)
 		defer cancel()
-		next := a.scan(ctx, load)
-		view := a.inspect(ctx, next)
+		next, view := read(ctx)
 		if ctx.Err() == nil {
 			a.post(func() {
 				a.scanning = nil

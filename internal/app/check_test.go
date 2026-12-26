@@ -518,3 +518,40 @@ func TestRescanBeforeCommitS9S14(t *testing.T) {
 		t.Fatal(err, saved, m.ByRoot[f.Second.Root], m.Records.Observations)
 	}
 }
+
+func TestRefreshPublishedCopies(t *testing.T) {
+	l := testkit.New(t)
+	_, history := managedCopy(t, l)
+	a := Open(l)
+	calls := 0
+	a.history = func(ctx context.Context, name string) (p.History, error) {
+		calls++
+		history.Repository = name
+		return history, nil
+	}
+	a.WindowOpened()
+	a.CheckNow()
+	a.DismissCheckSummary()
+	m := a.Model()
+	if len(m.Copies) != 1 || m.Copies[0].State != p.CopyUpdateAvailable {
+		t.Fatal(m.Copies)
+	}
+	testkit.Write(t, filepath.Join(string(m.Records.Managed[0].CheckoutRoot), "notes"), "本地修改")
+	wait := desktop(t, a)
+	for range 2 {
+		previous := a.Model()
+		a.refresh(a.registry.Load, func(next *Scan, view *CheckView) {
+			view.reuseCheck(*next, previous.CheckView)
+		})
+		wait(func(m SkillReadModel) bool { return !m.Loading })
+		m = a.Model()
+		if calls != 1 || m.Progress != nil || m.Summary != nil || len(m.Copies) != 1 || m.Copies[0].State != p.CopyModified || m.Copies[0].Base != (p.TreeVersion{}) || m.Copies[0].Tip != (p.TreeVersion{}) {
+			t.Fatal(calls, m.CheckView)
+		}
+	}
+	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	if m := a.Model(); len(m.Copies) != 0 || m.copyHistory != nil || calls != 1 {
+		t.Fatal(calls, m.CheckView)
+	}
+}

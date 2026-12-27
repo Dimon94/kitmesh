@@ -22,14 +22,7 @@ func TestDesktopTray(t *testing.T) {
 	}
 	cmd := exec.Command("python3", "-u", "-B", "../../script/verify_tray.py", binary)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	err = cmd.Run()
-	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == 77 {
-		t.Run("Focus", func(t *testing.T) {
-			t.Skip("#231 系统提示占用前台，原窗聚焦 Unknown")
-		})
-		return
-	}
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -74,11 +67,6 @@ func desktopCommand(command string) {
 		objc.ID(w.NativeHandle()).Send(sel("miniaturize:"), 0)
 	case "minimized":
 		fmt.Println(w.IsMinimized())
-	case "systemPrompt":
-		workspace := objc.ID(objc.GetClass("NSWorkspace")).Send(sel("sharedWorkspace"))
-		front := workspace.Send(sel("frontmostApplication"))
-		id := objc.Send[string](front.Send(sel("bundleIdentifier")), sel("UTF8String"))
-		fmt.Println(id == "com.apple.UserNotificationCenter")
 	case "quit":
 		nsApp.Send(sel("terminate:"), 0)
 	default:

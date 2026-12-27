@@ -30,6 +30,8 @@ repo://internal/app/install.go 与检查共用运行槽。Host Profile 决定当
 
 repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。
 
+repo://internal/loadreport 独占 Go 桌面的用法历史，保留应用数据目录中的 `load-history.json`。该包只读本机启动线索，按启动时有效的用法计算近 30 个本地日历日的少加载。窗口接入和入口见 repo://internal/AGENTS.md 的「少加载与用法历史」。
+
 repo://internal/legacyresidue 独占旧版宿主残留检查和已披露的 Pi 独占文件卸载。共享配置及其备份只给出手动处理指引。入口和验证见 repo://internal/AGENTS.md 的「旧版宿主残留」。
 
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。

@@ -31,6 +31,12 @@
 - `personal/usage.go` 共用 `LoadSnapshot`、`StartupRecord` 和 `EstimateTokens`。调用方传字符数。启动样本只携带宿主和时间。
 - `testkit/surface.go` 的 `NewSurface(t)` 装入两份物理检出、共享入口、含上次启用档的登记和两种索引文件。`SessionObservations` 生成三项合成证据。运行 `go test ./internal/personal ./internal/testkit` 核对共享值、只读入口和样本。
 
+## 少加载与用法历史
+
+- repo://internal/loadreport/history.go 独占应用数据目录中的 `load-history.json`。同一应用会话共用一个 `New(dataDir)` 实例。`Append` 接收已核实的个人用法。已管理宿主的空技能表示确认解除最后一项，登记受限时跳过追加。读取或保存失败时，调用方撤下旧报表。
+- repo://internal/loadreport/startups.go 的 `Startups(home, since)` 仅读 Claude Code、Codex 和 Pi 的本机启动线索。扫描结果只含宿主和时间。
+- repo://internal/loadreport/report.go 的 `FirstDay(now)` 供扫描和报表共用。`MakeLoadReport` 按启动时有效的用法计算合计、每日柱和逐宿主行。`StartupTokens` 与索引共用 `personal.EstimateTokens`。用 `go test ./internal/loadreport` 复跑 repo://internal/loadreport/loadreport_test.go 的 S23–S28 隔离样本。
+
 ## 手动项目、逐检出观察和来源映射
 
 - repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。

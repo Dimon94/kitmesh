@@ -54,7 +54,7 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 	a.model.Set(m)
 	run := func() {
 		next := v
-		next.Profiles = hostprofile.Available(a.locations)
+		next.Profiles, next.BlockedHosts = hostprofile.InstallOptions(a.locations)
 		next.Review, next.Err = a.reviewInstall(&next, m.Scan)
 		next.Reviewing = false
 		publish := func() {

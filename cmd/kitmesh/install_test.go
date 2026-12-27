@@ -13,7 +13,9 @@ import (
 
 func TestInstallNativeChoices(t *testing.T) {
 	l := testkit.New(t)
-	testkit.SourceHosts(t, l, "codex")
+	testkit.SourceHosts(t, l, "codex", "pi")
+	blocked := filepath.Join(l.Home, ".pi", "agent")
+	testkit.Write(t, blocked, "已有文件")
 	dir := filepath.Join(l.Home, "alpha")
 	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 整理素材\n---\n# 原件")
 	a := app.Open(l)
@@ -32,6 +34,13 @@ func TestInstallNativeChoices(t *testing.T) {
 		view.Frame()
 	}
 	click("选择 alpha　" + dir)
+	if !view.HasText("Pi 当前无法安装") || !view.HasText(blocked) ||
+		!view.HasText("此位置需要实际目录。请移走占位或恢复目录后重新检测。") {
+		t.Fatal("可用 Codex 旁缺少 Pi 的阻断位置和恢复动作", view.Texts())
+	}
+	if err := view.Click("Pi"); err == nil {
+		t.Fatal("不可用的 Pi 可以选择")
+	}
 	click("仅入库")
 	if !view.HasText("确认仅入库") {
 		t.Fatal(view.Texts())
@@ -47,6 +56,9 @@ func TestInstallNativeChoices(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(entry, "SKILL.md")); err != nil {
 		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(blocked); err != nil || string(data) != "已有文件" {
+		t.Fatal("不可用宿主的占位被改动", err)
 	}
 	click("返回列表")
 	if a.Model().Preview != nil || a.Model().Library.Count != 1 {

@@ -23,6 +23,7 @@ import (
 type SourcePreview struct {
 	Input             string
 	Profiles          []p.Profile
+	BlockedHosts      []p.BlockedHost
 	Selected          []p.SkillID
 	Targets           map[p.Host]p.ExposureLevel
 	Reviewing, Saving bool

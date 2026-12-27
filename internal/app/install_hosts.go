@@ -31,7 +31,7 @@ func hostPreferences(l p.Locations) string {
 }
 
 func (v *SourcePreview) initChoices(l p.Locations, retry *p.InstallTarget) {
-	v.Profiles = hostprofile.Available(l)
+	v.Profiles, v.BlockedHosts = hostprofile.InstallOptions(l)
 	v.Selected = slices.Clone(v.Preselected)
 	v.Retry = retry
 	if retry != nil {

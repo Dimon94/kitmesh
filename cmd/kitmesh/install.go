@@ -15,6 +15,13 @@ import (
 var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动"}
 
 func installChoices(a *app.App, v *app.SourcePreview) {
+	for _, blocked := range v.BlockedHosts {
+		if v.Retry == nil || blocked.Host == v.Retry.Claim.Host {
+			ui.Text(hostNames([]p.Host{blocked.Host}) + " 当前无法安装").Style(muted)
+			readable(blocked.Path)
+			readable(blocked.Reason)
+		}
+	}
 	if target := v.Retry; target != nil {
 		readable("只补齐原目标　" + target.Path + "　·　" + levelNames[target.Claim.Level])
 		return
@@ -29,7 +36,7 @@ func installChoices(a *app.App, v *app.SourcePreview) {
 			a.SelectInstall(v.Selected, targets)
 		})
 		if len(v.Profiles) == 0 {
-			ui.Text("还没检测到可写的宿主。可以先入库，之后从原条目安装。").Style(muted)
+			ui.Text("当前没有可写的宿主。可以先入库，之后从原条目安装。").Style(muted)
 		}
 		for _, profile := range v.Profiles {
 			host := profile.Host

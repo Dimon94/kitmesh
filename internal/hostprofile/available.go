@@ -17,15 +17,25 @@ var _ p.Available = Available
 
 // Available 只读本次可选的宿主。Levels 首项为默认档位，SharedRoots 的读者不授予安装权。
 func Available(locations p.Locations) []p.Profile {
+	profiles, _ := InstallOptions(locations)
+	return profiles
+}
+
+func InstallOptions(locations p.Locations) ([]p.Profile, []p.BlockedHost) {
 	home := locations.Home
 	roots := discovery.Roots(home)
 	var profiles []p.Profile
+	var blocked []p.BlockedHost
 	for _, root := range roots {
 		if len(root.Hosts) != 1 {
 			continue
 		}
 		host := root.Hosts[0]
-		if !installed(home, host) || !writableRoot(home, root.Path) {
+		if !installed(home, host) {
+			continue
+		}
+		if issue := rootIssue(home, root.Path); issue.Path != "" {
+			blocked = append(blocked, p.BlockedHost{Host: host, Issue: issue})
 			continue
 		}
 		profile := p.Profile{
@@ -42,7 +52,7 @@ func Available(locations p.Locations) []p.Profile {
 		}
 		profiles = append(profiles, profile)
 	}
-	return profiles
+	return profiles, blocked
 }
 
 func installed(home string, host p.Host) bool {
@@ -97,10 +107,10 @@ func application(bundle string) bool {
 }
 
 // 专属路径不能借链接改指共享入口。缺少目录时只检查创建第一层所需的权限。
-func writableRoot(home, root string) bool {
+func rootIssue(home, root string) p.Issue {
 	relative, err := filepath.Rel(home, root)
 	if err != nil {
-		return false
+		return p.Issue{Path: root, Reason: "无法定位宿主目录。请核对用户主目录后重新检测。"}
 	}
 	dir := home
 	for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
@@ -109,10 +119,16 @@ func writableRoot(home, root string) bool {
 		if errors.Is(err, os.ErrNotExist) {
 			break
 		}
-		if err != nil || !info.IsDir() {
-			return false
+		if err != nil {
+			return p.Issue{Path: next, Reason: "无法读取此位置。请恢复目录的访问权限后重新检测。"}
+		}
+		if !info.IsDir() {
+			return p.Issue{Path: next, Reason: "此位置需要实际目录。请移走占位或恢复目录后重新检测。"}
 		}
 		dir = next
 	}
-	return canCreateDirectory(dir)
+	if !canCreateDirectory(dir) {
+		return p.Issue{Path: dir, Reason: "此目录无法写入。请恢复目录的写入权限后重新检测。"}
+	}
+	return p.Issue{}
 }

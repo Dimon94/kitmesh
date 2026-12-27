@@ -39,6 +39,11 @@ type Profile struct {
 	RulePath    string
 }
 
+type BlockedHost struct {
+	Host Host
+	Issue
+}
+
 type Impact struct {
 	Targets []InstallTarget
 }

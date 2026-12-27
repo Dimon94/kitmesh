@@ -109,17 +109,30 @@ func TestAvailableS8S12S13(t *testing.T) {
 func TestAvailableS10S15(t *testing.T) {
 	loc := testkit.New(t)
 	testkit.SourceHosts(t, loc, "codex", "pi", "antigravity")
-	testkit.Write(t, filepath.Join(loc.Home, ".pi/agent"), "已有文件")
+	piBlock := filepath.Join(loc.Home, ".pi/agent")
+	codexBlock := filepath.Join(loc.Home, ".codex")
+	testkit.Write(t, piBlock, "已有文件")
 	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
-		if err := os.Mkdir(filepath.Join(loc.Home, ".codex"), 0o555); err != nil {
+		if err := os.Mkdir(codexBlock, 0o555); err != nil {
 			t.Fatal(err)
 		}
 	} else {
-		testkit.Write(t, filepath.Join(loc.Home, ".codex/skills"), "已有文件")
+		codexBlock = filepath.Join(codexBlock, "skills")
+		testkit.Write(t, codexBlock, "已有文件")
 	}
-	got := hostprofile.Available(loc)
+	got, blocked := hostprofile.InstallOptions(loc)
 	if len(got) != 1 || got[0].Host != p.Antigravity {
 		t.Fatalf("专属根不可创建时应只剩 Antigravity：%+v", got)
 	}
-	t.Logf("%s：Pi 父路径被文件占用，Codex 专属根不可创建，仅 %s 可选", runtime.GOOS, got[0].Host)
+	for host, path := range map[p.Host]string{p.Codex: codexBlock, p.Pi: piBlock} {
+		if !slices.ContainsFunc(blocked, func(issue p.BlockedHost) bool {
+			return issue.Host == host && issue.Path == path && issue.Reason != ""
+		}) {
+			t.Fatalf("%s 应说明专属根阻断位置 %s，得到 %+v", host, path, blocked)
+		}
+	}
+	if len(blocked) != 2 {
+		t.Fatal(blocked)
+	}
+	t.Logf("%s：仅 %s 可选，阻断为 %+v", runtime.GOOS, got[0].Host, blocked)
 }

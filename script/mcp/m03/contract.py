@@ -147,6 +147,7 @@ class LoopbackEndpoint:
         self.sample = sample
         self.connection = token_hex(12)
         self.version = ""
+        self.calls = 0
         self.closed = Signal()
         self.lock = Lock()
         self.observed = [self.event(Stage.RUN)]
@@ -210,6 +211,8 @@ class LoopbackEndpoint:
     def message(self, headers, path, request):
         with self.lock:
             sample = self.sample
+            if request.get("method") == "tools/call":
+                self.calls += 1
             if request.get("jsonrpc") != "2.0":
                 return self.reject(400, Failure.PROTOCOL)
             if sample.protocol == "sse":
@@ -227,6 +230,10 @@ class LoopbackEndpoint:
             if sample.protocol == "stdio" and headers.get("X-Args-Match") != "yes":
                 return self.reject(400, Failure.MISMATCH)
 
+            if request.get("method") == "notifications/cancelled" and sample.fault == Fault.TIMEOUT:
+                return 202, None
+            if request.get("method") == "server/discover" and not self.version:
+                return 200, dict(jsonrpc="2.0", id=request["id"], error=dict(code=-32601, message="Method not found"))
             if len(self.observed) == 1:
                 self.observed.append(self.event(Stage.CONNECTION))
             method = request.get("method")
@@ -331,7 +338,7 @@ def handler_for(endpoint: LoopbackEndpoint):
                     endpoint.outgoing.put(reply)
                 return
             self.send_response(200)
-            if protocol == "http":
+            if protocol == "http" and endpoint.version:
                 self.send_header("Mcp-Session-Id", endpoint.connection)
             if endpoint.sample.http_response == "event-stream":
                 self.send_header("Content-Type", "text/event-stream")

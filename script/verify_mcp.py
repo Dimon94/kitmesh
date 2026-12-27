@@ -1,5 +1,5 @@
 """python3 -BS script/verify_mcp.py run|readback S编号 外部证据目录 [--binary 自动化主窗口] [--window-only]。
-M02-S1 至 M02-S10 走四宿主实窗，独立于原 Claude 场景。缺少调用证据时返回 Unknown 和非零退出码。
+M02-S1 至 M02-S10 走四宿主实窗，M03-S1 至 M03-S8 验收单台定义与双路径会话，独立于原 Claude 场景。缺少调用证据时返回 Unknown 和非零退出码。
 原 S8–S10 只用当前源码。窗口场景的运行与回查都需要同一份 --automation 构建。
 --window-only 仅验证窗口和配置，证据单独存放，Claude Code 调用仍为 Unknown。
 Linux 运行时用 xvfb-run -a dbus-run-session -- 启动。离线编译复用 GOMODCACHE 和 GOCACHE。
@@ -116,8 +116,11 @@ class Journey:
 
     def run(self):
         s = self.scenario
-        if s.startswith("M02-"):
-            from mcp.multihost import exercise
+        if s.startswith(("M02-", "M03-")):
+            if s.startswith("M03-"):
+                from mcp.m03.journey import exercise
+            else:
+                from mcp.multihost import exercise
             exercise(self)
             require(self.index == len(self.record["events"]), "读回有多余步骤")
             return
@@ -158,7 +161,7 @@ def execute(args, path, scope):
         if args.binary:
             fixture.binary = binary
         if not args.scenario.startswith("M02-") or os.name == "nt":
-            build(fixture)
+            build(fixture, probe=args.scenario in ("M03-S2", "M03-S3", "M03-S7") and not args.window_only)
         record = dict(identity, complete=False, events=[])
         try:
             Journey(args.scenario, path.parent, record, fixture).run()
@@ -171,7 +174,8 @@ def execute(args, path, scope):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["run", "readback"])
-    parser.add_argument("scenario", choices=[f"S{i}" for i in range(1, 13)] + [f"M02-S{i}" for i in range(1, 11)])
+    parser.add_argument("scenario", choices=[f"S{i}" for i in range(1, 13)] + [f"M02-S{i}" for i in range(1, 11)]
+                        + [f"M03-S{i}" for i in range(1, 9)])
     parser.add_argument("output", type=Path)
     parser.add_argument("--binary", type=Path, help="当前检出的 --automation 主窗口")
     parser.add_argument("--window-only", action="store_true", help="跳过新会话调用，仅验窗口和配置")
@@ -198,6 +202,10 @@ def main():
                        sessions=[dict(version=s["version"], servers=s["servers"], results=s["results"],
                                       errors=s["errors"]) for s in sessions])
         ok = True
+        if args.scenario in ("M03-S2", "M03-S3", "M03-S7"):
+            summary["calls"] = [dict(client=e["input"][1], case=e["input"][2], **e["value"])
+                                for e in events if isinstance(e["input"], list) and e["input"][0] == "call"]
+            ok = bool(summary["calls"]) and not any(c.get("status") == "Unknown" for c in summary["calls"])
         if args.scenario.startswith("M02-"):
             calls = [e for e in events if e["input"][0] == "host"]
             summary["hosts"] = [dict(host=e["input"][1], expected=e["input"][2],
@@ -209,7 +217,7 @@ def main():
         ok = False
     summary["scope"] = scope
     if args.window_only:
-        summary["calls" if args.scenario.startswith("M02-") else "claude"] = "Unknown"
+        summary["calls" if args.scenario.startswith(("M02-", "M03-")) else "claude"] = "Unknown"
     seen = dict(locator=str(path.relative_to(args.output.resolve())), observed=json.dumps(summary, ensure_ascii=False, sort_keys=True))
     print(json.dumps(dict(scenario=args.scenario, cases=[dict(input=args.scenario, seen=seen, ok=ok)]),
                      ensure_ascii=False))

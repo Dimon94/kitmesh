@@ -23,4 +23,30 @@
 | S7 | 分阶段记录负向结果。拒绝错连接、错调用和旧挑战，修正后分别核对新会话与 stdio。 | #282、#283、#290 |
 | S8 | 不兼容时首写前指出宿主与字段，兼容后两端读回，无分配切换清掉旧分支字段。 | #281、#287、#288、#290 |
 
-仓库根目录运行 `go test -v ./internal/mcp/definition/... ./internal/mcp/transport/...` 和 `python3 -I -B -m unittest discover -s script/mcp/m03 -p check_contract.py -v`，将 HOME、配置和临时工作目录指向隔离目录。Python 检查通过环回连接和受控 stdio 子进程读取合成回执。原生窗口和真实 Claude Code 双路径回执由 #290 验收。
+仓库根目录运行 `go test -v ./internal/mcp/definition/... ./internal/mcp/transport/...` 和 `python3 -I -B -m unittest discover -s script/mcp/m03 -p check_contract.py -v`，将 HOME、配置和临时工作目录指向隔离目录。Python 检查通过环回连接和受控 stdio 子进程读取合成回执。
+
+## 原生编辑与调用分开验收
+
+在同一干净提交上使用正式自动化主窗。设置 `window` 为该平台的窗口路径，`out` 为工作树外的脱敏证据目录，`scratch` 为用户目录外的隔离临时目录。使用隔离测试账号和只允许合成端点的环境。Claude Code 由 PATH 提供，禁止个人配置、钥匙串与外部服务。
+
+```sh
+for n in 1 2 3 4 5 6 7 8; do
+  python3 -BS script/verify_mcp.py run "M03-S$n" "$out" --binary "$window" --scratch "$scratch"
+  python3 -BS script/verify_mcp.py readback "M03-S$n" "$out" --binary "$window" --scratch "$scratch"
+done
+```
+
+`journey.py` 通过可访问控件编辑，按 screen 事件中的文件名回查逐屏 PNG、控件和焦点。S5 用共用 Panel 入口在真实替换后停止，再从窗口按回执处理。S6 用另一窗口撤回分配。S2、S3、S7 每条路径都另起端点，保存和重开期间须零连接。`probe/main.go` 从 Library.Read 的受管定义调用 Open。Claude Code 自行加载个人配置，受控模型只发请求。`calls.py` 用实际返回值和本轮端点事件核对唯一列举、调用次数及挑战。只保留阶段、类别和计数。缺任一路或只运行窗口模式时调用结论为 Unknown。
+
+诊断端点时，可在隔离环境单独构建 `go build -o "$probe" ./script/mcp/m03/probe`，从仓库根执行以下命令。它通过 Library.Save 准备全新的合成登记，不计作窗口证据。
+
+```sh
+PYTHONPATH=script python3 -BS - "$probe" <<'PYTHON'
+from pathlib import Path
+import sys
+from mcp.m03.calls import isolated
+for client in ("go", "claude"):
+    for scene in ("S2", "S3", "S7"):
+        isolated(Path(sys.argv[1]).resolve(), scene, client)
+PYTHON
+```

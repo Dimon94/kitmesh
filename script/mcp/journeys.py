@@ -6,10 +6,10 @@ def invalid(t, baseline):
     ui = t.ui
     ui.press("mcp-create")
     for title, name, command, env, error in [
-        ("非法名称", "bad name", "", "", "服务器名称无效。请使用英文字母、数字、下划线或连字符。"),
+        ("非法名称", "bad name", "echo", "", "服务器名称无效。请使用英文字母、数字、下划线或连字符。"),
         ("空命令", "demo", "", "", "命令为空或引号未闭合。请填写命令并补齐引号。"),
         ("引号", "demo", draft()["CommandLine"] + ' "', "", "命令为空或引号未闭合。请填写命令并补齐引号。"),
-        ("错误引用", "demo", draft()["CommandLine"], "MODE=literal", "环境变量引用格式有误。请每行填写一个 NAME=${VAR}。"),
+        ("错误引用", "demo", draft()["CommandLine"], "MODE=${BAD", "环境变量名称或引用无效。请用标识符命名，并填写完整的 ${VAR} 引用。"),
     ]:
         ui.fill(name=name, command=command, env=env)
         ui.press("mcp-save")
@@ -104,7 +104,7 @@ def remove(t):
     ui.press("mcp-edit-" + t.identity)
     ui.fill(name="unsaved")
     ui.press("mcp-remove")
-    ui.screen("确认移除", "将移除 demo 的资源库登记和 Claude Code 个人入口。命令原件和其他服务器不变。未保存的编辑将丢弃。")
+    ui.screen("确认移除", "将移除 demo 的资源库登记和 Claude Code 个人入口。其他服务器不变。未保存的编辑将丢弃。")
     ui.press("mcp-back")
     fields = ui.screen("取消移除", "保存")
     require(fields["mcp-name"]["value"] == "unsaved" and t.disk() == before, "取消移除丢失草稿或写入磁盘")

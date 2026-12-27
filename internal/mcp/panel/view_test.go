@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
@@ -232,5 +233,93 @@ func TestStaleRow(t *testing.T) {
 				t.Fatal("重新核对后的操作未正确更新原条目和个人入口")
 			}
 		})
+	}
+}
+
+func TestEditorSwitchAndSave(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
+	}, 420, 510)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paste := func(label, value string) {
+		t.Helper()
+		click(label)
+		view.Key(ui.Cmd, ui.KeyA)
+		view.SetClipboard(value)
+		view.Key(ui.Cmd, ui.KeyV)
+	}
+	api := panel.New(library.New(loc, projection.New(loc)))
+	click("添加服务器")
+	click("JSON")
+	const raw = "单台服务器配置"
+	paste(raw, `{"name":"docs","type":"http","url":"http://","timeout":1000}`)
+	click("表单")
+	if field, ok := view.AccessByRole(ui.RoleTextField, raw); !ok || !field.Focused || !field.Invalid || len(field.ErrorMessage) != 1 || !view.Checked("JSON") {
+		t.Fatal("无效地址未留在 JSON")
+	}
+	paste(raw, `{"name":"docs","type":"http","url":"http://127.0.0.1/mcp","headers":{"Authorization":"Bearer ${KEY}"},"notes":"a\nb","timeout":1000,"x":{"n":9007199254740993}}`)
+	click("表单")
+	if !view.Checked("HTTP") {
+		t.Fatal("HTTP 未回填")
+	}
+	click("本地命令")
+	view.Key(0, ui.KeyRight)
+	if !view.Checked("HTTP") {
+		t.Fatal("方向键未切换传输")
+	}
+	click("本地命令")
+	paste("命令", "demo")
+	click("SSE（旧版）")
+	paste("服务器地址", "http://127.0.0.1/events")
+	click("JSON")
+	click("添加")
+	state, err := api.Reload()
+	if err != nil || len(state.Entries) != 1 {
+		t.Fatalf("未保存单条定义 %v", err)
+	}
+	got := state.Entries[0].Server
+	link, ok := got.Link.(definition.SSE)
+	if !ok || link.URL != "http://127.0.0.1/events" || link.Headers["Authorization"] != "Bearer ${KEY}" ||
+		got.Notes != "a\nb" || got.TimeoutMS == nil || *got.TimeoutMS != 1000 || !strings.Contains(string(got.Extra["x"]), "9007199254740993") || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed {
+		t.Fatal("切换连接时丢失定义或分配")
+	}
+	click("编辑 docs")
+	click("JSON")
+	paste(raw, `{"name":"renamed","command":"demo","env":{"K":"a\nb"}}`)
+	click("表单")
+	if !view.Focused(raw) {
+		t.Fatal("多行值未留在 JSON")
+	}
+	click("保存")
+	click("编辑 renamed")
+	if !view.Checked("JSON") {
+		t.Fatal("不可无损转表单的登记需要用 JSON 重开")
+	}
+	updated, err := api.Reload()
+	if err != nil || updated.Entries[0].Server.ID != got.ID || updated.Entries[0].Server.Link.(definition.Stdio).Env["K"] != "a\nb" {
+		t.Fatal("编辑后丢失身份或环境值")
+	}
+	const stale = `{"name":"stale","command":"demo"}`
+	paste(raw, stale)
+	entry := updated.Entries[0]
+	other := library.New(loc, projection.New(loc))
+	before, err := other.Save(mcp.Change{Kind: mcp.Revoke, ServerID: got.ID, Host: personal.Claude, Before: &entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	click("保存")
+	if field, ok := view.AccessByRole(ui.RoleTextField, raw); !ok || field.Value != stale || !view.HasText("重新核对") {
+		t.Fatal("撤回后旧稿或修正提示丢失")
+	}
+	if after, err := api.Reload(); err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("旧稿覆盖了新分配或留下待办")
 	}
 }

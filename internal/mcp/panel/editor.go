@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"fmt"
+
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -16,23 +18,23 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		title, save, kind = "编辑 "+server.Name, "保存", mcp.Edit
 	}
 	picks := map[mcp.AgentHost]*ui.Signal[bool]{}
-	form := definition.FormInput{Type: "stdio"}
-	var initialWarning *mcp.Failure
+	var initial definition.DraftInput = definition.FormInput{Type: "stdio"}
+	mode := ui.NewSignal(0)
 	if editing {
-		rendered, err := definition.Render(server.Definition, definition.Form)
-		if err == nil {
-			form, _ = rendered.(definition.FormInput)
-		} else {
-			initialWarning = &mcp.Failure{Code: mcp.InvalidField, Reason: err.Error()}
+		var err error
+		initial, err = definition.Render(server.Definition, definition.Form)
+		if err != nil {
+			initial, err = definition.Render(server.Definition, definition.JSON)
+			if err != nil {
+				ui.Text("无法读取服务器定义。请取消后重新核对。").Role(ui.RoleAlert)
+				ui.Button("取消").Key("mcp-dismiss").OnClick(func() { v.editing.Set(nil) })
+				return
+			}
+			mode.Set(1)
 		}
 	}
-	name := ui.NewSignal(server.Name)
-	command := ui.NewSignal(form.CommandLine)
-	env := ui.NewSignal(form.Environment)
-	warning := ui.NewSignal(initialWarning)
-	invalid := func(field string) func() bool {
-		return func() bool { f := warning.Get(); return f != nil && f.Field == field }
-	}
+	input := ui.NewSignalFunc(initial, nil)
+	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
 	closeEditor := func() { v.editing.Set(nil) }
 	submit := func(change mcp.Change) {
 		if editing {
@@ -44,51 +46,61 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			if editing && f.Code == mcp.RegistrationChanged {
 				message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
 			}
-			warning.Set(&message)
+			editor.report(&message)
 			return
 		}
 		closeEditor()
 		v.show(snapshot, err)
 	}
-	dialog.Style(s.Width(550), s.MaxWidth(s.Percent(96)), s.Gap(9)).Label(title)
-	ui.Text(title).Style(heading)
-	ui.Text("名称")
-	ui.TextInput(name).Placeholder("如 local-echo").Label("名称").Key("mcp-name").Invalid(invalid("name")).Style(s.Height(34))
-	ui.Text("命令")
-	ui.TextInput(command).Placeholder(`demo-mcp "blue sky" ""`).Label("命令").Key("mcp-command").Invalid(invalid("command")).Style(s.Height(34))
-	ui.Text("环境变量引用（可选）")
-	ui.TextArea(env).Placeholder("MODE=${TEST_MODE}").Label("环境变量引用").Key("mcp-env").Invalid(invalid("env")).Style(s.Height(62))
+	dialog.Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(730), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
+		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+		switcher := ui.Segmented(mode, "表单", "JSON")
+		switcher.Label("编辑方式")
+		switcher.Choice(0).Key("mcp-show-form")
+		switcher.Choice(1).Key("mcp-show-json")
+	})
+	editor.switchMode(mode, input, editing)
 	selection := hostNames(server.Assignments)
-	if editing {
-		impact := "仅在资源库。"
-		if selection != "" {
-			impact = "保存将更新 " + selection + " 的个人入口。"
-			if !server.Enabled {
-				impact = "已暂停，保存只更新登记。恢复后将写入 " + selection + "。"
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(6), s.Padding(3, 5, 8)).Children(func() {
+		ui.DynamicOnFunc(input.Get, editor.draw, nil)
+		if editing {
+			impact := "仅在资源库，保留当前开关。"
+			if selection != "" {
+				impact = "已启用，保留当前分配（" + selection + "）。"
+				if !server.Enabled {
+					impact = "已暂停，保存只更新登记。恢复后将写入 " + selection + "。"
+				}
 			}
+			ui.Text(impact+"请在列表中调整分配。").Style(muted, s.BreakAll(true))
+		} else {
+			ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				for _, h := range hosts {
+					picks[h.id] = ui.NewSignal(h.id == personal.Claude)
+					ui.Checkbox(picks[h.id], h.name).Label(h.name + " · 个人").Key("mcp-assigned-" + string(h.id))
+				}
+			})
 		}
-		ui.Text(impact+"请在列表中调整分配。").Style(muted, s.BreakAll(true))
-	} else {
-		ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
-		ui.Row().Style(line, s.Wrap(true)).Children(func() {
-			for _, h := range hosts {
-				picks[h.id] = ui.NewSignal(h.id == personal.Claude)
-				ui.Checkbox(picks[h.id], h.name).Label(h.name + " · 个人").Key("mcp-assigned-" + string(h.id))
-			}
-		})
-	}
-	ui.Text("启用并分配后，宿主可在新会话中执行此命令。请只添加可信命令。").Style(muted)
-	ui.DynamicOn(warning.Get, func(f *mcp.Failure) {
+		ui.Text("只添加可信命令和地址。普通文本会明文保存，令牌请用变量引用。").Style(muted, s.BreakAll(true))
+	})
+	ui.DynamicOn(editor.warning.Get, func(f *mcp.Failure) {
 		if f == nil {
 			return
 		}
-		if f.Field == "name" || f.Field == "command" || f.Field == "env" {
-			ui.Text(f.Reason + f.Remedy).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger))
-		} else {
-			problem(f)
+		where := ""
+		if editor.raw != nil && f.Field != "" {
+			where = f.Field + " · "
+		}
+		if f.Line > 0 {
+			where += fmt.Sprintf("第 %d 行第 %d 列 · ", f.Line, f.Column)
+		}
+		alert := ui.Text(where+f.Reason+f.Remedy).Key("mcp-error").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true), s.NoShrink(true))
+		if field, ok := editor.fields[editor.target(f)]; ok {
+			field.ErrorMessage(alert)
 		}
 	})
-	ui.Row().Style(line).Children(func() {
+	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		if editing {
 			asking := ui.NewSignal(false)
 			ui.Button("移除").Key("mcp-remove").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
@@ -99,13 +111,13 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			if selection != "" && server.Enabled {
 				impact = "将移除 " + server.Name + " 的资源库登记和 " + selection + " 个人入口。"
 			}
-			confirm(asking, "移除", impact+"命令原件和其他服务器不变。未保存的编辑将丢弃。", func() {
+			confirm(asking, "移除", impact+"其他服务器不变。未保存的编辑将丢弃。", func() {
 				submit(mcp.Change{Kind: mcp.Remove, ServerID: server.ID})
 			})
 		}
 		ui.Box().Style(s.Grow(1))
 		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
-		ui.PrimaryButton(save).Key("mcp-save").Disabled(initialWarning != nil).OnClick(func() {
+		ui.PrimaryButton(save).Key("mcp-save").OnClick(func() {
 			assigned := map[mcp.AgentHost]struct{}{}
 			if !editing {
 				for _, h := range hosts {
@@ -114,9 +126,7 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 					}
 				}
 			}
-			input := form
-			input.Name, input.CommandLine, input.Environment = name.Peek(), command.Peek(), env.Peek()
-			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: input, Assigned: assigned}})
+			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: editor.read(), Assigned: assigned}})
 		})
 	})
 }

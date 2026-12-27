@@ -43,9 +43,9 @@ def model(tool, challenge, offered, arguments=None):
     return Model
 
 
-def session(cli, work, environment, name, expected):
+def session(cli, work, environment, name, expected, *, challenge=None):
     tool = f"mcp__{name}__echo"
-    challenge = secrets.token_hex(12)
+    challenge = challenge or secrets.token_hex(12)
     offered = []
     key = secrets.token_hex(24)
     with ThreadingHTTPServer(("127.0.0.1", 0), model(tool, challenge, offered)) as server:

@@ -28,7 +28,7 @@ def window(binary, env):
     return dict(sha256=digest(binary.read_bytes()), revision=head, target=settings["GOOS"] + "/" + settings["GOARCH"])
 
 
-def build(fixture):
+def build(fixture, *, probe=False):
     env = {k: v for k, v in fixture.env.items() if k != "TEST_MODE"}
     env.update({k: os.environ[k] for k in ("PATH", "GOMODCACHE", "GOCACHE") if k in os.environ})
     env.update(GOENV="off", GOPROXY="off", CGO_ENABLED="0", GOFLAGS="-tags=mygo_nowebview -mod=readonly")
@@ -40,5 +40,8 @@ def build(fixture):
         require(proc.returncode == 0, f"{package} 构建失败，请检查 Go 工具链和 GOMODCACHE 中的项目依赖")
 
     compile_tool(fixture.panel, "./script/mcp")
+    if probe:
+        fixture.probe = fixture.panel.with_name("probe"+fixture.panel.suffix)
+        compile_tool(fixture.probe, "./script/mcp/m03/probe")
     if os.name == "nt":
         compile_tool(fixture.home / "echo.exe", "./script/mcp/echo")

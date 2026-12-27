@@ -404,8 +404,8 @@ def exercise(t):
             require(state() == drift, "恢复覆盖漂移")
         elif scenario == "S10":
             ui.form(draft())
-            for host, message in [("codex", "Codex 只转发同名变量。请改用同名引用或撤回分配。"),
-                                  ("antigravity", "Antigravity 的引用展开尚未核实。请移除引用或撤回分配。")]:
+            for host, message in [("codex", "Codex 只转发同名变量。请改用同名引用，或先撤回 Codex 的分配。"),
+                                  ("antigravity", "Antigravity 的环境变量展开尚未核实。请移除环境变量，或先撤回该宿主的分配。")]:
                 ui.press("mcp-assigned-"+host)
                 ui.press("mcp-save")
                 fields = ui.screen("保留草稿", message)

@@ -11,6 +11,10 @@ import time
 from .fixture import digest, draft, require
 
 
+def fingerprint(doc):
+    return digest(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode())
+
+
 def endpoint(home, number):
     if os.name == "nt":
         with socket.socket() as port:
@@ -88,19 +92,34 @@ class Desktop:
         deadline = time.monotonic() + 8
         while True:
             self.request("idle")
-            nodes = self.request("tree")["nodes"]
+            tree = self.request("tree")
+            nodes = tree["nodes"]
             visible = [n for n in nodes if "offscreen" not in n.get("states", [])]
             shown = [n.get("label", "") for n in visible]
             if all(label in shown for label in labels) or time.monotonic() >= deadline:
                 break
         controls = {n["key"]: dict(label=n.get("label", ""), value=n.get("value", ""),
-                                    checked="checked" in n.get("states", [])) for n in visible if n.get("key")}
+                                    checked="checked" in n.get("states", []), focused=tree.get("focus") == n["id"],
+                                    invalid="invalid" in n.get("states", [])) for n in nodes if n.get("key")}
         windows = self.request("windows")["windows"]
         require(len(windows) == 1 and windows[0]["visible"] and windows[0]["kind"] == "content", "不是单个可见主窗口")
         summary = self.f.redact(dict(labels=shown, controls=controls))
         if "mcp-command" in controls:
             value = summary["controls"]["mcp-command"]["value"]
             require(self.f.expand(value) == controls["mcp-command"]["value"], "命令路径转义不一致")
+        if self.t.scenario.startswith("M03-"):
+            for key, item in summary["controls"].items():
+                if key not in {"mcp-json", "mcp-headers", "mcp-command", "mcp-url", "mcp-env", "mcp-timeout"}:
+                    continue
+                value = item["value"]
+                item["digest"] = digest(value.encode())
+                if key == "mcp-json":
+                    try:
+                        item["definition"] = fingerprint(self.f.redact(json.loads(controls[key]["value"])))
+                    except json.JSONDecodeError:
+                        pass
+                if key in ("mcp-json", "mcp-headers"):
+                    del item["value"]
         png = base64.b64decode(self.request("capture")["png"])
         path.write_bytes(png)
         return dict(summary, image=digest(png))
@@ -124,6 +143,8 @@ class Desktop:
         if self.f:
             for field, value in values.items():
                 self.request("idle")
+                if field == "json" and "@/" in value:
+                    value = json.dumps(self.f.expand(json.loads(value)), ensure_ascii=False)
                 self.request("act", key="mcp-" + field, action="setValue", text=self.f.expand(value))
 
     def form(self, data, edit=False):
@@ -132,8 +153,7 @@ class Desktop:
             controls = self.screen("编辑", "保存")
             require(controls["mcp-command"]["value"] == draft()["CommandLine"], "编辑回填丢失命令路径或参数")
         else:
-            controls = self.screen("新建", "新的 MCP 服务器", "Claude Code · 个人",
-                                   "启用并分配后，宿主可在新会话中执行此命令。请只添加可信命令。")
+            controls = self.screen("新建", "新的 MCP 服务器", "添加")
             require(controls["mcp-assigned-claude"]["checked"], "默认分配未选中")
             if not data["Assigned"]:
                 self.press("mcp-assigned-claude")

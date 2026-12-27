@@ -59,7 +59,7 @@ func View(loc personal.Locations) {
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.Padding(3, 3, 24)).Children(func() {
 		ui.Text("点宿主名称分配或撤回。勾选表示分配，暂停会保留选择。下方显示个人配置，请在宿主新会话中验证调用。").Style(muted)
-		ui.Text("Codex 只转发同名变量。Pi 需要内置 MCP，连字符和下划线等价，项目可覆盖个人设置。Antigravity 仅支持无引用命令，调用可能需要允许。").Style(muted)
+		ui.Text("HTTP、旧版 SSE 和显式超时仅支持 Claude Code。Codex 只转发同名变量。Pi 需要内置 MCP，连字符和下划线等价，项目可覆盖个人设置。Antigravity 仅支持无引用命令，调用可能需要允许。").Style(muted)
 		ui.DynamicOn(v.current.Get, v.list)
 	})
 	ui.DialogFor(v.editing, v.editor)
@@ -105,7 +105,7 @@ func (v screen) list(r *result) {
 		problem(r.problem)
 	}
 	if len(r.Entries) == 0 && r.problem == nil && r.Pending == nil {
-		ui.Text("还没有服务器。点「添加服务器」配置本地命令。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
+		ui.Text("还没有服务器。点「添加服务器」配置本地命令或远程地址。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
 	}
 	if len(r.Entries) > 0 {
 		ui.Column().Style(card).Children(func() {
@@ -251,7 +251,7 @@ func (v screen) row(e mcp.Entry, pending *mcp.Pending) {
 				case definition.HTTP:
 					ui.Text("HTTP").Style(muted)
 				case definition.SSE:
-					ui.Text("SSE").Style(muted)
+					ui.Text("SSE（旧版）").Style(muted)
 				}
 			})
 			summary := fmt.Sprintf("已分配给 %d 个宿主", len(server.Assignments))

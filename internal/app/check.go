@@ -31,9 +31,10 @@ type CheckView struct {
 }
 
 type operation struct {
-	cancel    context.CancelFunc
-	done      chan struct{}
-	rescanned bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+	rescanned    bool
+	initialSlots map[p.CanonicalPath]p.Observation
 }
 
 func (m SkillReadModel) LastChecked() time.Time {
@@ -140,7 +141,7 @@ func (a *App) CheckNow() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	op := &operation{cancel: cancel, done: make(chan struct{})}
+	op := &operation{cancel: cancel, done: make(chan struct{}), initialSlots: m.Records.Observations}
 	a.inFlight = op
 	m.Summary, m.HistoryError, m.Errors = nil, nil, nil
 	m.Progress = &Progress{Pending: make(map[p.CanonicalPath]bool)}
@@ -242,6 +243,11 @@ func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 		}
 		facts = m.ByRoot[root].Facts
 	}
+	// 拒写没有新观察。已结算的进度属于原批次，错误只属于原检出和原槽。
+	if e.Err != nil && e.Observation == nil && a.inFlight.rescanned &&
+		!sameCheckTarget(e.Assessment.Facts, facts, a.inFlight.initialSlots[root], m.Records.Observations[root]) {
+		return
+	}
 	m.ByRoot = maps.Clone(m.ByRoot)
 	m.ByRoot[root] = eligibility.Evaluate(e.Checkout, facts, e.Observation)
 	if e.Err != nil {
@@ -252,18 +258,19 @@ func (a *App) applyResult(m *SkillReadModel, e p.Event, inspected time.Time) {
 	}
 }
 
+func sameCheckTarget(before, current p.Facts, original, slot p.Observation) bool {
+	return before.Identity == current.Identity && before.Upstream == current.Upstream && original == slot
+}
+
 // 已发布的错误不再进入桌面队列。只对同一检出且未换槽的项保留失败，不重复计数。
 func (v *CheckView) resumeCheck(next Scan, previous SkillReadModel) {
 	v.Progress = previous.Progress
 	for _, c := range next.Catalog.Checkouts {
 		root := c.Root
 		err := previous.Errors[root]
-		if err == nil || previous.Records.Observations[root] != next.Records.Observations[root] {
-			continue
-		}
 		before := previous.ByRoot[root]
 		now, ok := v.ByRoot[root]
-		if !ok || before.Facts.Identity != now.Facts.Identity || before.Facts.Upstream != now.Facts.Upstream {
+		if err == nil || !ok || !sameCheckTarget(before.Facts, now.Facts, previous.Records.Observations[root], next.Records.Observations[root]) {
 			continue
 		}
 		if v.Errors == nil {

@@ -1,5 +1,6 @@
 """在 macOS 运行 go test -v -tags mygo_nowebview ./cmd/kitmesh。"""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -14,18 +15,18 @@ import time
 from verify_desktop import automation_stream, check_fixture, fixture
 
 
-def exercise(process, stream, home, registry, scenario, unfocused):
+def exercise(process, stream, home, registry, scenario):
     def request(method, **params):
         stream.write((json.dumps(dict(id=1, method=method, params=params)) + "\n").encode())
         reply = json.loads(stream.readline())
         assert "result" in reply, reply
         return reply["result"]
 
-    def native(command, reply=False):
+    def native(command, reply=False, timeout=8):
         process.stdin.write(command + "\n")
         process.stdin.flush()
         if reply:
-            assert select.select([process.stdout], [], [], 8)[0], command
+            assert select.select([process.stdout], [], [], timeout)[0], command
             return json.loads(process.stdout.readline())
 
     def expect(*labels):
@@ -66,25 +67,29 @@ def exercise(process, stream, home, registry, scenario, unfocused):
     def lookup():
         return next(n["value"] for n in request("tree")["nodes"] if n.get("key") == "lookup")
 
-    def window(visible, focus=False):
+    def capture(name):
+        if output := os.environ.get("TRAY_SCREENSHOTS"):
+            (Path(output) / f"{name}.png").write_bytes(base64.b64decode(request("capture")["png"]))
+
+    def window(visible):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             current, = request("windows")["windows"]
             assert current["id"] == original["id"]
-            if current["visible"] == visible and (not focus or current["focused"]):
+            if visible:
+                current["minimized"] = native("minimized", True, max(0, deadline - time.monotonic()))
+            if current["visible"] == visible and (not visible or current["focused"] and not current["minimized"]):
                 print("窗口", process.pid, current)
                 return
-        assert current["visible"] == visible and system_prompt and native("systemPrompt", True), current
-        unfocused.append(current)
-        print("com.apple.UserNotificationCenter 占用前台，焦点 Unknown", current)
+        raise AssertionError(current)
 
     original, = request("windows")["windows"]
-    system_prompt = native("systemPrompt", True)
     assert original["visible"] and original["kind"] == "content"
     total = "个人 · 4 个技能"
     if scenario == "检查":
         status = "个人 · 2 个技能"
         expect(status, "检查中 0/1")
+        capture("checking")
         native("close")
         window(False)
         menu(status, check="正在检查 · 已完成 0 / 1 个目录")
@@ -94,7 +99,7 @@ def exercise(process, stream, home, registry, scenario, unfocused):
         while [summary, False] not in native("menu", True):
             assert time.monotonic() < deadline, "未收到原批检查摘要"
         menu(status, "打开 KitMesh", summary)
-        window(True, True)
+        window(True)
         expect(status, "检查更新")
         menu(status)
         assert len((home / "transfers").read_text().splitlines()) == 1
@@ -118,10 +123,10 @@ def exercise(process, stream, home, registry, scenario, unfocused):
     before = trace.read_bytes()
     assert before and b"fetch" not in before
     menu(total, "打开 KitMesh")
-    window(True, True)
+    window(True)
     expect(total)
     menu(total, "打开 KitMesh")
-    window(True, True)
+    window(True)
     menu(total)
     press("owner:Demo")
     press("repo:Demo/one")
@@ -153,9 +158,10 @@ def exercise(process, stream, home, registry, scenario, unfocused):
             window(False)
             menu("找到 2 个技能")
         menu("找到 2 个技能", "打开 KitMesh")
-        window(True, True)
-        assert not native("minimized", True)
+        window(True)
         expect(*reading)
+        if action == "minimize":
+            capture("restored-reader")
     press("close")
     assert expect("找到 2 个技能").count("release") == 2
     assert lookup() == "ReLeAsE"
@@ -201,7 +207,7 @@ def exercise(process, stream, home, registry, scenario, unfocused):
     menu(total, "退出 KitMesh")
 
 
-def run(scenario, unfocused):
+def run(scenario):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp).resolve()
         config = home / "Library/Application Support"
@@ -212,7 +218,6 @@ def run(scenario, unfocused):
             check_fixture(home, env)
         else:
             fixture(home, env)
-        # 扫描器只传 PATH 给 Git。开启真实 Git 的跟踪，保留原命令、输出和退出码。
         git = home / "git"
         git.write_text(f'#!/bin/sh\nGIT_TRACE={shlex.quote(str(home / "git.log"))} exec {shlex.quote(shutil.which("git"))} "$@"\n')
         git.chmod(0o700)
@@ -225,7 +230,7 @@ def run(scenario, unfocused):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             try:
                 with automation_stream(process, address) as stream:
-                    exercise(process, stream, home, registry, scenario, unfocused)
+                    exercise(process, stream, home, registry, scenario)
                 assert process.wait(timeout=10) == 0
                 print("S6" if scenario == "检查" else "S5", scenario, process.pid, process.returncode)
             finally:
@@ -234,8 +239,5 @@ def run(scenario, unfocused):
 
 
 if __name__ == "__main__":
-    unfocused = []
     for scenario in ("常驻", "可见", "检查"):
-        run(scenario, unfocused)
-    if unfocused:
-        sys.exit(77)
+        run(scenario)

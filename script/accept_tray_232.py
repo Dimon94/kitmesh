@@ -83,6 +83,8 @@ def linux_setup():
         print("D-Bus 可用，无面板", run("busctl", "--user", "list"))
 
 
+clipped = []
+
 def menu(name, status, detail=None, action=None):
     panel = next(r.split()[0] for r in xwindows() if "xfce4-panel" in r.lower())
     geo = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", panel).splitlines())
@@ -115,7 +117,29 @@ def menu(name, status, detail=None, action=None):
     print("GetLayout", actual)
     wait("菜单不符 " + str(wanted), lambda: layout() == wanted)
     print("Xfce 菜单匹配", name, wanted)
+    def geometry():
+        data = run("xdotool", "getwindowgeometry", "--shell", popup_id)
+        return dict(line.split("=") for line in data.splitlines())
+
+    previous = None
+    def settled():
+        nonlocal previous, since
+        current = geometry()
+        if current != previous:
+            since, previous = time.monotonic(), current
+            print("实际弹窗", name, current)
+        if time.monotonic() - since >= 0.75:
+            return current
+
+    since = time.monotonic()
+    stable = wait("同一次展开未稳定", settled)
     capture(name)
+    assert popup() == popup_id and geometry() == stable
+    print("同次展开稳定", name, stable, wanted)
+    if detail:
+        minimum = 300 if detail == complete else 236
+        if int(stable["WIDTH"]) < minimum or int(stable["HEIGHT"]) < 122:
+            clipped.append((name, stable, wanted))
     if action is None:
         run("xdotool", "key", "Escape")
     else:
@@ -373,8 +397,7 @@ def desktop(restart):
             status="找到 2 个技能"
             expect(status,"检查中 1/3")
             hide()
-            menu("resident",status,progress)
-            menu("reopen",status,progress,opening)
+            menu("resident",status,progress,opening)
             expect(status,"检查中 1/3")
             menu("refocus",status,progress,opening)
             nodes=expect(status,"检查中 1/3")
@@ -437,4 +460,5 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(transfers())==3 and len(json.loads(history.read_text())["records"])==1
     else:
         assert not transfers() and not history.exists()
+    assert not clipped, clipped
     print("PASS",case)

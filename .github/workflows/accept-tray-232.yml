@@ -1,26 +1,82 @@
-name: "KitMesh #232 · 专项脚本增量检查"
+name: "KitMesh #232 · 原窗恢复与 Xfce 首开"
 on:
   push:
     branches: [test/232-tray-lifecycle]
 permissions:
   contents: read
 jobs:
-  delta:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
+  accept:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    env:
+      PRODUCT: d90ca43d5f2ee5115769682c1caedc271ef08152
+      CGO_ENABLED: '0'
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 4
           persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
-          python-version: '3.12'
-      - name: 核对产品树与派发基线上的注释增量
+          python-version: '3.13'
+      - if: runner.os == 'Linux'
         run: |
-          set -ex
-          export HOME="$(mktemp -d)"
-          echo "product=584e718ed02889d50a721a0f9670ef678e7fc2e5 acceptance=$GITHUB_SHA"
-          git diff --exit-code 584e718ed02889d50a721a0f9670ef678e7fc2e5 HEAD -- cmd internal go.mod go.sum script/verify_tray.py script/verify_desktop.py
-          python -m pip install -r tools/comment-lint/requirements.txt
-          python tools/comment-lint/check.py --base 108aa035bb045eb462df914e5382ebeb46a6c238
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11 xdotool wmctrl openbox x11-utils scrot xfce4-panel xfconf libdbusmenu-gtk3-4
+      - name: 产品提交聚焦检查与实窗
+        shell: bash
+        run: |
+          set -eo pipefail
+          out="$RUNNER_TEMP/tray-232"
+          mkdir -p "$out"
+          {
+            set -x
+            echo "product=$PRODUCT acceptance=$GITHUB_SHA runner=$RUNNER_OS/$RUNNER_ARCH image=$ImageVersion"
+            git rev-parse HEAD
+            (
+              export GIT_INDEX_FILE="$RUNNER_TEMP/product-index"
+              git read-tree HEAD
+              git update-index --force-remove -- .github/workflows/accept-tray-232.yml script/load232.go script/accept_tray_232.py script/accept_tray_232.sh
+              test "$(git write-tree)" = 32b7ba3e26224f71487db17251dc4037f32ae066
+            )
+            git version
+            go version
+            go list -m github.com/egoist/mygo
+            python3 -V
+            uname -a
+            export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)"
+            export HOME="$(mktemp -d)"
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              export TRAY_SCREENSHOTS="$out"
+              go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh
+            fi
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              binary=$(script/build_desktop.sh linux/amd64 --automation)
+              export LOAD232="$RUNNER_TEMP/load232"
+              go build -o "$LOAD232" script/load232.go
+              dpkg-query -W dbus-daemon systemd openbox libgtk-4-1 xdotool
+              fail=0
+              for CASE in resident; do
+                export CASE SCENARIO=panel
+                export XDG_RUNTIME_DIR=$(mktemp -d)
+                mkdir "$out/$CASE"
+                xvfb-run -a -s '-screen 0 1500x1750x24' dbus-run-session -- bash script/accept_tray_232.sh "$binary" "$out/$CASE" || fail=1
+              done
+              test "$fail" = 0
+            fi
+          } 2>&1 | tee "$out/desktop.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tray-232-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/tray-232
+          if-no-files-found: error

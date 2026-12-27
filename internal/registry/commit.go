@@ -21,6 +21,7 @@ type Change struct {
 	remove      personal.CanonicalPath
 	observation *personal.Observation
 	mapping     *mappingChange
+	originals   *[]personal.Registration
 }
 
 // AddProject 接受 discovery.ProjectRoot 核准的目录。
@@ -149,7 +150,8 @@ func (d *document) put(value personal.Observation) error {
 	return nil
 }
 
-// Commit 仅在替换和持久化都成功后返回最新记录。映射无变化返回空记录和 ErrNoChange。
+// Commit 在持久化成功后发布记录。补齐原安装目标时核对当前登记并返回已有记录。
+// 失败返回空记录。映射无变化返回 ErrNoChange。迁移失败后须重新 Load。
 func (r *Registry) Commit(change Change) (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,7 +178,20 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	} else if err := json.Unmarshal(r.known, &doc); err != nil {
 		return empty, err
 	}
-	if err := doc.apply(change, support); err != nil {
+	var migrateFrom int
+	if change.originals != nil {
+		changed, version, err := doc.register(*change.originals, support)
+		if err != nil {
+			return empty, err
+		}
+		if !changed {
+			if err := r.checkCurrent(); err != nil {
+				return empty, err
+			}
+			return r.decode(r.known, support)
+		}
+		migrateFrom = version
+	} else if err := doc.apply(change, support); err != nil {
 		if err == ErrNoChange {
 			return empty, r.noChange()
 		}
@@ -190,7 +205,19 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	if err != nil {
 		return empty, fmt.Errorf("无法保存变更。请检查提交内容后重试。%w", err)
 	}
+	var preserved string
+	if migrateFrom != 0 {
+		preserved, err = r.preserveMigration(migrateFrom)
+		if err != nil {
+			r.loaded = false
+			return empty, r.writeError(fmt.Errorf("无法留存迁移前原件 %s。请核对路径后重新读取。%w", preserved, err))
+		}
+	}
 	if err := r.save(data); err != nil {
+		if preserved != "" {
+			r.loaded = false
+			err = fmt.Errorf("迁移前原件保留在 %s。请重新读取登记后再选择。%w", preserved, err)
+		}
 		return empty, err
 	}
 	r.known, r.observations = data, records.Observations
@@ -232,8 +259,23 @@ func (r *Registry) Reset(confirmed bool) (preservedPath string, err error) {
 	return preservedPath, nil
 }
 
+const (
+	ExternallyModified    Reason = "externallyModified"
+	WriteFailed           Reason = "writeFailed"
+	DurabilityUnconfirmed Reason = "durabilityUnconfirmed"
+)
+
+// CommitError 标识登记写入失败原因。外部变更或持久性未确认后须重新 Load。
+type CommitError struct {
+	Reason Reason
+	Err    error
+}
+
+func (e *CommitError) Error() string { return e.Err.Error() }
+func (e *CommitError) Unwrap() error { return e.Err }
+
 func (r *Registry) writeError(err error) error {
-	return fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)
+	return &CommitError{WriteFailed, fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)}
 }
 
 func (r *Registry) noChange() error {
@@ -250,7 +292,7 @@ func (r *Registry) checkCurrent() error {
 			return fmt.Errorf("无法核实原登记 %s。请检查文件位置和权限后重新读取。%w", r.path, err)
 		}
 		if !os.SameFile(info, r.restricted) {
-			return fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)
+			return r.externallyModified()
 		}
 	}
 	current, _, err := r.read()
@@ -260,9 +302,13 @@ func (r *Registry) checkCurrent() error {
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
 		r.loaded = false
-		return fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)
+		return r.externallyModified()
 	}
 	return nil
+}
+
+func (r *Registry) externallyModified() error {
+	return &CommitError{ExternallyModified, fmt.Errorf("登记 %s 已在外部更改。请重新读取后再选择。", r.path)}
 }
 
 func (r *Registry) writeSynced(pattern string, data []byte) (string, error) {
@@ -295,7 +341,7 @@ func (r *Registry) save(data []byte) error {
 	if err != nil {
 		if replaced {
 			r.loaded = false
-			return fmt.Errorf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。%w", r.path, err)
+			return &CommitError{DurabilityUnconfirmed, fmt.Errorf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。%w", r.path, err)}
 		}
 		return r.writeError(err)
 	}

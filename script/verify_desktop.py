@@ -294,13 +294,19 @@ def exercise(stream, home, config, output, phase):
         key("CmdOrCtrl+A")
         request("input", events=[dict(type="text", text=query)])
         shown = expect(f"找到 {count} 个技能", *rows)
-        assert sorted(s for s in shown if s in {"release", "review", "outline"}) == sorted(rows), shown
+        assert sorted(s for s in shown if s in {"release", "review", "outline", "alpha", "beta"}) == sorted(rows), shown
         field = next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")
         assert field["value"] == query, field
 
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase >= 10:
+        import verify_install
+        return verify_install.exercise(phase, home, config, request, press, key, search, expect, capture)
+    if phase in (8, 9):
+        import verify_source
+        return verify_source.exercise(phase, home, config, request, press, key, search, expect, capture)
     if phase in (6, 7):
         import verify_activity
         return verify_activity.exercise(phase, home, config, request, key, search, expect, capture)
@@ -347,7 +353,7 @@ def exercise(stream, home, config, output, phase):
             if directory == demo:
                 f.write("\n分段阅读。\n" * 40 + "\n## 文末核对\n")
         before = original.read_bytes()
-        for _ in range(5 if directory == demo else 1):
+        for _ in range(6 if directory == demo else 1):
             key("Tab")
         request("idle")
         tree = request("tree")
@@ -489,7 +495,7 @@ def exercise(stream, home, config, output, phase):
     root = home / ".agents/skills"
     root.rename(home / "outside")
     press("scan")
-    expect("还没有个人技能。添加技能后重新扫描。", "个人 · 0 个技能")
+    expect("还没有个人技能。", "个人 · 0 个技能")
     press("projects")
     expect("0 个项目 · 0 个技能", "没有找到项目？在设置里添加项目文件夹。",
            str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
@@ -521,7 +527,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         selected("projects")
         capture("project-only")
         press("personal")
-        expect("还没有个人技能。添加技能后重新扫描。")
+        expect("还没有个人技能。")
         selected("personal")
         press("projects")
         press("settings")
@@ -673,6 +679,12 @@ def main():
     scenarios = [(4, 5)] if sys.argv[3:] == ["--mapping"] else [(3,), (0,), (1, 2), (4, 5)]
     if sys.argv[3:] == ["--activity"]:
         scenarios = [(6, 7)]
+    if sys.argv[3:] == ["--source"]:
+        scenarios = [(8, 9)]
+    if sys.argv[3:] == ["--install"]:
+        scenarios = [(10, 11, 12)]
+        if os.name != "nt":
+            scenarios.extend([(13,), (14,)])
     for phases in scenarios:
         with tempfile.TemporaryDirectory() as temp:
             for phase in phases:
@@ -685,7 +697,13 @@ def run(binary, output, home, phase):
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-    if phase in (6, 7):
+    if phase >= 10:
+        import verify_install
+        verify_install.prepare(phase, home, config, env, write_skill, commit)
+    elif phase in (8, 9):
+        import verify_source
+        verify_source.prepare(phase, home, config, env, write_skill, commit)
+    elif phase in (6, 7):
         if phase == 6:
             import verify_activity
             verify_activity.prepare(home, config, env, fixture)
@@ -717,7 +735,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (4, 5, 6, 7):
+            if phase >= 4:
                 assert process.wait(timeout=5) == 0
             elif phase == 3:
                 slots, pids = result
@@ -733,7 +751,7 @@ def run(binary, output, home, phase):
         finally:
             if process.poll() is None:
                 process.terminate()
-    if phase in (6, 7):
+    if phase >= 6:
         return
     if phase in (4, 5):
         assert before == {file: file.read_bytes() for path in installs for file in path.iterdir()}

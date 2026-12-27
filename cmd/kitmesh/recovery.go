@@ -20,6 +20,10 @@ func recoveryView(a *app.App) {
 				m := a.Model()
 				var e *registry.LoadError
 				if !errors.As(m.Blocked, &e) {
+					ui.Text("登记保存结果需要核对").Role(ui.RoleAlert).Style(s.FontWeight(s.Bold))
+					readable(m.Blocked.Error())
+					ui.Text("本次没有写入宿主。处理后请重新读取登记，再选择要安装的技能。")
+					ui.PrimaryButton("重新读取登记").Key("recover-install").OnClick(a.Rescan)
 					return
 				}
 				if m.ConfirmReset {

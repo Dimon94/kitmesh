@@ -114,10 +114,35 @@
 - repo://internal/testkit/check.go 的 `NewCheckouts(t)` 返回临时用户目录和本地上游。`NewTransport(f.Remote).Fetch` 只用文件协议。调用 `Pause(root)` 后等待开始信号，再释放该根。`Events()` 按发生顺序记录开始和结束。
 - `Digest` 取实际检出和 origin 的身份。`GitUpstream` 取分支上游，`Upstream` 仍指技能文件关联。检查失败或未完成时，空事件和空摘要均不表示成功。只有登记保存成功后才能发布新观察。
 
+## 按 #220 场景定位来源与安装入口
+
+#240 在 repo://internal/personal/source.go 定义共享值和调用签名。运行 `go test -v ./internal/personal ./internal/testkit -run Source`，由 repo://internal/personal/source_test.go 核对调用和读回状态，由 repo://internal/testkit/source_test.go 核对 repo://internal/testkit/source.go 的 `NewSource` 与 `SourceHosts`。下表列出各票的场景验收入口。
+
+| 票与模块 | 入口及读回 | 场景 |
+| --- | --- | --- |
+| #241 Git | `ParsePublic`、`StagePublic`、`Retain`、`Discard` 核对分支、完整检出和取消清理 | S1、S2、S3、S6、S15 |
+| #242 Discovery、Identity | 仓库用 `ScanSource`，本机用 `ScanLocalSource`，`OriginalAt` 和 `Resolve` 核对原件、物理根和内容 | S1、S2、S4、S5、S6、S7、S15 |
+| #243 Host Profile | `InstallOptions`、`Available` 核对可执行宿主、专属根、档位、共享读者与阻断 | S1、S4、S5、S8、S10、S11、S12、S13、S15 |
+| #244 Registry | `RegisterOriginals`、`Commit`、`Load` 核对仅入库、主张、升级与失败保全 | S4、S5、S9、S10、S11、S13 |
+| #245 Projection、Skill Index | `PreviewInstallation`、`Install`、`InspectInstallation` 核对目标、入口、资源、索引和规则 | S1、S5、S7、S8、S10、S11、S12、S13、S14、S15 |
+| #246 主窗口 | `PreviewSource`、`PreviewRetained`、`CancelPreview`、`Model` 核对输入、候选与取消 | S1、S2、S3、S4、S5、S6、S7、S8、S10、S15 |
+| #247 主窗口 | `SelectInstall`、`ConfirmInstall`、`CancelPreview`、`Model` 核对确认、逐项结果、重开和补齐 | S1–S15 |
+
+- repo://cmd/kitmesh/source.go 的工具栏和空库共用 `EditSource`。repo://internal/app/preview.go 将输入、读取、错误、候选和预选发布到同一 `Model().Preview`。改选或取消后旧结果不能重新发布。临时原件路径见 `Candidates`，`Destination` 只表示预计保留位置。预选不授权写入。
+- repo://internal/readmodel/retained.go 按个人行和登记原件列出实际位置。`PreviewRetained` 核对行与目录，只展示该条原件，不再克隆。用 `go test -v ./internal/app -run Preview` 和 repo://script/verify_desktop.py 的 `--source` 复跑。repo://script/verify_source.py 的重开场景预置已登记样本。
+- repo://internal/hostprofile/available.go 的 `InstallOptions(locations)` 同时返回可选宿主与已检测但不可安装的宿主。阻断项列出实际位置、原因和恢复动作，不能选择。`Available(locations)` 只返回可选项。默认档位为按需搜索。共享根附实际读者，只说明影响。
+- 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。本机原件按登记位置去重，同一物理目录移位时指出原位置并要求移回。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。只复用与登记原件独立且字节一致的普通文件，遇链接占位保持登记和占位原状。安装预览与确认均调用同一 Registry 的 `MigrationPath(version)`。普通提交改变留存位置时，旧确认失效，须重新预览。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
+- repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标、入口及资源缺项、索引行及文件缺项和待追加的个人指引。索引或规则已有阻塞时披露原因，整批入口预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
+- repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。确认前的缺项或阻塞变化使旧确认失效。提交后新增缺项在读回中报告，本轮写入只处理已披露且仍缺失的产物。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。repo://internal/projection/installation_test.go 的场景复用 repo://internal/projection/installation_fixture_test.go 的装置和磁盘断言。
+
+- repo://internal/app/install.go 的 `SelectInstall` 从当前候选选择不重复的身份。未选目标用 nil，明确仅入库用非 nil 空集合。只有本轮 `Review.ID` 可交给 `ConfirmInstall`。重选、取消和重扫使旧确认失效。确认占用检查共用的 `inFlight`，先复核，再保留、登记和安装。登记保存失败保留已落位仓库。登记不可读、外部变更、迁移失败或持久性未确认时，从受限页重新读取。重读回列表，旧确认失效。
+- repo://internal/app/install_hosts.go 只从 `remembered-source-hosts.json` 预选可用宿主，确认安装并成功登记后才更新偏好。CLI 索引使用桌面程序同目录的 `kitmesh-skill-search`。repo://cmd/kitmesh/install.go 逐项列出 `Result.Readbacks`，新会话另行验证。`RetryInstall` 按当前失败项重新读取原件，只接受原目标和原档位。
+- 运行 `CGO_ENABLED=0 go test -v ./internal/app ./cmd/kitmesh -run 'Install|LibraryOnly'`。repo://internal/app/install_test.go 验证本机原件、升级、冲突和补齐。repo://internal/app/install_unix_test.go 经受控传输核对落位、重开和批量首装。repo://cmd/kitmesh/install_test.go 在 MyGo 测试宿主操作选择和确认。repo://script/verify_desktop.py 的 `--install` 用 repo://script/verify_install.py 跨进程读取实际入库结果，非 Windows 另验受控仓库。
+
 ## 主窗口检查与退出
 
 - repo://internal/app/check.go 在 `WindowOpened` 后消费一次开窗意图。个人和项目扫描都完整、登记和 Git 可用时，按全部观察的最晚完成时间和本地阻塞状态判断。手动 `CheckNow` 忽略间隔。两者共用 App 的 `inFlight`，项目设置仍可提交。
 - `Model().CheckView` 与浏览共用 Signal。`Progress.Completed` 和 `Total` 不计跳过，`Pending` 标识未完成的根。重扫先发布新范围，再按 `Registry.Observation(root)` 合并仍匹配当前槽的结果。拒写保留磁盘旧槽，撤销本轮资格。用 `Candidates()` 读取检出成员和版本。跨重扫发布 `Copies` 时，复用本批历史核对当前关联和完整目录。检查不执行更新。
 - repo://internal/app/app.go 的 `refresh` 将同一取消信号传给 `ScanProjectsContext`、`ScanContext`、`ReadEvidenceContext` 和检出检查。Discovery 与 Identity 共用 `git.CommandContext`。退出时回收正在读取配置或历史的进程，停止调度下一根。
-- repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。后台投递不等 UI 回调。
+- repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。实际退出也取消在读来源，等待本会话暂存释放，保留已落位检出。后台投递与释放不等 UI 回调。
 - repo://cmd/kitmesh/check.go 显示目录结果和恢复动作。repo://internal/app/check_test.go 核对开窗、同源多根、项目交错和副本。repo://internal/app/check_unix_test.go 读取真实传输进程。repo://script/verify_desktop.py 使用隔离的本地上游，核对搜索、检查、收起摘要、原文、关窗以及引用与文件。

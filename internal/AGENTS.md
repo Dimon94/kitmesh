@@ -135,6 +135,10 @@
 - repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标，整批预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
 - repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。
 
+- repo://internal/app/install.go 的 `SelectInstall` 从当前候选选择不重复的身份。未选目标用 nil，明确仅入库用非 nil 空集合。只有本轮 `Review.ID` 可交给 `ConfirmInstall`。重选、取消和重扫使旧确认失效。确认占用检查共用的 `inFlight`，先复核，再保留、登记和安装。登记保存失败保留已落位仓库。外部变更、迁移失败或持久性未确认时，从受限页重新读取，不续装。
+- repo://internal/app/install_hosts.go 只从 `remembered-source-hosts.json` 预选可用宿主，确认安装并成功登记后才更新偏好。CLI 索引使用桌面程序同目录的 `kitmesh-skill-search`。repo://cmd/kitmesh/install.go 逐项列出 `Result.Readbacks`，新会话另行验证。`RetryInstall` 按当前失败项重新读取原件，只接受原目标和原档位。
+- 运行 `CGO_ENABLED=0 go test -v ./internal/app ./cmd/kitmesh -run 'Install|LibraryOnly'`。repo://internal/app/install_test.go 验证本机原件、升级、冲突和补齐。repo://internal/app/install_unix_test.go 经受控传输核对落位、重开和批量首装。repo://cmd/kitmesh/install_test.go 在 MyGo 测试宿主操作选择和确认。repo://script/verify_desktop.py 的 `--install` 用 repo://script/verify_install.py 跨进程读取实际入库结果，非 Windows 另验受控仓库。
+
 ## 主窗口检查与退出
 
 - repo://internal/app/check.go 在 `WindowOpened` 后消费一次开窗意图。个人和项目扫描都完整、登记和 Git 可用时，按全部观察的最晚完成时间和本地阻塞状态判断。手动 `CheckNow` 忽略间隔。两者共用 App 的 `inFlight`，项目设置仍可提交。

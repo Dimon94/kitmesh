@@ -24,6 +24,8 @@ repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://i
 
 主窗口在 repo://cmd/kitmesh/source.go 预览公开仓库、本机文件夹或已登记行。repo://internal/app/preview.go 在后台调用 Git、Discovery 和 Identity，只向当前会话发布原件与版本。改选、取消和过期回传释放本轮暂存。既有行按身份和实际目录重读，预览不写登记或宿主。
 
+repo://internal/app/install.go 与检查共用运行槽。Host Profile 决定当前可选宿主，Projection 披露目标与冲突。确认只消费当前选择一次。远端保留完整仓库后按实际根重新核对原件与影响。Registry 一次提交本批原件、必要的旧版升级和首装主张。仅入库不写宿主和偏好。登记成功后才由 Projection 安装并逐项核实，补齐须重新确认原目标。repo://cmd/kitmesh/install.go 展示磁盘结果，不能据此认定新会话已经调用。
+
 主窗口从「帮助」打开操作记录。repo://internal/app/activity.go 按需读取历史，关闭后保留浏览状态。定位交 repo://internal/readmodel/locate.go 核对当前身份和实际检出。repo://internal/app/recovery.go 负责受限登记的独立确认和旧文件的本轮披露。登记受限时隐藏技能列表和卸载入口，禁用来源映射，操作记录只读。交互与验证见 repo://internal/AGENTS.md 的「主窗口的历史与恢复」。
 
 repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。

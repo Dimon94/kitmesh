@@ -21,6 +21,15 @@ import (
 // Destination 是确认后的预计根。候选始终指向本轮实际读取的位置。
 type SourcePreview struct {
 	Input             string
+	Profiles          []p.Profile
+	Selected          []p.SkillID
+	Targets           map[p.Host]p.ExposureLevel
+	Reviewing, Saving bool
+	Review            *InstallReview
+	Result            *InstallResult
+	Retry             *p.InstallTarget
+	digest            p.Digest
+	rootInfo          os.FileInfo
 	Retained, Reading bool
 	Err               error
 	Candidates        []p.SourceCandidate
@@ -56,6 +65,9 @@ func (a *App) CancelPreview() {
 
 func (a *App) replacePreview(next *SourcePreview) bool {
 	m := a.model.Peek()
+	if m.Preview != nil && m.Preview.Saving {
+		return false
+	}
 	if next != nil && (m.Loading || m.Blocked != nil || m.Reader != nil || m.Activity != nil || a.exiting) {
 		return false
 	}
@@ -66,15 +78,15 @@ func (a *App) replacePreview(next *SourcePreview) bool {
 }
 
 func (a *App) PreviewSource(input string) {
-	a.readPreview(input, nil)
+	a.readPreview(input, nil, nil)
 }
 
 // PreviewRetained 只接受当前行与已登记的实际技能目录，不从名称或展示顺序推断位置。
 func (a *App) PreviewRetained(row p.RowID, dir p.CanonicalPath) {
-	a.readPreview(string(dir), &row)
+	a.readPreview(string(dir), &row, nil)
 }
 
-func (a *App) readPreview(input string, row *p.RowID) {
+func (a *App) readPreview(input string, row *p.RowID, retry *p.InstallTarget) {
 	ctx, cancel := context.WithCancel(context.Background())
 	request := &SourcePreview{Input: input, Retained: row != nil, Reading: true, cancel: cancel}
 	if !a.replacePreview(request) {
@@ -91,7 +103,9 @@ func (a *App) readPreview(input string, row *p.RowID) {
 		} else {
 			err = a.readSource(ctx, result)
 		}
-		if err != nil {
+		if err == nil {
+			result.initChoices(a.locations, retry)
+		} else {
 			result.discard()
 			result = &SourcePreview{Input: input, Retained: request.Retained, Err: err}
 		}
@@ -221,6 +235,13 @@ func (v *SourcePreview) collect(ctx context.Context, scan p.ScanResult, checkout
 	fingerprints := make(map[p.CanonicalPath]string, len(scan.Entries))
 	for _, entry := range scan.Entries {
 		fingerprints[entry.Dir] = entry.Fingerprint
+	}
+	if checkout != nil {
+		info, err := os.Stat(string(checkout.Root))
+		if err != nil {
+			return err
+		}
+		v.rootInfo, v.digest = info, facts.Identity
 	}
 	v.Branch = facts.Identity.Branch
 	for _, s := range catalog.Skills {

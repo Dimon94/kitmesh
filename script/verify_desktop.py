@@ -301,6 +301,9 @@ def exercise(stream, home, config, output, phase):
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase >= 10:
+        import verify_install
+        return verify_install.exercise(phase, home, config, request, press, key, search, expect, capture)
     if phase in (8, 9):
         import verify_source
         return verify_source.exercise(phase, home, config, request, press, key, search, expect, capture)
@@ -678,6 +681,10 @@ def main():
         scenarios = [(6, 7)]
     if sys.argv[3:] == ["--source"]:
         scenarios = [(8, 9)]
+    if sys.argv[3:] == ["--install"]:
+        scenarios = [(10, 11, 12)]
+        if os.name != "nt":
+            scenarios.extend([(13,), (14,)])
     for phases in scenarios:
         with tempfile.TemporaryDirectory() as temp:
             for phase in phases:
@@ -690,7 +697,10 @@ def run(binary, output, home, phase):
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-    if phase in (8, 9):
+    if phase >= 10:
+        import verify_install
+        verify_install.prepare(phase, home, config, env, write_skill, commit)
+    elif phase in (8, 9):
         import verify_source
         verify_source.prepare(phase, home, config, env, write_skill, commit)
     elif phase in (6, 7):
@@ -725,7 +735,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (4, 5, 6, 7, 8, 9):
+            if phase >= 4:
                 assert process.wait(timeout=5) == 0
             elif phase == 3:
                 slots, pids = result
@@ -741,7 +751,7 @@ def run(binary, output, home, phase):
         finally:
             if process.poll() is None:
                 process.terminate()
-    if phase in (6, 7, 8, 9):
+    if phase >= 6:
         return
     if phase in (4, 5):
         assert before == {file: file.read_bytes() for path in installs for file in path.iterdir()}

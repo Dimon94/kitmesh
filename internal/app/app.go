@@ -86,6 +86,7 @@ type App struct {
 	now                              func() time.Time
 	windowOpen, pendingOpen, exiting bool
 	inFlight                         *operation
+	nextPreview                      PreviewID
 	afterScan                        []func()
 }
 
@@ -128,6 +129,10 @@ func (a *App) Rescan() {
 	m := a.model.Peek()
 	if m.Loading || m.Reader != nil {
 		return
+	}
+	if m.Preview != nil && m.Preview.Result == nil {
+		m.Preview.discard()
+		m.Preview = nil
 	}
 	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
 	a.model.Set(m)

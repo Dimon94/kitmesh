@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -26,32 +27,53 @@ func retainedRows(a *app.App, row readmodel.Entry) {
 }
 
 func sourceView(a *app.App) {
-	initial := ui.Untrack(a.Model).Preview
-	title := "添加来源"
-	if initial.Retained {
-		title = "从原件安装"
-	}
-	ui.Row().Style(line).Children(func() {
-		ui.Text(title).Style(s.FontSize(21), s.FontWeight(s.Bold), s.Grow(1))
-		ui.Button("取消").Key("cancel-source").OnClick(a.CancelPreview)
-	})
-	if !initial.Retained {
-		sourceInput(a, initial.Input)
-	}
-	ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.Padding(3, 3, 24)).Children(func() {
-		ui.Show(func() bool { v := a.Model().Preview; return v != nil && v.Reading }, func() {
-			ui.Text("正在读取来源…").Role(ui.RoleStatus).Style(muted)
-		})
-		ui.Show(func() bool { v := a.Model().Preview; return v != nil && v.Err != nil }, func() {
-			ui.Text(func() string {
-				if v := a.Model().Preview; v != nil && v.Err != nil {
-					return v.Err.Error()
+	preview := func() *app.SourcePreview { return a.Model().Preview }
+	ui.Show(func() bool { v := preview(); return v != nil && v.Result != nil }, func() {
+		installResults(a, ui.Untrack(preview).Result)
+	}, func() {
+		ui.Show(func() bool { v := preview(); return v != nil && v.Saving }, func() {
+			ui.Text("正在保存选择并核对安装位置…").Role(ui.RoleStatus)
+		}, func() {
+			initial := ui.Untrack(preview)
+			if initial == nil {
+				return
+			}
+			title := "添加来源"
+			if initial.Retained {
+				title = "从原件安装"
+			}
+			ui.Row().Style(line).Children(func() {
+				ui.Text(title).Style(s.FontSize(21), s.FontWeight(s.Bold), s.Grow(1))
+				ui.Button("取消").Key("cancel-source").OnClick(a.CancelPreview)
+			})
+			if !initial.Retained {
+				sourceInput(a, initial.Input)
+			}
+			ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.Padding(3, 3, 24)).Children(func() {
+				ui.DynamicOn(preview, func(v *app.SourcePreview) {
+					if v == nil {
+						return
+					}
+					if v.Reading {
+						ui.Text("正在读取来源…").Role(ui.RoleStatus).Style(muted)
+					}
+					if v.Err != nil {
+						ui.Text(v.Err.Error()).Role(ui.RoleAlert).Style(s.BreakAll(true)).Selectable()
+					}
+					if len(v.Candidates) > 0 {
+						sourceCandidates(a, v)
+						installChoices(a, v)
+						if v.Review != nil {
+							installImpact(v.Review)
+						}
+					}
+				})
+			})
+			ui.DynamicOn(preview, func(v *app.SourcePreview) {
+				if v != nil && len(v.Candidates) > 0 {
+					installAction(a, v)
 				}
-				return ""
-			}).Role(ui.RoleAlert).Style(s.BreakAll(true)).Selectable()
-		})
-		ui.Show(func() bool { v := a.Model().Preview; return v != nil && len(v.Candidates) > 0 }, func() {
-			sourceCandidates(ui.Untrack(a.Model).Preview)
+			})
 		})
 	})
 }
@@ -81,7 +103,7 @@ func sourceInput(a *app.App, initial string) {
 	ui.Show(func() bool { return failure.Get() != "" }, func() { ui.Text(failure).Role(ui.RoleAlert).Style(s.BreakAll(true)) })
 }
 
-func sourceCandidates(v *app.SourcePreview) {
+func sourceCandidates(a *app.App, v *app.SourcePreview) {
 	ui.Text(fmt.Sprintf("找到 %d 个原件", len(v.Candidates))).Role(ui.RoleStatus).Style(s.FontWeight(s.Semibold))
 	if v.Destination != "" {
 		ui.Text("确认后将保留完整仓库，当前只读取临时文件。").Style(muted)
@@ -90,8 +112,18 @@ func sourceCandidates(v *app.SourcePreview) {
 	for _, c := range v.Candidates {
 		ui.Column().Style(card, s.Padding(14), s.Gap(6), s.BreakAll(true)).Children(func() {
 			ui.Row().Style(line).Children(func() {
+				selected := ui.NewSignal(slices.Contains(v.Selected, c.ID))
+				ui.Checkbox(selected, "").Key("choose:" + string(c.Original.Path)).Label("选择 " + c.Name + "　" + string(c.Original.Path)).Disabled(v.Retry != nil).OnChange(func() {
+					ids := slices.Clone(v.Selected)
+					if selected.Peek() {
+						ids = append(ids, c.ID)
+					} else {
+						ids = slices.DeleteFunc(ids, func(id p.SkillID) bool { return id == c.ID })
+					}
+					a.SelectInstall(ids, v.Targets)
+				})
 				ui.Text(c.Name).Style(s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0))
-				if slices.Contains(v.Preselected, c.ID) {
+				if selected.Peek() && slices.Contains(v.Preselected, c.ID) {
 					ui.Text("已预选").Style(muted)
 				}
 			})

@@ -133,6 +133,58 @@ func TestLibraryOnlyLocalInstallS3S5S10S15(t *testing.T) {
 	}
 }
 
+func TestLibraryOnlyRejectsRenamedOriginal(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l)
+	old, renamed := filepath.Join(l.Home, "alpha"), filepath.Join(l.Home, "beta")
+	testkit.Write(t, filepath.Join(old, "SKILL.md"), skill("alpha"))
+	a := app.Open(l)
+	only := map[p.Host]p.ExposureLevel{}
+	a.PreviewSource(old)
+	a.ConfirmInstall(review(t, a, only).ID)
+	if v := a.Model().Preview; v.Result == nil {
+		t.Fatal(v)
+	}
+	file := filepath.Join(support(l), "registry.json")
+	prior := readFile(t, file)
+	if err := os.Rename(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	a = app.Open(l)
+	a.PreviewSource(renamed)
+	a.ConfirmInstall(review(t, a, only).ID)
+	m := a.Model()
+	if v := m.Preview; m.Blocked != nil || v == nil || v.Result != nil || v.Review != nil || v.Err == nil ||
+		!strings.Contains(v.Err.Error(), old) || !strings.Contains(v.Err.Error(), "移回登记位置") {
+		t.Fatalf("应指出原登记位置并允许重选，得到 %+v，受限错误 %v", v, m.Blocked)
+	}
+	if err := os.Rename(renamed, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	a.PreviewSource(renamed)
+	a.ConfirmInstall(review(t, a, only).ID)
+	m = a.Model()
+	if m.Preview.Result == nil || !slices.Equal(m.Preview.Result.Originals, []p.CanonicalPath{p.CanonicalPath(old)}) ||
+		m.Library.Count != 1 || len(m.Records.Originals) != 1 || !bytes.Equal(prior, readFile(t, file)) {
+		t.Fatal("恢复原位后别名应复用原登记", m.Preview, m.Records)
+	}
+	a.CancelPreview()
+	a.Search("说明 alpha")
+	groups := a.Model().Library.Groups
+	if len(groups) != 1 || len(groups[0].Rows) != 1 {
+		t.Fatal("搜索未定位恢复原位的原件", groups)
+	}
+	row := groups[0].Rows[0]
+	a.Read(row.RowID, "")
+	if r := a.Model().Reader; r.Err != nil || r.Text != skill("alpha") {
+		t.Fatal(r)
+	}
+	t.Log("拒绝从改名目录假入库，恢复原位后别名去重并能阅读", old)
+}
+
 func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
 	for _, change := range []string{"move", "replace", "asset", "link", "host", "entry", "index", "registry", "migration"} {
 		t.Run(change, func(t *testing.T) {

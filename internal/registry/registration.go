@@ -84,7 +84,7 @@ func (d *document) addOriginal(o p.Original, support string) (p.CanonicalPath, b
 		}
 	}
 	if anchoredPath != "" {
-		return anchoredPath, false, nil
+		return "", false, fmt.Errorf("%s 的原件已登记在 %s。请将原件移回登记位置后重新选择。", o.Path, anchoredPath)
 	}
 	root := rootRecord{Path: o.Path, AsFound: o.AsFound}
 	if a := o.Anchor; a != nil {

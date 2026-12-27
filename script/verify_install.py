@@ -83,7 +83,10 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
         before = registry.read_bytes()
         expect("个人 · 1 个技能")
         search("整理素材", 1, ["alpha"])
-        request("act", key="skill:" + quote_plus(str(alpha)) + ":", action="focus")
+        row_key = "skill:" + quote_plus(str(alpha)) + ":"
+        row, = (n for n in request("tree")["nodes"] if n.get("key") == row_key
+                and n["role"] == "listItem" and "focus" in n.get("actions", []))
+        request("act", id=row["id"], action="focus")
         key("Enter")
         expect("关闭", str(alpha / "SKILL.md"), "name: alpha\ndescription: 整理素材")
         press("locations")

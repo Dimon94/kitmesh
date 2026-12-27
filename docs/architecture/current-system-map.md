@@ -20,13 +20,17 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 `go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test ./...` 核对版本与样本。样本通过只证明隔离目录和本地 Git 历史可用。
 
-repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败保留原选择。登记受限时仅发布错误。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
+repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败指出未保存的动作，放弃后按盘面重读。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
+
+主窗口从「帮助」打开操作记录。repo://internal/app/activity.go 按需读取历史，关闭后保留浏览状态。定位交 repo://internal/readmodel/locate.go 核对当前身份和实际检出，同一检出的多行展示只算一个位置。repo://internal/app/recovery.go 负责受限登记的独立确认和旧文件的本轮披露。Registry 撤销写入依据后，维护入口禁用卸载并提示重新读取。登记受限时隐藏技能列表和卸载入口，禁用来源映射，操作记录只读。交互与验证见 repo://internal/AGENTS.md 的「主窗口的历史与恢复」。
 
 repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。
 
 repo://internal/legacyresidue 独占旧版宿主残留检查和已披露的 Pi 独占文件卸载。共享配置及其备份只给出手动处理指引。入口和验证见 repo://internal/AGENTS.md 的「旧版宿主残留」。
 
 repo://internal/discovery/project.go 统一判定项目目录资格。repo://internal/registry/commit.go 独占 Go 登记写入。同一用户会话在同一实例串行读取和提交手动项目、逐检出观察和单个安装位置的来源映射。映射改绑须先按原目标移除，重复新增同值和移除缺项均不写入。首次保存创建 v3，已有登记按原版本增量保存。写前核对已知字节，同目录原子替换并确认持久化后才返回最新记录。外部变更或替换结果未确认时重新读取。
+
+受限读取保留登记原件，阻止常规提交。同一 Registry 的 `Reset` 只接受对本次损坏或未来版原件的明确确认。核对文件身份和字节后，先在同目录独立保留原字节，再沿用常规原子写入路径保存空 v3。失败保持受限，调用方按实际保留位置和登记路径引导修复、重读。重置不写操作记录。
 
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
 

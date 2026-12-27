@@ -11,6 +11,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/identity"
+	"github.com/Dimon94/kitmesh/internal/legacyresidue"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
@@ -29,6 +30,8 @@ const (
 )
 
 type Scan struct {
+	Residue  Residue
+	Located  *readmodel.Location
 	Mapping  *MappingReceipt
 	Blocked  error
 	Records  p.Records
@@ -43,11 +46,15 @@ type Scan struct {
 type SkillReadModel struct {
 	Scan
 	CheckView
-	Loading bool
-	Scope   Scope
-	Query   string
-	Library readmodel.Library
-	Reader  *Selection
+	Activity     *Activity
+	ConfirmReset bool
+	ResetError   error
+	Preserved    string
+	Loading      bool
+	Scope        Scope
+	Query        string
+	Library      readmodel.Library
+	Reader       *Selection
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -114,7 +121,7 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 			issues = append(issues, p.Issue{Path: string(path), Reason: mapping.Reason})
 		}
 	}
-	return Scan{Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
+	return Scan{Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
@@ -123,6 +130,8 @@ func (a *App) Rescan() {
 	if m.Loading || m.Reader != nil {
 		return
 	}
+	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
+	a.model.Set(m)
 	a.refresh(a.registry.Load, nil)
 }
 

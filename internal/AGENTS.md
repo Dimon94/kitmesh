@@ -32,6 +32,13 @@
 - 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
 - 运行 `go test -v ./internal/registry -run Mapping`。repo://internal/registry/mapping_test.go 核对逐位置增删、四种旧登记交错提交、无变化零写和拒绝误删。
 
+## 受限登记重置
+
+- repo://internal/registry/registry.go 的 `Load` 失败时原件留在原位。只对读到原字节的损坏或未来版登记开放重置。调用方每次重读都要废弃旧确认。
+- repo://internal/registry/commit.go 的 `Reset(confirmed bool) (preservedPath string, err error)` 与 `Load`、`Commit` 共用同一实例和锁。取消保持原受限结果。确认后核对身份与字节，在同目录写入独立的 `registry.reset-*.json` 并同步，再经 `save` 复核并原子替换为空 v3。只有成功才恢复扫描。
+- 保全失败时原件仍在原路径。保全后写入失败时同时返回保留路径和错误。提示用户核对登记、修复后重读，不重放确认。该实例在失败后遇到缺文件仍保持受限。
+- 运行 `go test -v ./internal/registry -run Reset`。repo://internal/registry/reset_test.go 核对取消、原件变化、保全、重开和其他文件不变。repo://internal/registry/replace_test.go 在原子替换处制造失败，核对保留位置、拒写和修复后重读。
+
 ## 按实际安装选择映射目标
 
 - repo://internal/identity/resolve.go 的 `Resolve` 只把没有映射的普通复制安装列入 `Catalog.BindableCopies`。同一项目工作区和阅读目录的行采用实际复制安装的有效映射，按 `RowID` 保留每处安装的 `AsFound` 和 `Hosts`。用所选安装的 `Dir` 查询和提交。
@@ -68,6 +75,14 @@
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
+
+## 主窗口的历史与恢复
+
+- repo://cmd/kitmesh/mapping.go 的 `applicationMenu` 保留「来源映射…」，从「帮助」调用 `OpenHistory`。repo://cmd/kitmesh/activity.go 展示当时记录，关闭后保留原范围、搜索和展开项。repo://internal/app/activity.go 用 `Activity.Selected` 关联详情。`RequestClear` 单独披露影响，`ClearHistory(true)` 只清历史，失败重读并保留错误。
+- `LocateSkill(recordID)` 只接受选中记录的身份。repo://internal/readmodel/locate.go 的 `Locate` 按完整 `SkillID` 和可用的检出路径查当前 Catalog。跨展示行按实际根去重，同一根优先显示来源行。原检出消失或仍有不同根时留在详情。历史不触发检查、更新或恢复。
+- repo://cmd/kitmesh/recovery.go 在受限页列出影响、路径和修复办法。repo://internal/app/recovery.go 的 `RequestReset` 只对可核实的损坏或未来版登记开放。`Rescan` 和取消都撤销确认。`ResetRegistry(true)` 成功才重扫，失败保留受限状态，显示登记目标和已取得的保留路径。
+- repo://internal/app/app.go 的 `scan` 在登记可用时随扫描返回旧文件报告。展开后，`RecheckResidue` 只刷新报告。按钮与 `UninstallLegacyPi` 通过同一会话的 `Registry.Ready()` 读取现有写入依据。依据已撤销时保留文件并提示重新扫描，重查旧文件不能恢复登记资格。登记可用且无冲突操作时，只把本轮已披露的文件交回原检查方，按返回的剩余范围和错误更新提示。
+- 运行 `CGO_ENABLED=0 go test -count=1 -v ./internal/app -run Activity` 核对 repo://internal/app/activity_test.go 的隔离读回。repo://script/verify_desktop.py 的 `--activity` 调用 repo://script/verify_activity.py，用临时用户目录在正式窗口验证键盘操作、重启和磁盘结果。
 
 ## 操作记录
 

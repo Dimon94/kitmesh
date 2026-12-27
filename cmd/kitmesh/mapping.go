@@ -16,10 +16,13 @@ import (
 func applicationMenu(a *app.App) {
 	open := ui.NewSignal(false)
 	ui.PopoverMenuButton("KitMesh", func(menu *ui.Menu) {
-		menu.Item("来源映射…").OnClick(func() { open.Set(true) })
+		menu.Item("来源映射…").Disabled(a.Model().Blocked != nil).OnClick(func() { open.Set(true) })
+		menu.Submenu("帮助", func(help *ui.Menu) {
+			help.Item("操作记录…").OnClick(a.OpenHistory)
+		})
 	}).Key("app-menu").Label("KitMesh 应用菜单").Style(s.FontWeight(s.Bold), s.FontSize(16)).Disabled(func() bool {
 		m := a.Model()
-		return m.Loading || m.Blocked != nil
+		return m.Loading || m.ConfirmReset
 	})
 	mappingPanel(a, open, "来源映射", 560, func(finish func(error)) {
 		mappingRecords(a, ui.Untrack(a.Model), finish)

@@ -4,6 +4,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,12 +18,14 @@ import (
 )
 
 type Registry struct {
-	mu           sync.Mutex
-	path         string
-	loaded       bool
-	known        []byte
-	observations map[personal.CanonicalPath]personal.Observation
-	replace      func(from, to string) (bool, error)
+	mu              sync.Mutex
+	path            string
+	loaded          bool
+	known           []byte
+	observations    map[personal.CanonicalPath]personal.Observation
+	restricted      os.FileInfo
+	failedResetPath string
+	replace         func(from, to string) (bool, error)
 }
 
 var _ personal.Registry = (*Registry)(nil)
@@ -61,12 +65,16 @@ func (e *LoadError) Error() string {
 func (r *Registry) Load() (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.loaded, r.observations = false, nil
-	data, err := r.read()
+	r.loaded, r.known, r.restricted, r.observations = false, nil, nil, nil
+	data, info, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
 	}
 	var records personal.Records
+	if data == nil && r.failedResetPath != "" {
+		return records, fmt.Errorf("重置未完成，原件保留在 %s。请修复 %s 后重新读取。%w",
+			r.failedResetPath, r.path, &LoadError{r.path, Unreadable, fs.ErrNotExist})
+	}
 	if data != nil {
 		support, err := filepath.EvalSymlinks(filepath.Dir(r.path))
 		if err != nil {
@@ -74,11 +82,21 @@ func (r *Registry) Load() (personal.Records, error) {
 		}
 		records, err = r.decode(data, support)
 		if err != nil {
+			if info.Mode().IsRegular() {
+				r.known, r.restricted = data, info
+			}
 			return personal.Records{}, err
 		}
 	}
-	r.known, r.loaded, r.observations = data, true, records.Observations
+	r.known, r.loaded, r.failedResetPath, r.observations = data, true, "", records.Observations
 	return records, nil
+}
+
+// Ready 只读取本实例的写入依据。发现登记漂移后，须重新 Load 才能恢复。
+func (r *Registry) Ready() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.loaded
 }
 
 // Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
@@ -89,15 +107,28 @@ func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observatio
 	return value, ok
 }
 
-func (r *Registry) read() ([]byte, error) {
-	data, err := os.ReadFile(r.path)
+func (r *Registry) read() ([]byte, os.FileInfo, error) {
+	file, err := os.Open(r.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		// ReadFile 也会跟随失联链接。只有目录项本身不存在才允许首次建档。
+		// Open 也会跟随失联链接。只有目录项本身不存在才允许首次建档。
 		if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
-	return data, err
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	// Windows 的路径查询可能延迟取得文件身份。用读取原字节的句柄固定身份。
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, info, nil
 }
 
 func (r *Registry) decode(data []byte, support string) (personal.Records, error) {

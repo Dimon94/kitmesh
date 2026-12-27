@@ -58,7 +58,7 @@ func projectSettings(a *app.App, done func()) {
 		ui.Column().Style(card, s.Gap(6), s.Padding(12)).Children(func() {
 			ui.Row().Style(line).Children(func() {
 				ui.Text("未能确认保存").Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.Grow(1))
-				ui.Button("重新读取").Key("reload").OnClick(a.Rescan)
+				ui.Button("放弃本次改动并重新读取").Key("reload").OnClick(a.Rescan)
 			})
 			ui.Text(failure).Style(s.BreakAll(true)).Selectable()
 		})
@@ -89,7 +89,7 @@ func projectSettings(a *app.App, done func()) {
 				}
 				ui.Button("移除").Key("remove:" + string(path)).OnClick(func() {
 					if err := a.RemoveProject(path); err != nil {
-						failure.Set(err.Error())
+						failure.Set("未能确认移除项目文件夹 " + string(path) + "。" + err.Error())
 					}
 				})
 			})
@@ -109,7 +109,7 @@ func folderChoice(a *app.App, adding *ui.Signal[bool], failure *ui.Signal[string
 	path := ui.NewSignal("")
 	submit := func() {
 		if err := a.AddProject(path.Peek()); err != nil {
-			failure.Set(err.Error())
+			failure.Set("未能确认添加项目文件夹 " + path.Peek() + "。" + err.Error())
 		}
 	}
 	ui.Row().Style(line).Children(func() {

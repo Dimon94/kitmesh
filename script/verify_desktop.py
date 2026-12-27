@@ -1,4 +1,4 @@
-"""用 MyGo 的原生窗口自动化协议复跑 #193、#215、#216 与 #221 的主窗场景。"""
+"""用 MyGo 的原生窗口自动化协议复跑 #193、#215、#216、#221 与 #229 的主窗场景。"""
 
 import base64
 from contextlib import contextmanager, ExitStack
@@ -301,6 +301,9 @@ def exercise(stream, home, config, output, phase):
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase in (6, 7):
+        import verify_activity
+        return verify_activity.exercise(phase, home, config, request, key, search, expect, capture)
     if phase in (4, 5):
         return mapping_window(phase, home, config, request, key, search, expect, capture)
     if phase == 3:
@@ -535,7 +538,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         external = '{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}'
         registry.write_text(external)
         press("save")
-        expect(f"登记 {registry} 已在外部更改。请重新读取后再选择。", "重新读取")
+        expect(f"未能确认添加项目文件夹 {manual}。登记 {registry} 已在外部更改。请重新读取后再选择。", "放弃本次改动并重新读取")
         capture("project-failure")
         assert registry.read_text() == external
         press("reload")
@@ -668,6 +671,8 @@ def main():
     binary, output = (Path(arg).resolve() for arg in sys.argv[1:3])
     output.mkdir(parents=True, exist_ok=True)
     scenarios = [(4, 5)] if sys.argv[3:] == ["--mapping"] else [(3,), (0,), (1, 2), (4, 5)]
+    if sys.argv[3:] == ["--activity"]:
+        scenarios = [(6, 7)]
     for phases in scenarios:
         with tempfile.TemporaryDirectory() as temp:
             for phase in phases:
@@ -680,7 +685,11 @@ def run(binary, output, home, phase):
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-    if phase in (4, 5):
+    if phase in (6, 7):
+        if phase == 6:
+            import verify_activity
+            verify_activity.prepare(home, config, env, fixture)
+    elif phase in (4, 5):
         installs = [home / folder / "skills/release" for folder in (".claude", ".codex")]
         if phase == 4:
             fixture(home, env)
@@ -708,7 +717,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (4, 5):
+            if phase in (4, 5, 6, 7):
                 assert process.wait(timeout=5) == 0
             elif phase == 3:
                 slots, pids = result
@@ -724,6 +733,8 @@ def run(binary, output, home, phase):
         finally:
             if process.poll() is None:
                 process.terminate()
+    if phase in (6, 7):
+        return
     if phase in (4, 5):
         assert before == {file: file.read_bytes() for path in installs for file in path.iterdir()}
         print("S12 两处安装正文及资源字节未变", list(before), flush=True)

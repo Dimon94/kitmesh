@@ -4,11 +4,20 @@ import (
 	"testing"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
 var (
-	_ func(p.Host, p.IndexMode) p.IndexHealth      = p.InspectIndex(nil)
-	_ func(p.SurfaceScope, []p.SessionObservation) = p.ReviewSession(nil)
+	_ func(p.Host, p.IndexMode) p.IndexHealth                      = p.InspectIndex(nil)
+	_ func(p.SurfaceScope, []p.SessionObservation)                 = p.ReviewSession(nil)
+	_ func(p.SelectionSet, p.Catalog, p.Records) (p.Impact, error) = p.PreviewExposure(nil)
+	_ func(p.Impact, p.Records) []p.Readback                       = p.Reconcile(nil)
+	_ func(p.Impact, p.Records) []p.Readback                       = p.ApplyProject(nil)
+	_ func(p.ExitScope) p.Withdrawal                               = p.Withdraw(nil)
+	_ func([]p.Claim) registry.Change                              = p.SetExposure[registry.Change](nil)
+	_ func([]p.ProjectClaim) registry.Change                       = p.SetProjectExposure[registry.Change](nil)
+	_ func(p.Host, p.IndexMode) registry.Change                    = p.SetIndexMode[registry.Change](nil)
+	_ func(p.ExitScope, p.Withdrawal) registry.Change              = p.FinishExit[registry.Change](nil)
 )
 
 func TestSurfaceValueContract(t *testing.T) {

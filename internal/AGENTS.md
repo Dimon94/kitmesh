@@ -26,6 +26,8 @@
 ## 调用面与用法估算共享值
 
 - `personal/surface.go` 定义个人与项目选择、撤回明细、索引健康和会话证据。`SessionObservation` 绑定单一会话维度和实际目录。`personal/registry.go` 的 `Observation` 继续表示逐检出 Git 检查结果。
+- `personal/source.go` 的 `Impact` 复用 `InstallTarget`，分别披露实际目标、保留读者、版本候选、索引变化和未执行项。首装继续按本轮 `InstallTarget.Work` 执行。`personal/surface.go` 的 `ExitScope` 单列旧主张、索引变化和获准撤回的实物，供 `Withdraw` 与 `FinishExit` 共用。
+- 改档、项目设置与退出复用 `registry.Change`。窗口确认复用 `app.PreviewID`。可选宿主经 `Available` 取得，需解释阻断时用 `InstallOptions`。阻断只供展示。
 - `personal/usage.go` 共用 `LoadSnapshot`、`StartupRecord` 和 `EstimateTokens`。调用方传字符数。启动样本只携带宿主和时间。
 - `testkit/surface.go` 的 `NewSurface(t)` 装入两份物理检出、共享入口、含上次启用档的登记和两种索引文件。`SessionObservations` 生成三项合成证据。运行 `go test ./internal/personal ./internal/testkit` 核对共享值、只读入口和样本。
 

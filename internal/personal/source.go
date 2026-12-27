@@ -3,6 +3,7 @@ package personal
 type ScanSource func(root CanonicalPath) ScanResult
 type OriginalAt func(dir CanonicalPath) (Original, error)
 type Available func(locations Locations) []Profile
+type InstallOptions func(locations Locations) ([]Profile, []BlockedHost)
 type RegisterOriginals[Change any] func(items []Registration) Change
 type PreviewInstallation func(selected []Registration, catalog Catalog, records Records) (Impact, error)
 type Install func(approved Impact, committed Records) []Readback
@@ -44,22 +45,32 @@ type BlockedHost struct {
 	Issue
 }
 
+// 首装继续消费 Targets 中的 Work。Skipped 只记录未执行目标。
 type Impact struct {
-	Targets []InstallTarget
+	Scope        SurfaceScope
+	Operation    SurfaceOperation
+	Targets      []InstallTarget
+	IndexChanges []IndexChange
+	Skipped      []Readback
+	Exit         *ExitScope
 }
 
-// 每个目标只对应一个宿主主张。Preserved 中的入口不授予写入权。
+// 每个目标只对应一个宿主主张。Preserved 和 Candidates 都只供披露。
 type InstallTarget struct {
 	Claim                    Claim
 	Original                 Original
 	Root                     CanonicalPath
+	RowID                    RowID
+	SelectedEntry            Entry
 	Path                     string
 	IndexPath, IndexMode     string
 	RulePath, Guidance, Undo string
 	Preserved                []Installation
+	Candidates               []SourceCandidate
 	Work                     InstallWork
 }
 
+// 零值无补写权。确认前缺项变化须重新预览，提交后发现的新缺项只读回。
 type InstallWork struct {
 	EntryFiles, IndexFiles  []string
 	AddIndexRow, AppendRule bool
@@ -76,8 +87,9 @@ type Readback struct {
 type Verification string
 
 const (
-	Unchecked          Verification = ""
-	Verified           Verification = "verified"
-	NotApplicable      Verification = "not-applicable"
-	VerificationFailed Verification = "failed"
+	Unchecked               Verification = ""
+	Verified                Verification = "verified"
+	NotApplicable           Verification = "not-applicable"
+	VerificationFailed      Verification = "failed"
+	VerificationNotExecuted Verification = "not-executed"
 )

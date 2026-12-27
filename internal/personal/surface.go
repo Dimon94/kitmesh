@@ -2,8 +2,17 @@ package personal
 
 import "time"
 
+type PreviewExposure func(selection SelectionSet, catalog Catalog, records Records) (Impact, error)
+type Reconcile func(approved Impact, committed Records) []Readback
+type ApplyProject func(approved Impact, current Records) []Readback
+type Withdraw func(approved ExitScope) Withdrawal
 type InspectIndex func(host Host, selected IndexMode) IndexHealth
 type ReviewSession func(scope SurfaceScope, evidence []SessionObservation)
+
+type SetExposure[Change any] func(items []Claim) Change
+type SetProjectExposure[Change any] func(items []ProjectClaim) Change
+type SetIndexMode[Change any] func(host Host, mode IndexMode) Change
+type FinishExit[Change any] func(approved ExitScope, result Withdrawal) Change
 
 // Workspace 为空表示个人范围。项目使用实际工作区，不使用展示代表。
 type SurfaceScope struct {
@@ -68,6 +77,49 @@ type IndexHealth struct {
 	Issues                   []Issue
 }
 
+// Before 和 After 保留完整已披露的索引行，含其他消费者。
+type IndexChange struct {
+	Host          Host
+	Path          string
+	Before, After IndexSnapshot
+}
+
+type IndexSnapshot struct {
+	Mode IndexMode
+	Rows []IndexRow
+}
+
+type IndexRow struct {
+	Name, Description, Path string
+}
+
+// Targets 绑定退出前的主张。撤回只消费已披露的 Withdraw 和 IndexChanges。
+type ExitScope struct {
+	Operation    SurfaceOperation
+	Targets      []InstallTarget
+	Managed      []ManagedSkill
+	IndexChanges []IndexChange
+	Withdraw     []ExitArtifact
+	Preserve     []ExitArtifact
+	Absent       []ExitArtifact
+}
+
+type ExitArtifactKind string
+
+const (
+	ExitEntry ExitArtifactKind = "entry"
+	ExitIndex ExitArtifactKind = "index"
+	ExitRule  ExitArtifactKind = "rule-segment"
+)
+
+type ExitArtifact struct {
+	Host        Host
+	Kind        ExitArtifactKind
+	Path        string
+	FileID      FileID
+	Fingerprint string
+}
+
 type WithdrawalState string
 
 const (
@@ -83,6 +135,8 @@ type Withdrawal struct {
 }
 
 type WithdrawalItem struct {
+	Host   Host
+	Kind   ExitArtifactKind
 	Path   string
 	State  WithdrawalState
 	Issues []Issue

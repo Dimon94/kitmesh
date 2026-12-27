@@ -166,11 +166,11 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			return
 		}
 		m := a.model.Peek()
-		m.Loading, m.Scan = false, next
 		if a.inFlight != nil {
 			a.inFlight.rescanned = true
+			view.resumeCheck(next, m)
 		}
-		view.Progress = m.Progress
+		m.Loading, m.Scan = false, next
 		m.CheckView = view
 		a.publish(m)
 		for _, publish := range a.afterScan {

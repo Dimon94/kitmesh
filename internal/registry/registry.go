@@ -61,7 +61,7 @@ func (e *LoadError) Error() string {
 func (r *Registry) Load() (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.loaded = false
+	r.loaded, r.observations = false, nil
 	data, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
@@ -81,13 +81,10 @@ func (r *Registry) Load() (personal.Records, error) {
 	return records, nil
 }
 
-// Observation 返回最近一次成功读取或提交的槽，失去写入依据后不再沿用旧值。
+// Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
 func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.loaded {
-		return personal.Observation{}, false
-	}
 	value, ok := r.observations[root]
 	return value, ok
 }

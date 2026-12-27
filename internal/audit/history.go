@@ -66,10 +66,13 @@ func (a *Audit) History() (History, error) {
 	return history, nil
 }
 
-// ClearHistory 由 App 在确认后调用。与追加共用同一把锁，只替换历史集合。
+// ClearHistory 由 App 在确认后调用。持锁沿用历史读取边界，核对成功后原子写入空集合。
 func (a *Audit) ClearHistory() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if _, _, err := a.read(); err != nil {
+		return fmt.Errorf("未能确认清空操作记录，请检查原文件 %s 后重新打开：%w", a.path, err)
+	}
 	if err := a.replace(document{Version: 1}); err != nil {
 		return fmt.Errorf("未能确认清空操作记录，请检查 %s 的空间和写入权限后重新打开：%w", a.path, err)
 	}

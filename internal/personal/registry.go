@@ -118,6 +118,16 @@ type Claim struct {
 	Level, PreviousLevel ExposureLevel
 }
 
+func (c Claim) ResumeLevel() ExposureLevel {
+	if c.Level != Disabled && c.Level != Unselected {
+		return c.Level
+	}
+	if c.PreviousLevel != Unselected {
+		return c.PreviousLevel
+	}
+	return Indexed
+}
+
 type ProjectClaim struct {
 	Path  CanonicalPath
 	Host  Host

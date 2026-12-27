@@ -277,7 +277,6 @@ func TestCorruptRecords(t *testing.T) {
 		"unnormalizedSource":  `{"schemaVersion":1,` + strings.Replace(common, "github.com", "https://github.com", 1) + `}`,
 		"duplicateClaim":      strings.Replace(minimal, `"visibilityClaims":[]`, `"visibilityClaims":[`+claim+","+claim+"]", 1),
 		"previousOnDirect":    strings.Replace(minimal, `"visibilityClaims":[]`, `"visibilityClaims":[`+strings.TrimSuffix(claim, "}")+`,"previousLevel":"indexed"}]`, 1),
-		"projectHost":         with(`"projectVisibilityClaims":[{"canonicalSkillPath":"/a","host":"codex","exposureLevel":"indexed"}]`),
 		"nullModes":           with(`"indexModes":null`),
 		"unknownMode":         with(`"indexModes":{"pi":"other"}`),
 		"incompleteAnchor":    strings.Replace(minimal, `"projectScanRoots":[]`, `"projectScanRoots":[{"canonicalPath":"/a","asFoundPath":"/a","localSkillDirectory":{"inode":1}}]`, 1),
@@ -291,6 +290,36 @@ func TestCorruptRecords(t *testing.T) {
 				t.Fatalf("应拒绝损坏登记，得到 %v", err)
 			}
 			checkOnlyRegistry(t, registryPath(l), raw)
+		})
+	}
+}
+
+func TestProjectClaimSupportS11(t *testing.T) {
+	for _, test := range []struct {
+		host  personal.Host
+		level personal.ExposureLevel
+	}{
+		{personal.Codex, personal.Indexed},
+		{personal.Codex, personal.ManualOnly},
+		{personal.Claude, personal.Disabled},
+		{personal.Antigravity, personal.Direct},
+	} {
+		t.Run(string(test.host)+"/"+string(test.level), func(t *testing.T) {
+			l := testkit.New(t)
+			path := registryPath(l)
+			raw := fmt.Sprintf(`%s,"projectVisibilityClaims":[{"canonicalSkillPath":"/a","host":%q,"exposureLevel":%q}]}`,
+				strings.TrimSuffix(minimal, "}"), test.host, test.level)
+			testkit.Write(t, path, raw)
+			r := registry.New(l)
+			_, err := r.Load()
+			var failure *registry.LoadError
+			scope := personal.SurfaceScope{Host: test.host, Workspace: "/workspace"}
+			reason := (personal.Profile{Host: test.host}).Support(scope).Rejection(test.level)
+			if !errors.As(err, &failure) || failure.Reason != registry.Corrupt || r.Ready() ||
+				reason == "" || !strings.Contains(failure.Err.Error(), reason) {
+				t.Fatalf("登记与 Profile 应给出同一拒绝原因 %q，得到 %v", reason, err)
+			}
+			checkOnlyRegistry(t, path, raw)
 		})
 	}
 }

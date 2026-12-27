@@ -35,15 +35,7 @@ func (s ProjectScan) WithPersonal(personal p.ScanResult) p.ScanResult {
 	return personal
 }
 
-var projectFolders = map[string][]p.Host{
-	".claude": {p.Claude},
-	".agents": {p.Codex, p.Pi, p.Antigravity},
-	".codex":  {p.Codex},
-	".pi":     {p.Pi},
-	".agent":  {p.Antigravity},
-	"_agents": {p.Antigravity},
-	"_agent":  {p.Antigravity},
-}
+var projectFolders = p.ProjectDiscoveryFolders()
 
 // ScanProjects 只从本轮宿主记录和已加载的手动根发现项目。先保留全部实际入口，再选展示代表。
 func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {

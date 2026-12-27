@@ -255,7 +255,10 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 		if e.Original || e.Workspace != "" && len(e.Hosts) == 0 {
 			continue
 		}
-		install := p.Installation{Workspace: e.Workspace, RowID: rowID, Name: e.Name, Root: e.Root, AsFound: e.AsFound, Dir: e.Dir, Hosts: e.Hosts}
+		install := p.Installation{
+			Workspace: e.Workspace, RowID: rowID, Name: e.Name, InvocationName: e.InvocationName,
+			Root: e.Root, AsFound: e.AsFound, Dir: e.Dir, Hosts: e.Hosts,
+		}
 		c.Installations = append(c.Installations, install)
 		if copyInstallation && !claimed {
 			c.BindableCopies = append(c.BindableCopies, install)

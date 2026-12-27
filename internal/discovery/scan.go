@@ -216,11 +216,12 @@ func (s *scan) addSkill(entry personal.Entry) bool {
 	}
 	var err error
 	md := filepath.Join(dir, "SKILL.md")
-	entry.Name, entry.Description, err = metadata(md)
+	entry.InvocationName, entry.Description, err = metadata(md)
 	if err != nil {
 		s.issue(filepath.Join(entry.AsFound, "SKILL.md"), err.Error())
 		return false
 	}
+	entry.Name = entry.InvocationName
 	if entry.Name == "" {
 		entry.Name = filepath.Base(entry.AsFound)
 	}

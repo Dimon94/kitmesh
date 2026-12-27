@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	"github.com/Dimon94/kitmesh/internal/pathmatch"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -221,14 +222,10 @@ func checkRule(r *p.Readback, err error) {
 }
 
 func (s *Projection) inspectTarget(t p.InstallTarget) error {
-	root := s.hostRoot(t.Claim.Host)
-	if root == s.locations.Home || !filepath.IsAbs(root) || !safeSlug(filepath.Base(t.Path)) ||
-		!slices.Contains([]p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly}, t.Claim.Level) {
+	profile := hostprofile.ProfileFor(s.locations.Home, t.Claim.Host)
+	root := profile.Root
+	if !filepath.IsAbs(root) || !safeSlug(filepath.Base(t.Path)) || !slices.Contains(profile.Levels, t.Claim.Level) {
 		return blocked(t.Path, "安装目标不是已知宿主的启用入口。请选择有效目标。")
-	}
-	profile := p.Profile{Host: t.Claim.Host, Root: root}
-	if t.Claim.Host == p.Antigravity {
-		profile.RulePath = filepath.Join(s.locations.Home, ".gemini/GEMINI.md")
 	}
 	want := choice(t.Claim, t.Original, t.Root, filepath.Base(t.Path), profile, t.IndexMode)
 	if !sameTarget(t, want) {

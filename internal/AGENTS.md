@@ -31,6 +31,12 @@
 - `personal/usage.go` 共用 `LoadSnapshot`、`StartupRecord` 和 `EstimateTokens`。调用方传字符数。启动样本只携带宿主和时间。
 - `testkit/surface.go` 的 `NewSurface(t)` 装入两份物理检出、共享入口、含上次启用档的登记和两种索引文件。`SessionObservations` 生成三项合成证据。运行 `go test ./internal/personal ./internal/testkit` 核对共享值、只读入口和样本。
 
+### 宿主能力与实际入口
+
+- repo://internal/hostprofile/available.go 的 `Inspect` 分别读回四个宿主的程序路径、程序问题与专属根问题。首装用 `InstallOptions` 返回的可选档案和只展示的 `BlockedHost`，或用 `Available` 取得可选档案。`ProfileFor` 提供磁盘读回所需的静态专属根和个人规则路径。
+- repo://internal/personal/profile.go 的 `Host.ProjectSupport` 统一判定项目档位与拒绝原因。登记解码只核对档位。展示及项目执行用 `Profile.ProjectSupport` 绑定本轮实际工作区和入口，另外核实宿主资格。恢复个人停用目标用 `Claim.ResumeLevel`。
+- Discovery 从 `ProjectDiscoveryFolders` 取得扫描位置。`Profile.Readers` 按原见入口和实际工作区分别披露已归因读者和版本候选。`ProjectCommand` 用原文的 `InvocationName` 给 Pi 和 Codex 提供提示。命令结果归独立会话证据。
+
 ## 少加载与用法历史
 
 - repo://internal/loadreport/history.go 独占应用数据目录中的 `load-history.json`。同一应用会话共用一个 `New(dataDir)` 实例。`Append` 接收已核实的个人用法。已管理宿主的空技能表示确认解除最后一项，登记受限时跳过追加。读取或保存失败时，调用方撤下旧报表。

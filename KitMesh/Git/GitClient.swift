@@ -480,20 +480,24 @@ struct GitClient: GitInspecting, GitExecuting, Sendable {
         }
         let branch = upstreamRef.dropFirst(prefix.count)
         let refspec = "+refs/heads/\(branch):refs/remotes/\(upstreamRef)"
-        _ = try await Task.detached {
-            try GitClient.validateLocalConfig(
-                at: checkoutPath,
-                timeoutSeconds: timeoutSeconds,
-                allowedProtocols: allowedProtocols
-            )
-            try GitClient.runGit(
-                ["-c", "protocol.ext.allow=never", "-c", "remote.\(remote).uploadpack=git-upload-pack",
-                 "fetch", "--no-tags", "--", remote, refspec],
-                at: checkoutPath,
-                timeoutSeconds: networkTimeoutSeconds,
-                allowedProtocols: allowedProtocols
-            )
-        }.value
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    try GitClient.validateLocalConfig(
+                        at: checkoutPath,
+                        timeoutSeconds: timeoutSeconds,
+                        allowedProtocols: allowedProtocols
+                    )
+                    _ = try GitClient.runGit(
+                        ["-c", "protocol.ext.allow=never", "-c", "remote.\(remote).uploadpack=git-upload-pack",
+                         "fetch", "--no-tags", "--", remote, refspec],
+                        at: checkoutPath,
+                        timeoutSeconds: networkTimeoutSeconds,
+                        allowedProtocols: allowedProtocols
+                    )
+                })
+            }
+        }
     }
 
     static func isValidFullSHA(_ value: String) -> Bool {

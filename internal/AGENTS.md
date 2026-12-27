@@ -79,9 +79,9 @@
 ## 主窗口的历史与恢复
 
 - repo://cmd/kitmesh/mapping.go 的 `applicationMenu` 保留「来源映射…」，从「帮助」调用 `OpenHistory`。repo://cmd/kitmesh/activity.go 展示当时记录，关闭后保留原范围、搜索和展开项。repo://internal/app/activity.go 用 `Activity.Selected` 关联详情。`RequestClear` 单独披露影响，`ClearHistory(true)` 只清历史，失败重读并保留错误。
-- `LocateSkill(recordID)` 只接受选中记录的身份。repo://internal/readmodel/locate.go 的 `Locate` 按完整 `SkillID` 和可用的检出路径查当前 Catalog。缺失或多解留在详情，唯一匹配才显示当前目录结果。历史不触发检查、更新或恢复。
+- `LocateSkill(recordID)` 只接受选中记录的身份。repo://internal/readmodel/locate.go 的 `Locate` 按完整 `SkillID` 和可用的检出路径查当前 Catalog。跨展示行按实际根去重，同一根优先显示来源行。原检出消失或仍有不同根时留在详情。历史不触发检查、更新或恢复。
 - repo://cmd/kitmesh/recovery.go 在受限页列出影响、路径和修复办法。repo://internal/app/recovery.go 的 `RequestReset` 只对可核实的损坏或未来版登记开放。`Rescan` 和取消都撤销确认。`ResetRegistry(true)` 成功才重扫，失败保留受限状态，显示登记目标和已取得的保留路径。
-- repo://internal/app/app.go 的 `scan` 在登记可用时随扫描返回旧文件报告。展开后，`RecheckResidue` 只刷新报告。无冲突操作时，`UninstallLegacyPi` 把本轮已披露的文件交回原检查方，按返回的剩余范围和错误更新提示。
+- repo://internal/app/app.go 的 `scan` 在登记可用时随扫描返回旧文件报告。展开后，`RecheckResidue` 只刷新报告。按钮与 `UninstallLegacyPi` 通过同一会话的 `Registry.Ready()` 读取现有写入依据。依据已撤销时保留文件并提示重新扫描，重查旧文件不能恢复登记资格。登记可用且无冲突操作时，只把本轮已披露的文件交回原检查方，按返回的剩余范围和错误更新提示。
 - 运行 `CGO_ENABLED=0 go test -count=1 -v ./internal/app -run Activity` 核对 repo://internal/app/activity_test.go 的隔离读回。repo://script/verify_desktop.py 的 `--activity` 调用 repo://script/verify_activity.py，用临时用户目录在正式窗口验证键盘操作、重启和磁盘结果。
 
 ## 操作记录

@@ -128,6 +128,8 @@
 | #246 主窗口 | `PreviewSource`、`PreviewRetained`、`CancelPreview`、`Model` 核对输入、候选与取消 | S1、S2、S3、S4、S5、S6、S7、S8、S10、S15 |
 | #247 主窗口 | `SelectInstall`、`ConfirmInstall`、`CancelPreview`、`Model` 核对确认、逐项结果、重开和补齐 | S1–S15 |
 
+- repo://cmd/kitmesh/source.go 的工具栏和空库共用 `EditSource`。repo://internal/app/preview.go 将输入、读取、错误、候选和预选发布到同一 `Model().Preview`。改选或取消后旧结果不能重新发布。临时原件路径见 `Candidates`，`Destination` 只表示预计保留位置。预选不授权写入。
+- repo://internal/readmodel/retained.go 按个人行和登记原件列出实际位置。`PreviewRetained` 核对行与目录，只展示该条原件，不再克隆。用 `go test -v ./internal/app -run Preview` 和 repo://script/verify_desktop.py 的 `--source` 复跑。repo://script/verify_source.py 的重开场景预置已登记样本。
 - repo://internal/hostprofile/available.go 的 `Available(locations)` 仅列可执行且有专属根写入资格的宿主。默认档位为按需搜索。共享根附实际读者，只说明影响。
 - 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
 - repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标，整批预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。

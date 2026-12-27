@@ -40,11 +40,13 @@ func mainWindow(a *app.App, icon *ui.Bitmap) {
 					projectSettings(a, func() { settings.Set(false) })
 				})
 			}, func() {
-				toolbar(a, icon, func() { settings.Set(true) })
-				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
-					ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
-						recoveryView(a)
-					}, func() { library(a) })
+				ui.Show(func() bool { return a.Model().Preview != nil }, func() { sourceView(a) }, func() {
+					toolbar(a, icon, func() { settings.Set(true) })
+					ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+						ui.Show(func() bool { return a.Model().Blocked != nil }, func() {
+							recoveryView(a)
+						}, func() { library(a) })
+					})
 				})
 			})
 		})
@@ -73,6 +75,7 @@ func toolbar(a *app.App, icon *ui.Bitmap, settings func()) {
 				m := a.Model()
 				return m.Loading || m.Progress != nil || m.CheckBlocked != ""
 			}).OnClick(a.CheckNow)
+			addSourceButton(a, "添加", "add-source")
 			ui.Button("设置").Key("settings").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(settings)
 		})
 	})
@@ -119,7 +122,10 @@ func library(a *app.App) {
 			m := ui.Untrack(a.Model)
 			directories(m)
 			if m.Library.Count == 0 && m.Outcome == p.Complete {
-				emptyMessage("还没有个人技能。添加技能后重新扫描。")
+				ui.Column().Style(s.Align(s.Center), s.Padding(28, 12), s.Gap(12)).Children(func() {
+					ui.Text("还没有个人技能。").Style(muted)
+					addSourceButton(a, "添加来源…", "empty-source")
+				})
 			}
 		})
 		ui.Show(func() bool { return !searching() && a.Model().ActiveScope() == app.Projects }, func() {
@@ -253,6 +259,7 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 		ui.For(func() []readmodel.Entry { return store.Get().Rows }, func(row readmodel.Entry) p.RowID { return row.RowID }, func(row readmodel.Entry) {
 			ui.Column().Children(func() {
 				skillRow(a, row)
+				retainedRows(a, row)
 				mappingLocations(a, row.BindableCopies)
 				rowResults(a, row)
 			})

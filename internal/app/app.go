@@ -43,6 +43,7 @@ type Scan struct {
 }
 
 type SkillReadModel struct {
+	Preview *SourcePreview
 	Scan
 	CheckView
 	Activity     *Activity

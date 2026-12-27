@@ -92,6 +92,13 @@ func (r *Registry) Load() (personal.Records, error) {
 	return records, nil
 }
 
+// Ready 只读取本实例的写入依据。发现登记漂移后，须重新 Load 才能恢复。
+func (r *Registry) Ready() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.loaded
+}
+
 // Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
 func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
 	r.mu.Lock()

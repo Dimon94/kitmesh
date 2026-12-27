@@ -422,3 +422,21 @@ func TestMappingUnconfirmedS9(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocateMappedProjectUsesSource(t *testing.T) {
+	l, _, _, target := mappingPair(t)
+	project := filepath.Join(l.Home, "project")
+	copyDir := filepath.Join(project, ".claude/skills/local")
+	testkit.Write(t, filepath.Join(copyDir, "SKILL.md"), skill("local"))
+	root := string(target.Source)
+	testkit.Write(t, filepath.Join(root, "README"), "本地修改")
+	a := app.Open(l)
+	requireMapping(t, a.AddProject(project))
+	requireMapping(t, a.CreateMapping(p.CanonicalPath(copyDir), target))
+	a.OpenHistory()
+	a.LocateSkill(a.Model().Activity.Selected)
+	m := a.Model()
+	if m.Located == nil || m.Located.Root != p.CanonicalPath(root) || string(m.Located.Skill.Dir) != filepath.Join(root, target.RelativeDir) || !m.ByRoot[m.Located.Root].Facts.Dirty {
+		t.Fatal(m.Located, m.Activity)
+	}
+}

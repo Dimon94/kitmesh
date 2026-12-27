@@ -21,6 +21,7 @@ type Takeover struct {
 type RowID string
 
 type Catalog struct {
+	Projects      map[CanonicalPath]Project
 	Skills        []Skill
 	Unattributed  []Row
 	Installations []Installation
@@ -36,6 +37,8 @@ type Skill struct {
 
 // Dir 是本行的实际阅读目标，不能用展示名反查。
 type Row struct {
+	// 空值表示个人。项目行以实际工作区和阅读目录区分。
+	Workspace         CanonicalPath
 	RowID             RowID
 	Dir               CanonicalPath
 	DirectoryID       FileID
@@ -44,6 +47,7 @@ type Row struct {
 }
 
 type Installation struct {
+	Workspace     CanonicalPath
 	RowID         RowID
 	Root, AsFound string
 	Dir           CanonicalPath

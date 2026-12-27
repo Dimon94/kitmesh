@@ -156,6 +156,17 @@ func TestS2ReadOldRegistry(t *testing.T) {
 					t.Fatal("磁盘内容变化")
 				}
 			}
+			if err := a.RemoveProject(p.CanonicalPath(project)); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.AddProject(project); err != nil {
+				t.Fatal(err)
+			}
+			a = app.Open(l)
+			a.SelectScope(app.Projects)
+			if m := a.Model(); m.Library.Count != 1 || m.Records.SchemaVersion != tc.version || m.Library.Groups[0].Workspace != p.CanonicalPath(project) {
+				t.Fatal(m)
+			}
 			t.Logf("原件 %s，检出 %+v，安装 %d", dir, a.Model().Catalog.Checkouts, len(a.Model().Catalog.Installations))
 		})
 	}
@@ -381,6 +392,18 @@ func TestS8MagpieSharedEntry(t *testing.T) {
 	writeJSON(t, filepath.Join(support(l), "registry.json"), registration(3, copyDir))
 	entry := map[string]string{"phase": "completed", "originalSourcePath": original, "relocatedSourcePath": copyDir, "managedSourceKey": copyDir}
 	writeJSON(t, filepath.Join(support(l), "magpie-takeover-journal.json"), map[string]any{"skills": []map[string]string{entry}})
+	a = app.Open(l)
+	if err := a.AddProject(copyDir); err == nil || !strings.Contains(err.Error(), "个人原件") {
+		t.Fatal(err)
+	}
+	project := filepath.Join(l.Home, "site")
+	testkit.Write(t, filepath.Join(project, "SKILL.md"), skill("site"))
+	if err := a.AddProject(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveProject(p.CanonicalPath(project)); err != nil {
+		t.Fatal(err)
+	}
 	a = app.Open(l)
 	a.Search("launch")
 	m := a.Model()

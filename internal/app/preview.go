@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/git"
@@ -22,6 +23,7 @@ import (
 type SourcePreview struct {
 	Input             string
 	Profiles          []p.Profile
+	BlockedHosts      []p.BlockedHost
 	Selected          []p.SkillID
 	Targets           map[p.Host]p.ExposureLevel
 	Reviewing, Saving bool
@@ -88,7 +90,19 @@ func (a *App) PreviewRetained(row p.RowID, dir p.CanonicalPath) {
 
 func (a *App) readPreview(input string, row *p.RowID, retry *p.InstallTarget) {
 	ctx, cancel := context.WithCancel(context.Background())
-	request := &SourcePreview{Input: input, Retained: row != nil, Reading: true, cancel: cancel}
+	var mu sync.Mutex
+	var ready *SourcePreview
+	take := func() *SourcePreview {
+		mu.Lock()
+		defer mu.Unlock()
+		result := ready
+		ready = nil
+		return result
+	}
+	request := &SourcePreview{Input: input, Retained: row != nil, Reading: true, cancel: func() {
+		cancel()
+		take().discard()
+	}}
 	if !a.replacePreview(request) {
 		cancel()
 		return
@@ -109,14 +123,20 @@ func (a *App) readPreview(input string, row *p.RowID, retry *p.InstallTarget) {
 			result.discard()
 			result = &SourcePreview{Input: input, Retained: request.Retained, Err: err}
 		}
+		mu.Lock()
+		if ctx.Err() == nil {
+			ready, result = result, nil
+		}
+		mu.Unlock()
+		result.discard()
+		a.previewReads.Done()
 		// 检查回传可以先更新 Signal。只替换本次请求，不回写旧浏览或检查状态。
 		publish := func() {
 			current := a.model.Peek()
 			if current.Preview != request || a.exiting {
-				result.discard()
 				return
 			}
-			current.Preview = result
+			current.Preview = take()
 			a.model.Set(current)
 		}
 		if a.post == nil {
@@ -125,6 +145,7 @@ func (a *App) readPreview(input string, row *p.RowID, retry *p.InstallTarget) {
 		}
 		a.post(publish)
 	}
+	a.previewReads.Add(1)
 	if a.post == nil {
 		run()
 		return

@@ -84,7 +84,7 @@ func (d *document) addOriginal(o p.Original, support string) (p.CanonicalPath, b
 		}
 	}
 	if anchoredPath != "" {
-		return anchoredPath, false, nil
+		return "", false, fmt.Errorf("%s 的原件已登记在 %s。请将原件移回登记位置后重新选择。", o.Path, anchoredPath)
 	}
 	root := rootRecord{Path: o.Path, AsFound: o.AsFound}
 	if a := o.Anchor; a != nil {
@@ -254,12 +254,24 @@ func (r *Registry) migrationPath(version int) string {
 
 func (r *Registry) preserveMigration(version int) (string, error) {
 	path := r.migrationPath(version)
-	existing, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	switch {
-	case err == nil && bytes.Equal(existing, r.known):
-		return path, nil
 	case err == nil:
-		return path, errors.New("留存路径已被其他内容占用。请移走占用文件后重新选择。")
+		occupied := errors.New("留存路径已被其他内容占用。请移走占用文件后重新选择。")
+		if !info.Mode().IsRegular() {
+			return path, occupied
+		}
+		if original, err := os.Stat(r.path); err == nil && os.SameFile(info, original) {
+			return path, occupied
+		}
+		existing, err := os.ReadFile(path)
+		if err != nil {
+			return path, err
+		}
+		if !bytes.Equal(existing, r.known) {
+			return path, occupied
+		}
+		return path, nil
 	case !errors.Is(err, os.ErrNotExist):
 		return path, err
 	}

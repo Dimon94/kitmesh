@@ -39,6 +39,11 @@ type Profile struct {
 	RulePath    string
 }
 
+type BlockedHost struct {
+	Host Host
+	Issue
+}
+
 type Impact struct {
 	Targets []InstallTarget
 }
@@ -52,6 +57,13 @@ type InstallTarget struct {
 	IndexPath, IndexMode     string
 	RulePath, Guidance, Undo string
 	Preserved                []Installation
+	Work                     InstallWork
+}
+
+type InstallWork struct {
+	EntryFiles, IndexFiles  []string
+	AddIndexRow, AppendRule bool
+	IndexIssue, RuleIssue   *Issue
 }
 
 type Readback struct {

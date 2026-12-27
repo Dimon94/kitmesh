@@ -54,7 +54,7 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 	a.model.Set(m)
 	run := func() {
 		next := v
-		next.Profiles = hostprofile.Available(a.locations)
+		next.Profiles, next.BlockedHosts = hostprofile.InstallOptions(a.locations)
 		next.Review, next.Err = a.reviewInstall(&next, m.Scan)
 		next.Reviewing = false
 		publish := func() {
@@ -165,6 +165,7 @@ func (a *App) reviewInstall(v *SourcePreview, scan Scan) (*InstallReview, error)
 
 func sameRepair(a, b p.InstallTarget) bool {
 	a.Preserved, b.Preserved = nil, nil
+	a.Work, b.Work = p.InstallWork{}, p.InstallWork{}
 	return reflect.DeepEqual(a, b)
 }
 
@@ -284,8 +285,11 @@ func (a *App) install(ctx context.Context, v *SourcePreview, plan InstallReview,
 		if v.digest.CheckoutRoot != "" {
 			v.Err = fmt.Errorf("仓库已保留在 %s。%w", v.digest.CheckoutRoot, err)
 		}
+		if !a.registry.Ready() {
+			return true
+		}
 		var failure *registry.CommitError
-		return errors.As(err, &failure) && (failure.Reason != registry.WriteFailed || plan.MigrationPath != "")
+		return plan.MigrationPath != "" && errors.As(err, &failure)
 	}
 	result := &InstallResult{Originals: plan.Originals}
 	if len(plan.Impact.Targets) > 0 {

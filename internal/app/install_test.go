@@ -133,8 +133,60 @@ func TestLibraryOnlyLocalInstallS3S5S10S15(t *testing.T) {
 	}
 }
 
+func TestLibraryOnlyRejectsRenamedOriginal(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l)
+	old, renamed := filepath.Join(l.Home, "alpha"), filepath.Join(l.Home, "beta")
+	testkit.Write(t, filepath.Join(old, "SKILL.md"), skill("alpha"))
+	a := app.Open(l)
+	only := map[p.Host]p.ExposureLevel{}
+	a.PreviewSource(old)
+	a.ConfirmInstall(review(t, a, only).ID)
+	if v := a.Model().Preview; v.Result == nil {
+		t.Fatal(v)
+	}
+	file := filepath.Join(support(l), "registry.json")
+	prior := readFile(t, file)
+	if err := os.Rename(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	a = app.Open(l)
+	a.PreviewSource(renamed)
+	a.ConfirmInstall(review(t, a, only).ID)
+	m := a.Model()
+	if v := m.Preview; m.Blocked != nil || v == nil || v.Result != nil || v.Review != nil || v.Err == nil ||
+		!strings.Contains(v.Err.Error(), old) || !strings.Contains(v.Err.Error(), "移回登记位置") {
+		t.Fatalf("应指出原登记位置并允许重选，得到 %+v，受限错误 %v", v, m.Blocked)
+	}
+	if err := os.Rename(renamed, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	a.PreviewSource(renamed)
+	a.ConfirmInstall(review(t, a, only).ID)
+	m = a.Model()
+	if m.Preview.Result == nil || !slices.Equal(m.Preview.Result.Originals, []p.CanonicalPath{p.CanonicalPath(old)}) ||
+		m.Library.Count != 1 || len(m.Records.Originals) != 1 || !bytes.Equal(prior, readFile(t, file)) {
+		t.Fatal("恢复原位后别名应复用原登记", m.Preview, m.Records)
+	}
+	a.CancelPreview()
+	a.Search("说明 alpha")
+	groups := a.Model().Library.Groups
+	if len(groups) != 1 || len(groups[0].Rows) != 1 {
+		t.Fatal("搜索未定位恢复原位的原件", groups)
+	}
+	row := groups[0].Rows[0]
+	a.Read(row.RowID, "")
+	if r := a.Model().Reader; r.Err != nil || r.Text != skill("alpha") {
+		t.Fatal(r)
+	}
+	t.Log("拒绝从改名目录假入库，恢复原位后别名去重并能阅读", old)
+}
+
 func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
-	for _, change := range []string{"move", "replace", "asset", "link", "host", "entry", "registry", "migration"} {
+	for _, change := range []string{"move", "replace", "asset", "link", "host", "entry", "index", "registry", "migration"} {
 		t.Run(change, func(t *testing.T) {
 			l := testkit.New(t)
 			testkit.SourceHosts(t, l, "codex")
@@ -173,6 +225,8 @@ func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
 				}
 			case "entry":
 				testkit.Write(t, plan.Impact.Targets[0].Path, "occupied")
+			case "index":
+				testkit.Write(t, plan.Impact.Targets[0].IndexPath, "occupied")
 			case "registry":
 				testkit.Write(t, file, string(readFile(t, file))+"\n")
 			case "migration":
@@ -199,6 +253,14 @@ func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
 			if change == "entry" {
 				if string(readFile(t, plan.Impact.Targets[0].Path)) != "occupied" {
 					t.Fatal("覆盖已有入口")
+				}
+			} else if change == "index" {
+				target := plan.Impact.Targets[0]
+				if string(readFile(t, target.IndexPath)) != "occupied" {
+					t.Fatal("覆盖索引占位")
+				}
+				if _, err := os.Lstat(target.Path); !os.IsNotExist(err) {
+					t.Fatal("确认前索引变化仍写入入口", err)
 				}
 			} else if _, err := os.Stat(filepath.Join(l.Home, ".codex")); !os.IsNotExist(err) {
 				t.Fatal(err)
@@ -241,6 +303,7 @@ func TestInstallConflictAndRepairS8S12S13S14(t *testing.T) {
 	}
 	testkit.Write(t, index, "个人文件")
 	testkit.Write(t, rule, "个人正文\n")
+	plan = review(t, a, targets, ids[0])
 	a.ConfirmInstall(plan.ID)
 	v = a.Model().Preview
 	if v.Result == nil || len(v.Result.Readbacks) != 4 {

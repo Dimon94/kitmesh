@@ -79,34 +79,25 @@ func (s *Projection) Install(approved p.Impact, committed p.Records) []p.Readbac
 		group := byHost[host]
 		t := results[group[0]].Target
 		var wanted []indexRow
+		writeIndex := false
 		for _, i := range group {
-			if results[i].Target.Claim.Level == p.Indexed {
-				if !validIndexPath(rows[i].Path) {
-					fail(&results[i], &results[i].Index, rows[i].Path,
-						blocked(rows[i].Path, "技能路径无法写入索引。请重选不含制表符或换行的安装位置。"))
-				} else {
-					wanted = append(wanted, rows[i])
-					t = results[i].Target
-				}
+			target := results[i].Target
+			if target.Work.AddIndexRow {
+				wanted = append(wanted, rows[i])
+			}
+			if target.Work.AddIndexRow || len(target.Work.IndexFiles) > 0 {
+				t, writeIndex = target, true
 			}
 		}
-		var disk indexDisk
-		var err error
-		if len(wanted) != 0 {
-			disk, err = s.addIndexRows(t, wanted, committed)
-		} else {
-			disk, err = s.readIndex(t)
-			if err == nil {
-				err = verifyRows(disk, t, &committed)
-			}
+		disk, err := s.checkedIndex(t, committed)
+		if err == nil && writeIndex {
+			disk, err = s.addIndexRows(t, wanted, disk)
 		}
 		ruleDone := false
 		var ruleErr error
 		for _, i := range group {
 			r := &results[i]
-			if r.Index != p.VerificationFailed {
-				checkIndex(r, rows[i], disk, err)
-			}
+			checkIndex(r, rows[i], disk, err)
 			if r.Target.RulePath == "" {
 				continue
 			}
@@ -115,7 +106,11 @@ func (s *Projection) Install(approved p.Impact, committed p.Records) []p.Readbac
 				continue
 			}
 			if !ruleDone {
-				ruleErr = updateRule(r.Target)
+				if r.Target.Work.AppendRule {
+					ruleErr = updateRule(r.Target)
+				} else {
+					ruleErr = inspectRule(r.Target)
+				}
 				ruleDone = true
 			}
 			checkRule(r, ruleErr)
@@ -143,10 +138,19 @@ func (s *Projection) installTarget(t p.InstallTarget, records p.Records, profile
 	if err != nil || len(missing) == 0 {
 		return entry, err
 	}
+	for _, file := range missing {
+		if !slices.Contains(t.Work.EntryFiles, file.path) {
+			return entry, unconfirmedGap(file.path)
+		}
+	}
 	if err := installEntry(t.Path, missing); err != nil {
 		return entry, err
 	}
 	return entry, entryReadback(t, files)
+}
+
+func unconfirmedGap(path string) error {
+	return blocked(path, "此位置新增缺项。请重新预览后确认。")
 }
 
 func entryReadback(t p.InstallTarget, files entryFiles) error {
@@ -172,6 +176,8 @@ func checkIndex(r *p.Readback, row indexRow, disk indexDisk, err error) {
 		return
 	}
 	switch {
+	case !validIndexPath(row.Path):
+		err = invalidIndexPath(row.Path)
 	case len(disk.gaps) != 0:
 		err = blocked(disk.gaps[0].path, "缺少索引产物。请恢复后重新确认原目标。")
 	case !found || got != row:

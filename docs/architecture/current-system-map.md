@@ -18,7 +18,7 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 ## Go 桌面 MCP 个人配置
 
-主窗口在 MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`。该入口复用窗口传入的个人目录，独立于技能搜索和扫描。面板、公共窗口接线与各宿主新会话调用分别验收。
+repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
 
 - repo://internal/mcp/panel/ 按服务器 ID 和宿主展示期望分配、配置读回及未完成动作。编辑窗用 `definition.Render` 回填，用 `Convert` 切换表单和单台 JSON。界面保留当前输入、所见登记和确认。提交只走 `Panel.Submit`，重新核对走 `Reload`。
 - repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。表单与单定义 JSON 共用 repo://internal/mcp/definition/，保存一个 stdio、HTTP 或 SSE 分支。Library 在交付意图落盘前核对受影响宿主的表达能力。技能登记保持独立。

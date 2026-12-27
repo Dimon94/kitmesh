@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	s "github.com/egoist/mygo/style"
@@ -20,7 +21,7 @@ var (
 	muted      = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 )
 
-func mainWindow(a *app.App, icon *ui.Bitmap) {
+func mainWindow(a *app.App, loc p.Locations, icon *ui.Bitmap) {
 	light, dark := *ui.LightTheme(), *ui.DarkTheme()
 	light.Background, light.Surface, light.SurfaceHover = s.Hex("#f6f6f6"), s.Hex("#ffffff"), s.Hex("#f1f1f3")
 	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1c1c1e"), s.Hex("#28282b"), s.Hex("#353539")
@@ -34,16 +35,14 @@ func mainWindow(a *app.App, icon *ui.Bitmap) {
 	ui.Current().SetThemes(&light, &dark)
 	query := ui.NewSignal(ui.Untrack(a.Model).Query)
 	ui.Watch(query.Get, func(value, _ string) { a.Search(value) })
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(900), s.AlignSelf(s.Center), s.Padding(20, 24, 0), s.Gap(16)).Children(func() {
+	skills := func() {
 		ui.Row().Style(line).Children(func() {
-			ui.Image(icon).Style(s.Width(32), s.Height(32))
-			ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
-			ui.Box().Style(s.Grow(1))
 			ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
 				search := ui.SearchField(query).Placeholder("搜索名称、简介或仓库").Label("搜索个人技能").Key("lookup").
 					Style(s.Width(340), s.MinWidth(160), s.Height(34)).Disabled(func() bool { return a.Model().Loading })
 				ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 			})
+			ui.Box().Style(s.Grow(1))
 			ui.Button("↻  重新扫描").Key("scan").Label("重新扫描").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
 		})
 		ui.Show(func() bool { return a.Model().Loading }, func() {
@@ -55,6 +54,17 @@ func mainWindow(a *app.App, icon *ui.Bitmap) {
 				})
 			}, func() { library(a) })
 		})
+	}
+	page := ui.NewSignal(0)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(900), s.AlignSelf(s.Center), s.Padding(20, 24, 0), s.Gap(16)).Children(func() {
+		ui.Row().Style(line).Children(func() {
+			ui.Image(icon).Style(s.Width(32), s.Height(32))
+			ui.Text("KitMesh").Style(s.FontWeight(s.Bold), s.FontSize(17))
+			tabs := ui.Tabs(page, "技能", "MCP")
+			tabs.Choice(0).Key("nav-skills")
+			tabs.Choice(1).Key("nav-mcp")
+		})
+		ui.TabPanels(page, skills, func() { panel.View(loc) }).Style(s.Gap(16))
 	})
 }
 

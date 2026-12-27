@@ -30,10 +30,11 @@ func main() {
 	mygo.App.SetName("KitMesh")
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
-		a := app.Open(personal.Locations{Home: home, ConfigDir: config})
+		loc := personal.Locations{Home: home, ConfigDir: config}
+		a := app.Open(loc)
 		mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 940, Height: 720, MinWidth: 540, MinHeight: 360,
-			Content: ui.View(func() { mainWindow(a, icon) }),
+			Content: ui.View(func() { mainWindow(a, loc, icon) }),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {

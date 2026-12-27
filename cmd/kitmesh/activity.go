@@ -168,7 +168,7 @@ func currentSkill(a *app.App) {
 				ui.Button("收起").Key("close-current").OnClick(a.CloseLocation)
 			})
 			readable(mappingTarget(loc.Skill.ID))
-			if len(loc.Skill.Checkouts) > 0 {
+			if loc.IsCheckout {
 				ui.Show(func() bool { return a.Model().ByRoot[loc.Root].Facts.Dirty }, func() {
 					ui.Text("有本地修改。请先处理本地修改，再检查更新。").Role(ui.RoleStatus)
 				})

@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -47,7 +48,7 @@ func scanSource(home, path string, local bool) p.ScanResult {
 	if tree != "" && (local || tree != root.Path) {
 		return sourceFailure(path, localGitReason)
 	}
-	s := scan{sourceRoot: dir, worktrees: make(map[string]bool)}
+	s := scan{ctx: context.Background(), sourceRoot: dir, worktrees: make(map[string]bool)}
 	r := rootScan{scan: &s, root: p.PersonalRoot{Path: dir}, seen: make(map[p.FileID]bool)}
 	r.visit(dir, os.ModeDir, "", 0)
 	if len(s.Issues) != 0 {

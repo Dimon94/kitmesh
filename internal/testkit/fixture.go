@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +46,15 @@ func Repository(t testing.TB, root, origin string) {
 
 func Git(t testing.TB, root string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	out, err := gitCommand(t.Context(), root, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v (%s): %v\n%s", args, root, err, out)
+	}
+	return string(out)
+}
+
+func gitCommand(ctx context.Context, root string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = root
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -53,9 +62,5 @@ func Git(t testing.TB, root string, args ...string) string {
 		"GIT_AUTHOR_NAME=KitMesh", "GIT_AUTHOR_EMAIL=test@example.invalid",
 		"GIT_COMMITTER_NAME=KitMesh", "GIT_COMMITTER_EMAIL=test@example.invalid",
 	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v (%s): %v\n%s", args, root, err, out)
-	}
-	return string(out)
+	return cmd
 }

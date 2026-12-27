@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -32,9 +33,27 @@ func main() {
 	mygo.App.WhenReady(func() {
 		loc := personal.Locations{Home: home, ConfigDir: config}
 		a := app.Open(loc)
-		mygo.NewWindow(mygo.WindowOptions{
+		var window *mygo.Window
+		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 940, Height: 720, MinWidth: 540, MinHeight: 360,
-			Content: ui.View(func() { mainWindow(a, loc, icon) }),
+			Content: ui.View(func() {
+				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
+				mainWindow(a, loc, icon)
+			}),
+		})
+		window.OnShow(a.WindowOpened)
+		window.OnHide(a.WindowClosed)
+		window.OnClosed(a.WindowClosed)
+		tray := attachDesktop(a, window)
+		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+			a.TerminateInFlight()
+			if tray != nil {
+				tray.Destroy()
+			}
+			// Windows 会话结束时 MyGo 已销毁窗口，仍须通知原生消息循环退出。
+			if runtime.GOOS == "windows" && e.SessionEnding {
+				mygo.App.Quit()
+			}
 		})
 	})
 	if err := mygo.App.Run(); err != nil {

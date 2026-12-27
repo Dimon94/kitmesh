@@ -19,7 +19,15 @@ const (
 	Failed   ScanOutcome = "failed"
 )
 
+// Project 的键是实际工作区。Representative 只选择浏览和搜索的展示位置。
+type Project struct {
+	Representative CanonicalPath
+	Manual         bool
+	Hosts          []Host
+}
+
 type ScanResult struct {
+	Projects  map[CanonicalPath]Project
 	Outcome   ScanOutcome
 	Roots     []RootReport
 	Entries   []Entry
@@ -41,6 +49,7 @@ type Issue struct {
 type FileID string
 
 type Entry struct {
+	Workspace               CanonicalPath
 	Root                    string
 	AsFound                 string
 	Dir                     CanonicalPath
@@ -64,6 +73,8 @@ type Projection struct {
 type Worktree struct {
 	Root   CanonicalPath
 	Origin string
+	// 读取失败时不能将空 Origin 解释为未配置 origin。
+	OriginUnreadable bool
 }
 
 type Document struct {

@@ -223,6 +223,9 @@ func TestS7DanglingHistoryLink(t *testing.T) {
 	if err := a.RecordMapping(event); err == nil || !strings.Contains(err.Error(), "操作记录未保存") {
 		t.Errorf("失联链接应拒绝追加，读到 %v", err)
 	}
+	if err := a.ClearHistory(); err == nil || !strings.Contains(err.Error(), "未能确认清空操作记录") || !strings.Contains(err.Error(), path) {
+		t.Errorf("失联链接应拒绝清空并报告位置 %s，读到 %v", path, err)
+	}
 	if got, err := os.Readlink(path); err != nil || got != target {
 		t.Errorf("历史链接应保留 %q，读到 %q，%v", target, got, err)
 	}

@@ -220,7 +220,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		}
 		return empty, err
 	}
-	r.known = data
+	r.known, r.observations = data, records.Observations
 	return records, nil
 }
 

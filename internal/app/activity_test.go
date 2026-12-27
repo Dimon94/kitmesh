@@ -241,3 +241,31 @@ func TestActivityS16S17S18S19(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityUninstallAfterRegistryDrift(t *testing.T) {
+	l := testkit.New(t)
+	marker := piMarker(l)
+	testkit.Write(t, marker, piSource)
+	a := Open(l)
+	a.ToggleResidue()
+	if !a.Model().CanUninstall() {
+		t.Fatal("有效登记无法卸载已披露的旧扩展")
+	}
+	path := activityFile(l, "registry.json")
+	testkit.Write(t, path, "{")
+	if err := a.AddProject(t.TempDir()); err == nil || !strings.Contains(err.Error(), "外部更改") {
+		t.Fatal(err)
+	}
+	a.UninstallLegacyPi()
+	a.RecheckResidue()
+	m := a.Model()
+	if m.CanUninstall() || !m.Residue.NeedsReload() || readActivityFile(t, marker) != piSource || readActivityFile(t, path) != "{" {
+		t.Fatal("登记拒写后仍可卸载或未提示重读")
+	}
+	testkit.Write(t, path, `{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}`)
+	a.Rescan()
+	a.ToggleResidue()
+	if !a.Model().CanUninstall() {
+		t.Fatal("重新读取有效登记后未恢复卸载入口")
+	}
+}

@@ -99,7 +99,11 @@ func maintenance(a *app.App) {
 						}
 					}
 					if len(r.VerifiedPiArtifacts) > 0 {
-						ui.Text("Pi · 可卸载旧扩展").Style(s.FontWeight(s.Semibold))
+						if r.NeedsReload() {
+							ui.Text("登记已失效，旧扩展已保留。请重新扫描以读取登记。").Role(ui.RoleAlert)
+						} else {
+							ui.Text("Pi · 可卸载旧扩展").Style(s.FontWeight(s.Semibold))
+						}
 						ui.Text(fmt.Sprintf("已核实以下 %d 个文件由旧版 KitMesh 独占。卸载会移除这些文件。", len(r.VerifiedPiArtifacts)))
 						for _, f := range r.VerifiedPiArtifacts {
 							readable(f.Path)

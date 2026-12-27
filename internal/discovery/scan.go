@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/pathmatch"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -29,6 +31,7 @@ func Roots(home string) personal.PersonalRoots {
 }
 
 type scan struct {
+	ctx context.Context
 	personal.ScanResult
 	worktrees  map[string]bool
 	sourceRoot string
@@ -37,7 +40,11 @@ type scan struct {
 // Scan 按个人根分别去重。登记原件只读所选目录，投影标记不扩大扫描范围。
 // 默认根缺失只记入 Roots。存在问题时，有可读入口为 Partial，否则为 Failed。
 func Scan(roots personal.PersonalRoots, originals []personal.Original) personal.ScanResult {
-	s := scan{worktrees: make(map[string]bool)}
+	return ScanContext(context.Background(), roots, originals)
+}
+
+func ScanContext(ctx context.Context, roots personal.PersonalRoots, originals []personal.Original) personal.ScanResult {
+	s := scan{ctx: ctx, worktrees: make(map[string]bool)}
 	readable := false
 	for _, root := range roots {
 		info, err := os.Lstat(root.Path)
@@ -86,6 +93,9 @@ type rootScan struct {
 }
 
 func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) bool {
+	if r.ctx.Err() != nil {
+		return false
+	}
 	isLink := mode&os.ModeSymlink != 0
 	if isLink && r.sourceRoot != "" {
 		if err := sourceLink(path, r.sourceRoot); err != nil {
@@ -279,16 +289,18 @@ func (s *scan) recordWorktree(dir string) {
 		return
 	}
 	s.worktrees[dir] = true
-	out, err := localGit(dir, "config", "--local", "--get", "remote.origin.url")
+	out, err := localGit(s.ctx, dir, "config", "--local", "--get", "remote.origin.url")
+	tree := personal.Worktree{Root: personal.CanonicalPath(dir), Origin: strings.TrimSpace(string(out))}
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
 		s.issue(dir, fmt.Sprintf("本地 Git 来源读取失败。请检查工作树后重新扫描。%v", err))
+		tree.OriginUnreadable = true
 	}
-	s.Worktrees = append(s.Worktrees, personal.Worktree{Root: personal.CanonicalPath(dir), Origin: strings.TrimSpace(string(out))})
+	s.Worktrees = append(s.Worktrees, tree)
 }
 
-func localGit(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+func localGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := git.CommandContext(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}
 	return cmd.Output()

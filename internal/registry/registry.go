@@ -22,6 +22,7 @@ type Registry struct {
 	path            string
 	loaded          bool
 	known           []byte
+	observations    map[personal.CanonicalPath]personal.Observation
 	restricted      os.FileInfo
 	failedResetPath string
 	replace         func(from, to string) (bool, error)
@@ -64,7 +65,7 @@ func (e *LoadError) Error() string {
 func (r *Registry) Load() (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.loaded, r.known, r.restricted = false, nil, nil
+	r.loaded, r.known, r.restricted, r.observations = false, nil, nil, nil
 	data, info, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
@@ -87,8 +88,23 @@ func (r *Registry) Load() (personal.Records, error) {
 			return personal.Records{}, err
 		}
 	}
-	r.known, r.loaded, r.failedResetPath = data, true, ""
+	r.known, r.loaded, r.failedResetPath, r.observations = data, true, "", records.Observations
 	return records, nil
+}
+
+// Ready 只读取本实例的写入依据。发现登记漂移后，须重新 Load 才能恢复。
+func (r *Registry) Ready() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.loaded
+}
+
+// Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
+func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	value, ok := r.observations[root]
+	return value, ok
 }
 
 func (r *Registry) read() ([]byte, os.FileInfo, error) {

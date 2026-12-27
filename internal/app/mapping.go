@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -36,7 +37,7 @@ func (a *App) commitMapping(event audit.MappingEvent) error {
 	change := registry.RemoveMapping(path, target)
 	if event.Outcome == audit.MappingCreated {
 		if _, claimed := m.Records.Mappings[path]; !claimed {
-			current := a.scan(m.Records, nil).Catalog
+			current := a.scan(context.Background(), func() (p.Records, error) { return m.Records, nil }).Catalog
 			if !slices.ContainsFunc(current.BindableCopies, func(i p.Installation) bool { return i.Dir == path }) {
 				return fmt.Errorf("安装位置 %s 已不可用。请核对复制目录后重新读取。", path)
 			}
@@ -54,21 +55,9 @@ func (a *App) commitMapping(event audit.MappingEvent) error {
 		return fmt.Errorf("%s 的来源映射未能确认保存。请重新读取后核对。%w", path, err)
 	}
 	receipt := &MappingReceipt{MappingEvent: event, HistoryError: a.audit.RecordMapping(event)}
-	// 映射重扫不取回上游。保留最近一次核对的本地差异，后续检查回传仍可替换它。
-	if m.Summary != nil || len(m.Copies) > 0 {
-		a.afterScan = append(a.afterScan, func() {
-			next := a.model.Peek()
-			if next.CheckBlocked == "" {
-				next.Summary, next.HistoryError = m.Summary, m.HistoryError
-				next.Copies = m.Copies
-				a.model.Set(next)
-			}
-		})
-	}
-	a.refresh(func() Scan {
-		next := a.scan(records, nil)
+	a.refresh(func() (p.Records, error) { return records, nil }, func(next *Scan, view *CheckView) {
 		next.Mapping = receipt
-		return next
+		view.reuseCheck(*next, m.CheckView)
 	})
 	return nil
 }

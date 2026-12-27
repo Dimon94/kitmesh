@@ -9,8 +9,9 @@ import (
 
 type Residue struct {
 	legacyresidue.Report
-	Open    bool
-	Failure *legacyresidue.UninstallError
+	Open          bool
+	Failure       *legacyresidue.UninstallError
+	registryReady func() bool
 }
 
 func (m SkillReadModel) CanReset() bool {
@@ -37,7 +38,7 @@ func (a *App) ResetRegistry(confirmed bool) {
 		m.Preserved, m.ResetError = a.registry.Reset(true)
 		if m.ResetError == nil {
 			a.model.Set(m)
-			a.refresh(func() Scan { return a.scan(a.registry.Load()) })
+			a.refresh(a.registry.Load, nil)
 			return
 		}
 	}
@@ -50,6 +51,7 @@ func (a *App) ToggleResidue() {
 		return
 	}
 	m.Residue.Open = !m.Residue.Open
+	m.Residue.registryReady = a.registry.Ready
 	a.model.Set(m)
 }
 
@@ -59,22 +61,29 @@ func (a *App) RecheckResidue() {
 		return
 	}
 	report := legacyresidue.Inspect(a.locations.Home)
-	m.Residue = Residue{Report: report, Open: !report.Empty()}
+	m.Residue.Report, m.Residue.Open, m.Residue.Failure = report, !report.Empty(), nil
 	a.model.Set(m)
 }
 
+func (r Residue) NeedsReload() bool {
+	return r.Open && !r.registryReady()
+}
+
 func (m SkillReadModel) CanUninstall() bool {
-	return m.Residue.Open && len(m.Residue.VerifiedPiArtifacts) > 0 && !m.Loading && m.Blocked == nil && m.Progress == nil && m.Reader == nil && m.Activity == nil
+	return m.Residue.Open && len(m.Residue.VerifiedPiArtifacts) > 0 &&
+		!m.Loading && m.Blocked == nil && m.Progress == nil && m.Reader == nil && m.Activity == nil &&
+		!m.Residue.NeedsReload()
 }
 
 // UninstallLegacyPi 原样交回展开时披露的文件身份，不接受路径或从历史恢复范围。
 func (a *App) UninstallLegacyPi() {
 	m := a.model.Peek()
 	if !m.CanUninstall() {
+		a.model.Set(m)
 		return
 	}
 	report, err := legacyresidue.UninstallLegacyPi(a.locations.Home, m.Residue.VerifiedPiArtifacts)
-	m.Residue = Residue{Report: report, Open: !report.Empty() || err != nil}
+	m.Residue.Report, m.Residue.Open, m.Residue.Failure = report, !report.Empty() || err != nil, nil
 	errors.As(err, &m.Residue.Failure)
 	a.model.Set(m)
 }

@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -46,6 +47,10 @@ var projectFolders = map[string][]p.Host{
 
 // ScanProjects 只从本轮宿主记录和已加载的手动根发现项目。先保留全部实际入口，再选展示代表。
 func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
+	return ScanProjectsContext(context.Background(), home, manual)
+}
+
+func ScanProjectsContext(ctx context.Context, home string, manual []p.RegisteredRoot) ProjectScan {
 	var result ProjectScan
 	candidates := make(map[p.CanonicalPath]p.Project)
 	result.readHosts(home, candidates)
@@ -63,7 +68,7 @@ func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
 		project.Manual = true
 		candidates[root.Path] = project
 	}
-	s := scan{ScanResult: result.ScanResult, worktrees: make(map[string]bool)}
+	s := scan{ctx: ctx, ScanResult: result.ScanResult, worktrees: make(map[string]bool)}
 	folders := slices.Sorted(maps.Keys(projectFolders))
 	for _, workspace := range slices.Sorted(maps.Keys(candidates)) {
 		r := rootScan{scan: &s, workspace: workspace, projects: candidates, warnings: &result.Warnings, home: home}
@@ -179,7 +184,7 @@ func (s *scan) selectProjects(candidates map[p.CanonicalPath]p.Project) {
 		if root != "" {
 			common, ok := commonDirs[root]
 			if !ok {
-				out, err := localGit(string(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+				out, err := localGit(s.ctx, string(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
 				if err == nil {
 					common, err = filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
 				}

@@ -245,7 +245,7 @@ func (a *App) ConfirmInstall(id PreviewID) {
 func (a *App) install(ctx context.Context, v *SourcePreview, plan InstallReview, scan Scan) bool {
 	plan.ID = 0
 	if len(v.Targets) > 0 {
-		scan.Catalog = a.scan(scan.Records, nil).Catalog
+		scan.Catalog = a.scan(ctx, func() (p.Records, error) { return scan.Records, nil }).Catalog
 	}
 	err := a.verifySelection(ctx, v, &plan, scan)
 	if err == nil && v.stage != nil {

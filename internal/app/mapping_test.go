@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/audit"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
@@ -140,7 +141,19 @@ func TestMappingRootAndLegacyS3S8(t *testing.T) {
 	doc["extra"] = "保留"
 	writeJSON(t, reg, doc)
 	history := filepath.Join(support(l), "audit-history.json")
-	testkit.Write(t, history, `{"schemaVersion":1,"records":[{"action":"check-run","outcome":"complete"},{"outcome":"created","id":"legacy"}]}`)
+	testkit.Write(t, history, `{"schemaVersion":1,"records":[{"id":"legacy","recordedAt":"2026-08-25T00:00:00Z","outcome":"created","installationCanonicalPath":"/installation","target":{"skillSourceKey":"github.com/Owner/repo","repositoryRelativePath":"skills/example"}}]}`)
+	log := audit.New(l)
+	requireMapping(t, log.RecordCheckRun(p.Summary{Outcome: p.RunPartial, Succeeded: 2, Failed: 1, Skipped: 4}))
+	old, err := log.History()
+	requireMapping(t, err)
+	if len(old.Items) != 2 {
+		t.Fatal(old)
+	}
+	check, legacy := old.Items[0], old.Items[1]
+	if check.Action != "check-run" || check.Outcome != "partial" || check.Scope == nil || *check.Scope != (audit.CheckRunScope{Checkable: 3, Succeeded: 2, Failed: 1, Skipped: 4}) ||
+		legacy.ID != "legacy" || legacy.Action != "source-mapping" || legacy.Outcome != "created" || legacy.Path != "/installation" || legacy.Target != (p.SkillID{Source: "github.com/Owner/repo", RelativeDir: "skills/example"}) {
+		t.Fatal(old)
+	}
 	a := app.Open(l)
 	root := p.SkillID{Source: "example.invalid/org/tools"}
 	requireMapping(t, a.CreateMapping(first, root))
@@ -163,9 +176,21 @@ func TestMappingRootAndLegacyS3S8(t *testing.T) {
 		t.Fatal("移除缺项产生写入")
 	}
 	m = app.Open(l).Model()
-	if m.Records.SchemaVersion != 1 || len(m.Records.ProjectRoots) != 1 || !strings.Contains(before[reg], "保留") || !strings.Contains(before[history], "legacy") || !strings.Contains(before[history], "check-run") || len(mappingHistory(t, l)) != 2 {
-		t.Fatal(m.Records, before[history])
+	if m.Records.SchemaVersion != 1 || len(m.Records.ProjectRoots) != 1 || !strings.Contains(before[reg], "保留") {
+		t.Fatal(m.Records)
 	}
+	got, err := audit.New(l).History()
+	requireMapping(t, err)
+	if len(got.Items) != 4 || !reflect.DeepEqual(got.Items[2:], old.Items) {
+		t.Fatal(got)
+	}
+	for i, want := range []string{"deleted", "created"} {
+		item := got.Items[i]
+		if item.Action != "source-mapping" || item.Outcome != want || item.Path != first || item.Target != root {
+			t.Fatal(item)
+		}
+	}
+	t.Logf("重开读回 %s、%s，保留旧检查 %+v 和旧映射 %+v", got.Items[0].Outcome, got.Items[1].Outcome, check.Scope, legacy)
 }
 
 func TestMappingRevalidateS4S5(t *testing.T) {
@@ -395,5 +420,23 @@ func TestMappingUnconfirmedS9(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(support(l), "audit-history.json")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestLocateMappedProjectUsesSource(t *testing.T) {
+	l, _, _, target := mappingPair(t)
+	project := filepath.Join(l.Home, "project")
+	copyDir := filepath.Join(project, ".claude/skills/local")
+	testkit.Write(t, filepath.Join(copyDir, "SKILL.md"), skill("local"))
+	root := string(target.Source)
+	testkit.Write(t, filepath.Join(root, "README"), "本地修改")
+	a := app.Open(l)
+	requireMapping(t, a.AddProject(project))
+	requireMapping(t, a.CreateMapping(p.CanonicalPath(copyDir), target))
+	a.OpenHistory()
+	a.LocateSkill(a.Model().Activity.Selected)
+	m := a.Model()
+	if m.Located == nil || m.Located.Root != p.CanonicalPath(root) || string(m.Located.Skill.Dir) != filepath.Join(root, target.RelativeDir) || !m.ByRoot[m.Located.Root].Facts.Dirty {
+		t.Fatal(m.Located, m.Activity)
 	}
 }

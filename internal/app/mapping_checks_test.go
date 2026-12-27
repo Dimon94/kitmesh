@@ -2,38 +2,47 @@ package app
 
 import (
 	"context"
-	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
+	"github.com/Dimon94/kitmesh/internal/audit"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMappingKeepsCopyFindingsS11(t *testing.T) {
 	l := testkit.New(t)
-	support := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
-	const body = "---\nname: demo\ndescription: demo\n---\n正文\n"
-	dir := filepath.Join(support, "Sources/97FC440B-5760-45BC-B13D-EC43B70090B3/demo")
+	_, h := managedCopy(t, l)
+	h.Repository = "Demo/Tools"
 	install := filepath.Join(l.Home, ".codex/skills/other")
-	for _, path := range []string{dir, install} {
-		testkit.Write(t, filepath.Join(path, "SKILL.md"), body)
-	}
-	testkit.Write(t, filepath.Join(dir, "asset"), "本地修改")
-	repo := filepath.Join(l.Home, "repo")
-	testkit.Write(t, filepath.Join(repo, "SKILL.md"), body)
-	testkit.Write(t, filepath.Join(repo, "asset"), "原件")
-	testkit.Repository(t, repo, "")
-	rev := func(ref string) string { return strings.TrimSpace(testkit.Git(t, repo, "rev-parse", ref)) }
-	v := p.TreeVersion{Commit: rev("HEAD"), Tree: rev("HEAD^{tree}")}
-	testkit.Write(t, filepath.Join(support, "registry.json"), fmt.Sprintf(`{"schemaVersion":3,"projectScanRoots":[{"canonicalPath":%q,"asFoundPath":%q}],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[],"managedSkills":[{"skillSourceKey":%q,"repositoryRelativePath":"","upstreamCheckoutCanonicalPath":%q,"directorySlug":"demo","githubUpstream":{"repository":"Demo/Tools","file":"SKILL.md","revision":%q,"historical":true,"matchesContent":true}}]}`, dir, dir, dir, dir, v.Commit))
+	testkit.Write(t, filepath.Join(install, "SKILL.md"), "---\nname: other\ndescription: 本地\n---\n")
 	a := Open(l)
-	h := p.History{Repository: "Demo/Tools", Current: map[string]p.TreeVersion{"": v}, Previous: map[string][]p.TreeVersion{"": {v}}}
+	record := a.Model().Records.Managed[0]
 	calls := 0
 	a.history = func(context.Context, string) (p.History, error) { calls++; return h, nil }
 	a.WindowOpened()
+	a.CheckNow()
+	if got := a.Model().Copies; len(got) != 1 || got[0].State != p.CopyUpdateAvailable {
+		t.Fatal(got)
+	}
+	a.DismissCheckSummary()
+	asset := filepath.Join(string(record.CheckoutRoot), "extra")
+	for i, op := range []func(p.CanonicalPath, p.SkillID) error{a.CreateMapping, a.RemoveMapping} {
+		testkit.Write(t, asset, []string{"本地修改", "附带文件"}[i])
+		if err := op(p.CanonicalPath(install), record.ID); err != nil {
+			t.Fatal(err)
+		}
+		m := a.Model()
+		want := []p.CopyState{p.CopyModified, p.CopyCurrent}[i]
+		if calls != 1 || m.Summary != nil || len(m.Copies) != 1 || m.Copies[0].State != want || m.Copies[0].Base != (p.TreeVersion{}) || m.Copies[0].Tip != (p.TreeVersion{}) {
+			t.Fatal(calls, m.CheckView)
+		}
+		t.Logf("检查后改动资源，映射后重核为 %s，历史取回 %d 次", m.Copies[0].State, calls)
+	}
+	testkit.Write(t, asset, "本地修改")
 	for i, state := range []p.CopyState{p.CopyModified, p.CopyDeleted} {
 		a.CheckNow()
 		got := a.Model().Copies
@@ -41,10 +50,10 @@ func TestMappingKeepsCopyFindingsS11(t *testing.T) {
 			t.Fatal(got)
 		}
 		for _, op := range []func(p.CanonicalPath, p.SkillID) error{a.CreateMapping, a.RemoveMapping} {
-			if err := op(p.CanonicalPath(install), p.SkillID{Source: p.SourceKey(dir)}); err != nil {
+			if err := op(p.CanonicalPath(install), record.ID); err != nil {
 				t.Fatal(err)
 			}
-			if calls != i+1 || a.Model().Summary == nil || !slices.Equal(a.Model().Copies, got) {
+			if calls != i+2 || a.Model().Summary == nil || !slices.Equal(a.Model().Copies, got) {
 				t.Fatal(calls, a.Model().Copies)
 			}
 		}
@@ -85,5 +94,53 @@ func TestMappingDuringCheckS8S11(t *testing.T) {
 	reopened := Open(f.Locations).Model()
 	if len(reopened.Records.Mappings) != 0 || len(reopened.Records.Observations) != 2 || len(tr.Events()) != 4 {
 		t.Fatal(reopened, tr.Events())
+	}
+}
+
+func TestMappingReceiptAtScanCompletionS10(t *testing.T) {
+	l := testkit.New(t)
+	dir := filepath.Join(l.Home, ".codex/skills/local")
+	source := filepath.Join(l.Home, ".agents/skills/source")
+	for _, path := range []string{dir, source} {
+		testkit.Write(t, filepath.Join(path, "SKILL.md"), "---\nname: local\ndescription: 本地\n---\n")
+	}
+	testkit.Repository(t, source, "")
+	a := Open(l)
+	wait := desktop(t, a)
+	if err := os.MkdirAll(filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "audit-history.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.WindowOpened()
+	a.CheckNow()
+	wait(finished)
+	checked := a.Model()
+	if checked.HistoryError == nil {
+		t.Fatal("检查历史写入应失败")
+	}
+	var published *MappingReceipt
+	ui.Watch(func() bool { return a.Model().Loading }, func(loading, wasLoading bool) {
+		if wasLoading && !loading {
+			published = a.Model().Mapping
+		}
+	})
+	path, target := p.CanonicalPath(dir), p.SkillID{Source: p.SourceKey(source)}
+	for i, op := range []func(p.CanonicalPath, p.SkillID) error{a.CreateMapping, a.RemoveMapping} {
+		if err := op(path, target); err != nil {
+			t.Fatal(err)
+		}
+		wait(func(m SkillReadModel) bool { return !m.Loading })
+		want := []audit.MappingOutcome{audit.MappingCreated, audit.MappingDeleted}[i]
+		if published == nil || published.Outcome != want || published.Path != path || published.Target != target || published.HistoryError == nil {
+			t.Fatal(published)
+		}
+		if m := a.Model(); m.Summary != checked.Summary || m.HistoryError != checked.HistoryError || m.HistoryError == published.HistoryError {
+			t.Fatal(m.CheckView, published)
+		}
+		t.Logf("首次发布 %s，%v", published.Outcome, published.HistoryError)
+	}
+	a.Rescan()
+	wait(func(m SkillReadModel) bool { return !m.Loading })
+	if published != nil {
+		t.Fatal("普通重扫重放映射回执", published)
 	}
 }

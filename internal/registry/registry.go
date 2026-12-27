@@ -16,11 +16,12 @@ import (
 )
 
 type Registry struct {
-	mu      sync.Mutex
-	path    string
-	loaded  bool
-	known   []byte
-	replace func(from, to string) (bool, error)
+	mu           sync.Mutex
+	path         string
+	loaded       bool
+	known        []byte
+	observations map[personal.CanonicalPath]personal.Observation
+	replace      func(from, to string) (bool, error)
 }
 
 var _ personal.Registry = (*Registry)(nil)
@@ -60,7 +61,7 @@ func (e *LoadError) Error() string {
 func (r *Registry) Load() (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.loaded = false
+	r.loaded, r.observations = false, nil
 	data, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
@@ -76,8 +77,16 @@ func (r *Registry) Load() (personal.Records, error) {
 			return personal.Records{}, err
 		}
 	}
-	r.known, r.loaded = data, true
+	r.known, r.loaded, r.observations = data, true, records.Observations
 	return records, nil
+}
+
+// Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
+func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	value, ok := r.observations[root]
+	return value, ok
 }
 
 func (r *Registry) read() ([]byte, error) {

@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/Dimon94/kitmesh/internal/audit"
 	"github.com/Dimon94/kitmesh/internal/discovery"
+	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/identity"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
@@ -32,10 +36,12 @@ type Scan struct {
 	Issues   []p.Issue
 	Catalog  p.Catalog
 	Projects discovery.ProjectScan
+	evidence p.LocalEvidence
 }
 
 type SkillReadModel struct {
 	Scan
+	CheckView
 	Loading bool
 	Scope   Scope
 	Query   string
@@ -60,29 +66,46 @@ type Selection struct {
 }
 
 type App struct {
-	locations p.Locations
-	registry  *registry.Registry
-	model     ui.Signal[SkillReadModel]
-	expanded  []p.GroupID
+	locations                        p.Locations
+	registry                         *registry.Registry
+	model                            ui.Signal[SkillReadModel]
+	expanded                         []p.GroupID
+	git                              *git.Git
+	audit                            *audit.Audit
+	fetch                            p.Fetch
+	history                          p.ReadHistory
+	post                             func(func())
+	now                              func() time.Time
+	windowOpen, pendingOpen, exiting bool
+	inFlight, scanning               *operation
+	afterScan                        []func()
 }
 
 func Open(locations p.Locations) *App {
-	a := &App{locations: locations, registry: registry.New(locations)}
+	g := git.New(locations)
+	a := &App{
+		locations: locations, registry: registry.New(locations),
+		git: g, audit: audit.New(locations), fetch: g.Fetch, history: g.History, now: time.Now,
+	}
+	if mygo.App.IsReady() {
+		a.post = mygo.App.WhenReady
+	}
 	a.Rescan()
 	return a
 }
 
 func (a *App) Model() SkillReadModel { return a.model.Get() }
 
-func (a *App) scan(records p.Records, err error) Scan {
+func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
+	records, err := load()
 	if err != nil {
 		return Scan{Blocked: err}
 	}
 	locations := a.locations
-	projects := discovery.ScanProjects(locations.Home, records.ProjectRoots)
-	personal := discovery.Scan(discovery.Roots(locations.Home), records.Originals)
+	projects := discovery.ScanProjectsContext(ctx, locations.Home, records.ProjectRoots)
+	personal := discovery.ScanContext(ctx, discovery.Roots(locations.Home), records.Originals)
 	result := projects.WithPersonal(personal)
-	evidence := identity.ReadEvidence(locations, result, records)
+	evidence := identity.ReadEvidenceContext(ctx, locations, result, records)
 	catalog := identity.Resolve(result, records, evidence)
 	issues := append(personal.Issues, evidence.Issues...)
 	for path, mapping := range catalog.Mappings {
@@ -90,7 +113,7 @@ func (a *App) scan(records p.Records, err error) Scan {
 			issues = append(issues, p.Issue{Path: string(path), Reason: mapping.Reason})
 		}
 	}
-	return Scan{Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects}
+	return Scan{Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
@@ -99,7 +122,7 @@ func (a *App) Rescan() {
 	if m.Loading || m.Reader != nil {
 		return
 	}
-	a.refresh(func() Scan { return a.scan(a.registry.Load()) })
+	a.refresh(a.registry.Load, nil)
 }
 
 func (a *App) AddProject(path string) error {
@@ -123,27 +146,58 @@ func (a *App) commitProject(change registry.Change) error {
 	if err != nil {
 		return err
 	}
-	a.refresh(func() Scan { return a.scan(records, nil) })
+	a.refresh(func() (p.Records, error) { return records, nil }, nil)
 	return nil
 }
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
-func (a *App) refresh(scan func() Scan) {
-	publish := func(next Scan) {
-		m := a.model.Peek()
-		m.Loading, m.Scan = false, next
-		a.publish(m)
+func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
+	read := func(ctx context.Context) (Scan, CheckView) {
+		next := a.scan(ctx, load)
+		view := a.inspect(ctx, next)
+		if prepare != nil && ctx.Err() == nil {
+			prepare(&next, &view)
+		}
+		return next, view
 	}
-	if !mygo.App.IsReady() {
-		publish(scan())
+	publish := func(next Scan, view CheckView) {
+		if a.exiting {
+			return
+		}
+		m := a.model.Peek()
+		if a.inFlight != nil {
+			a.inFlight.rescanned = true
+			view.resumeCheck(next, m)
+		}
+		m.Loading, m.Scan = false, next
+		m.CheckView = view
+		a.publish(m)
+		for _, publish := range a.afterScan {
+			publish()
+		}
+		a.afterScan = nil
+		a.checkOnOpen()
+	}
+	if a.post == nil {
+		publish(read(context.Background()))
 		return
 	}
 	m := a.model.Peek()
 	m.Loading = true
 	a.model.Set(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	op := &operation{cancel: cancel, done: make(chan struct{})}
+	a.scanning = op
 	go func() {
-		next := scan()
-		mygo.App.WhenReady(func() { publish(next) })
+		defer close(op.done)
+		defer cancel()
+		next, view := read(ctx)
+		if ctx.Err() == nil {
+			a.post(func() {
+				a.scanning = nil
+				publish(next, view)
+			})
+		}
 	}()
 }
 

@@ -212,7 +212,6 @@ def run(scenario, unfocused):
             check_fixture(home, env)
         else:
             fixture(home, env)
-        # 扫描器只传 PATH 给 Git。开启真实 Git 的跟踪，保留原命令、输出和退出码。
         git = home / "git"
         git.write_text(f'#!/bin/sh\nGIT_TRACE={shlex.quote(str(home / "git.log"))} exec {shlex.quote(shutil.which("git"))} "$@"\n')
         git.chmod(0o700)

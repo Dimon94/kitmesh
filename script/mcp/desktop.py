@@ -72,7 +72,7 @@ class Desktop:
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             sock = self.connections.enter_context(connect(self.process, address))
             self.stream = self.connections.enter_context(sock.makefile("rwb", buffering=0))
-        self.screen("技能", "搜索个人技能")
+        self.screen("技能", "搜索个人和项目技能")
         self.press("nav-mcp")
         self.screen("资源库", "资源库中", "重新核对")
 

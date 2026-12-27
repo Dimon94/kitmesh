@@ -1,4 +1,4 @@
-name: "KitMesh #232 · macOS 原窗恢复与在途菜单"
+name: "KitMesh #230 · Windows 通知区域与原生退出"
 on:
   push:
     branches: [test/232-tray-lifecycle]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   accept:
-    runs-on: macos-15
+    runs-on: windows-2025
     timeout-minutes: 12
     env:
       PRODUCT: 9e1e445ad0b0441d7894feb2f9195b1dbdae0372
@@ -16,7 +16,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          ref: ${{ github.sha }}
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
       - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
         with:
           go-version-file: go.mod
@@ -24,7 +28,8 @@ jobs:
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.13'
-      - name: 产品提交聚焦检查与实窗
+      - run: python -m pip install pywinauto pillow psutil
+      - name: 从 Explorer 通知区域恢复和退出
         shell: bash
         run: |
           set -eo pipefail
@@ -37,19 +42,24 @@ jobs:
             (
               export GIT_INDEX_FILE="$RUNNER_TEMP/product-index"
               git read-tree HEAD
-              git update-index --force-remove -- .github/workflows/accept-tray-232.yml script/load232.go script/accept_tray_232.py script/accept_tray_232.sh
+              git update-index --force-remove -- .github/workflows/accept-tray-232.yml script/load232.go script/accept_tray_232.py script/accept_tray_232.sh script/accept_tray_windows.py
               test "$(git write-tree)" = 59daf4ad30732ccc900b3c06a830fc9c53bdf007
             )
             git version
             go version
             go list -m github.com/egoist/mygo
-            python3 -V
-            uname -a
-            export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)"
+            python -V
+            python -m pip list | grep -Ei 'pywinauto|pillow|psutil'
             export HOME="$(mktemp -d)"
-            test "$RUNNER_ARCH" = ARM64
-            export TRAY_SCREENSHOTS="$out"
-            go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh
+            binary=$(script/build_desktop.sh windows/amd64 --automation)
+            go build -mod=readonly -o "$RUNNER_TEMP/load232.exe" script/load232.go
+            export LOAD232="$(cygpath -w "$RUNNER_TEMP/load232.exe")"
+            failed=0
+            for scenario in explorer windows-system resident menu system; do
+              mkdir -p "$out/$scenario"
+              SCENARIO="$scenario" python -u -B script/accept_tray_windows.py "$binary" "$out/$scenario" || failed=1
+            done
+            exit "$failed"
           } 2>&1 | tee "$out/desktop.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

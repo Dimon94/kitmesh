@@ -290,3 +290,48 @@ func TestInstallConflictAndRepairS8S12S13S14(t *testing.T) {
 		t.Fatal("改档未拒绝", v)
 	}
 }
+
+func TestInstallMigrationAfterProjectChangeS10(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	file := filepath.Join(support(l), "registry.json")
+	writeJSON(t, file, registration(2))
+	dir := filepath.Join(l.Home, "notes")
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("notes"))
+	a := app.Open(l)
+	a.PreviewSource(dir)
+	targets := map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}
+	old := review(t, a, targets)
+	project := filepath.Join(l.Home, "project")
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddProject(project); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, file)
+	a.ConfirmInstall(old.ID)
+	m := a.Model()
+	if m.Blocked != nil || m.Preview == nil || m.Preview.Err == nil || m.Preview.Review != nil || m.Preview.Result != nil {
+		t.Fatalf("项目登记后旧确认未失效，当前版本 v%d，主张 %v", m.Records.SchemaVersion, m.Records.Claims)
+	}
+	copies, err := filepath.Glob(filepath.Join(support(l), "registry.v*.json"))
+	if err != nil || len(copies) != 0 || !bytes.Equal(before, readFile(t, file)) {
+		t.Fatal("旧确认修改了登记或留存副本", copies, err)
+	}
+	if _, err := os.Stat(filepath.Join(l.Home, ".codex")); !os.IsNotExist(err) {
+		t.Fatal("旧确认写入宿主", err)
+	}
+	a.PreviewSource(dir)
+	next := review(t, a, targets)
+	if next.MigrationPath == old.MigrationPath {
+		t.Fatal("未重新披露留存位置", next.MigrationPath)
+	}
+	a.ConfirmInstall(next.ID)
+	m = a.Model()
+	if m.Preview.Result == nil || len(m.Preview.Result.Readbacks) != 1 || !app.Installed(m.Preview.Result.Readbacks[0]) ||
+		!bytes.Equal(before, readFile(t, next.MigrationPath)) || len(m.Records.ProjectRoots) != 1 || m.Records.ProjectRoots[0].Path != p.CanonicalPath(project) {
+		t.Fatal(m.Preview, m.Records)
+	}
+	t.Log("原确认失效，重选后按新位置保留项目登记原字节", old.MigrationPath, next.MigrationPath)
+}

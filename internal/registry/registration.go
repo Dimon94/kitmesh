@@ -241,10 +241,19 @@ func (s *installRecords) encode() (jsontext.Value, error) {
 	return json.Marshal(s.fields, json.Deterministic(true))
 }
 
+// MigrationPath 用已读取的 v1 或 v2 登记原字节推导留存位置。普通提交后须重新核对。
+func (r *Registry) MigrationPath(version int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.migrationPath(version)
+}
+
+func (r *Registry) migrationPath(version int) string {
+	return filepath.Join(filepath.Dir(r.path), fmt.Sprintf("registry.v%d.pre-migration-%x.json", version, sha256.Sum256(r.known)))
+}
+
 func (r *Registry) preserveMigration(version int) (string, error) {
-	// 重选同一份旧档时沿用原字节留存。旧档经外部修改后使用另一文件。
-	dir := filepath.Dir(r.path)
-	path := filepath.Join(dir, fmt.Sprintf("registry.v%d.pre-migration-%x.json", version, sha256.Sum256(r.known)))
+	path := r.migrationPath(version)
 	existing, err := os.ReadFile(path)
 	switch {
 	case err == nil && bytes.Equal(existing, r.known):

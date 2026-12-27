@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -57,16 +56,6 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 		next := v
 		next.Profiles = hostprofile.Available(a.locations)
 		next.Review, next.Err = a.reviewInstall(&next, m.Scan)
-		if next.Err == nil && len(next.Targets) > 0 && (next.Review.Version == 1 || next.Review.Version == 2) {
-			dir := filepath.Join(a.locations.ConfigDir, "com.dimon.kitmesh")
-			data, err := os.ReadFile(filepath.Join(dir, "registry.json"))
-			if err != nil {
-				next.Review = nil
-				next.Err = fmt.Errorf("无法核对旧登记。请重新扫描。%w", err)
-			} else {
-				next.Review.MigrationPath = filepath.Join(dir, fmt.Sprintf("registry.v%d.pre-migration-%x.json", next.Review.Version, sha256.Sum256(data)))
-			}
-		}
 		next.Reviewing = false
 		publish := func() {
 			current := a.model.Peek()
@@ -145,6 +134,9 @@ func (a *App) reviewInstall(v *SourcePreview, scan Scan) (*InstallReview, error)
 		return nil, err
 	}
 	review := &InstallReview{Impact: impact, Version: scan.Records.SchemaVersion}
+	if len(impact.Targets) > 0 && (review.Version == 1 || review.Version == 2) {
+		review.MigrationPath = a.registry.MigrationPath(review.Version)
+	}
 	for _, item := range items {
 		path := item.Original.Path
 		if v.Destination != "" {
@@ -340,7 +332,6 @@ func (a *App) verifySelection(ctx context.Context, v *SourcePreview, plan *Insta
 	if err != nil {
 		return err
 	}
-	current.MigrationPath = plan.MigrationPath
 	if !reflect.DeepEqual(current, plan) {
 		return fmt.Errorf("%s 的登记或安装影响已变化。", v.Input)
 	}

@@ -1,0 +1,102 @@
+name: M04 入库与安装 S15 验收
+
+on:
+  push:
+    branches: [test/247-install-acceptance]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows/amd64
+          - runner: ubuntu-24.04
+            target: linux/amd64
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRODUCT: 6dc73fb9452694c6fb0c604a3f8c8d0c46aea727
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - name: 将验收脚本移出产品树并检出固定原版
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop"
+          cp script/launch_247.py "$RUNNER_TEMP/"
+          git -c core.autocrlf=false checkout --detach "$PRODUCT"
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.13'
+      - name: 安装 GTK 4、中文字体、X11 窗口工具
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11 xdotool
+      - name: 正式构建
+        id: release
+        run: |
+          {
+            set -ex
+            echo "$GITHUB_SHA" "$ImageOS" "$ImageVersion"
+            git rev-parse HEAD
+            go version
+            python3 --version
+            binary=$(script/build_desktop.sh ${{ matrix.target }})
+            go version -m "$binary"
+            echo "RELEASE=$binary" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$RUNNER_TEMP/desktop/release.log"
+      - name: 正式应用可见主窗
+        env:
+          HOST_TYPE: ${{ runner.environment }}
+        run: |
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a dbus-run-session --); fi
+          "${display[@]}" python3 -u -B "$RUNNER_TEMP/launch_247.py" launch "$RELEASE" "$RUNNER_TEMP/desktop" 2>&1 | tee "$RUNNER_TEMP/desktop/launch.log"
+      - name: 自动化构建
+        id: automation
+        if: "!cancelled() && steps.release.outcome == 'success'"
+        run: |
+          {
+            set -ex
+            binary=$(script/build_desktop.sh ${{ matrix.target }} --automation)
+            go version -m "$binary"
+            echo "AUTOMATION=$binary" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$RUNNER_TEMP/desktop/automation.log"
+      - name: 实际入库、重开阅读、安装和磁盘读回
+        if: "!cancelled() && steps.automation.outcome == 'success'"
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_ALLOW_PROTOCOL: file
+        run: |
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a dbus-run-session --); fi
+          "${display[@]}" python3 -u -B script/verify_desktop.py "$AUTOMATION" "$RUNNER_TEMP/desktop" --install 2>&1 | tee "$RUNNER_TEMP/desktop/install.log"
+      - name: 保存版本、构建、原生窗口、交互和磁盘证据
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: install-247-${{ runner.os }}-${{ env.PRODUCT }}
+          path: ${{ runner.temp }}/desktop
+          if-no-files-found: error

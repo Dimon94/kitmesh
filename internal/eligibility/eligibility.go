@@ -1,6 +1,10 @@
 package eligibility
 
-import p "github.com/Dimon94/kitmesh/internal/personal"
+import (
+	"slices"
+
+	p "github.com/Dimon94/kitmesh/internal/personal"
+)
 
 var (
 	_ p.Evaluate   = Evaluate
@@ -11,8 +15,12 @@ func currentObservation(c p.Checkout, f p.Facts, last *p.Observation) *p.Observa
 	id := f.Identity
 	if last == nil || id.CheckoutRoot != c.Root || id.NormalizedRemoteURL != string(c.Source) ||
 		f.Upstream.NormalizedRemoteURL != id.NormalizedRemoteURL ||
-		last.CheckoutRoot != id.CheckoutRoot || last.CommonDirID != id.CommonDirID ||
+		last.CheckoutRoot != id.CheckoutRoot ||
 		last.NormalizedRemoteURL != id.NormalizedRemoteURL || last.Branch != id.Branch || last.UpstreamRef != id.UpstreamRef {
+		return nil
+	}
+	// 原 v3 观察使用规范公共目录路径。新观察和本轮目标使用物理标识。
+	if last.CommonDirID != id.CommonDirID && (f.CommonDir == "" || last.CommonDirID != string(f.CommonDir)) {
 		return nil
 	}
 	if last.Succeeded && (f.TrackingSHA == "" || last.RemoteTipSHA != f.TrackingSHA) {
@@ -69,7 +77,7 @@ func Candidates(scan p.ScanOutcome, catalog p.Catalog, byRoot map[p.CanonicalPat
 	for _, skill := range catalog.Skills {
 		for _, c := range skill.Checkouts {
 			ids := members[c]
-			if skill.ID.Source == c.Source && (len(ids) == 0 || ids[len(ids)-1] != skill.ID) {
+			if skill.ID.Source == c.Source && !slices.Contains(ids, skill.ID) {
 				members[c] = append(ids, skill.ID)
 			}
 		}

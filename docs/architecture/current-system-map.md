@@ -34,11 +34,13 @@ repo://internal/discovery/project.go 统一判定项目目录资格。repo://int
 
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
 
-`Resolve` 从同一轮扫描得出可绑定安装和旧映射的核实结果。repo://internal/readmodel/mappings.go 的 `MappingTargets` 按安装规范路径从完整目录列出候选。浏览范围、搜索和展示合组不改变映射资格。
+`Resolve` 从同一轮扫描得出可绑定安装和旧映射的核实结果。项目阅读行按实际复制安装采用有效映射，保留各宿主的原见入口。repo://internal/readmodel/mappings.go 的 `MappingTargets` 按安装规范路径从完整目录列出已确认身份的候选。Git origin 读取失败时，相关工作树不提供身份，其他已核实来源仍可选。浏览范围、搜索和展示合组不改变映射资格。
 
 repo://cmd/kitmesh/mapping.go 按安装位置打开选择面板，KitMesh 菜单独立列出全部来源映射。repo://internal/app/mapping.go 的 `CreateMapping` 用已加载的登记重新发现安装和目标，`RemoveMapping` 只核对展示时的安装规范路径和旧目标。登记实际变更后，App 通过 repo://internal/audit/audit.go 的同一 Audit 追加一次历史，与检查共用文件、串行写入和留存规则。历史失败不回滚登记。App 用提交返回的记录在本地重扫。个人和项目联合扫描不完整时只显示尚未核实。映射不启动检查、接管或更新。
 
-repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。Eligibility 以实时身份和跟踪版本判断候选，Identity 单独核对受管副本。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。关闭窗口停止新检查，实际退出取消并等待在途检查。检查只读取候选，不修改本地技能或执行更新。
+repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。重扫后 App 按 Registry 当前槽合并观察，Eligibility 以实时身份和跟踪版本判断候选，Identity 按当前关联重新核对受管副本的完整目录。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。检查不修改本地技能或执行更新。
+
+关闭窗口停止发起新检查。实际退出时，App 取消并等待扫描和检查结束。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
 
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 

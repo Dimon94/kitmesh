@@ -73,6 +73,8 @@ type Projection struct {
 type Worktree struct {
 	Root   CanonicalPath
 	Origin string
+	// 读取失败时不能将空 Origin 解释为未配置 origin。
+	OriginUnreadable bool
 }
 
 type Document struct {

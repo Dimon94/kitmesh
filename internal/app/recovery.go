@@ -37,7 +37,7 @@ func (a *App) ResetRegistry(confirmed bool) {
 		m.Preserved, m.ResetError = a.registry.Reset(true)
 		if m.ResetError == nil {
 			a.model.Set(m)
-			a.refresh(func() Scan { return a.scan(a.registry.Load()) })
+			a.refresh(a.registry.Load, nil)
 			return
 		}
 	}

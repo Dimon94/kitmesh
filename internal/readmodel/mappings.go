@@ -9,7 +9,8 @@ import (
 
 var _ p.MappingTargets = MappingTargets
 
-// MappingTargets 只接受可绑定安装的规范路径。同一身份只列一次，保留全部实际检出。
+// MappingTargets 只接受可绑定安装的规范路径，从已确认身份的技能行取目标。
+// 同一身份只列一次，保留全部实际检出。
 func MappingTargets(c p.Catalog, path p.CanonicalPath) []p.Skill {
 	selected := slices.IndexFunc(c.BindableCopies, func(i p.Installation) bool { return i.Dir == path })
 	if selected < 0 {

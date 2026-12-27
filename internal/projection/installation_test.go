@@ -438,7 +438,7 @@ func TestS14PreservesExistingIndexModesAndRows(t *testing.T) {
 			unknownData := "name\tdescription\tskill_md_path\nunknown\tunknown\t" + unknown + "\n"
 			if mode == "catalog" {
 				catalogPaths(t, rb.Target, ta, tb)
-				absent(t, filepath.Join(index, "index.json"), filepath.Join(index, "search"))
+				absent(t, filepath.Join(index, "index.json"), filepath.Join(index, searchLink()))
 			} else {
 				name = "index.json"
 				var rows []map[string]string
@@ -451,7 +451,7 @@ func TestS14PreservesExistingIndexModesAndRows(t *testing.T) {
 					}
 				}
 				t.Logf("CLI 索引 %s %v", filepath.Join(index, name), rows)
-				linkTo(t, filepath.Join(index, "search"), helper)
+				linkTo(t, filepath.Join(index, searchLink()), helper)
 				unknownData = fmt.Sprintf(`[{"name":"unknown","description":"unknown","skill_md_path":%q}]`, unknown)
 				absent(t, filepath.Join(index, "catalog.tsv"))
 			}

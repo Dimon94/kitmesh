@@ -37,6 +37,13 @@
 - repo://internal/personal/profile.go 的 `Host.ProjectSupport` 统一判定项目档位与拒绝原因。登记解码只核对档位。展示及项目执行用 `Profile.ProjectSupport` 绑定本轮实际工作区和入口，另外核实宿主资格。恢复个人停用目标用 `Claim.ResumeLevel`。
 - Discovery 从 `ProjectDiscoveryFolders` 取得扫描位置。`Profile.Readers` 按原见入口和实际工作区分别披露已归因读者和版本候选。`ProjectCommand` 用原文的 `InvocationName` 给 Pi 和 Codex 提供提示。命令结果归独立会话证据。
 
+### 个人技能索引与 Antigravity 证据
+
+- repo://internal/projection/index_health.go 的 `InspectExpectedIndex` 按本宿主登记读回实际模式、行、命令和估算。没有登记期望时用 `InspectIndex` 观察实物。`SuggestCLI` 只依据可读静态表条数。用法估算按宿主取一次 `StartupTokens`。
+- repo://internal/projection/index_change.go 的 `PreviewIndex` 接收个人宿主、动作、确定的入口目标和旧登记。`IndexPlan.Change` 披露完整前后行，`RuleImpact` 披露规则位置、指引与撤销方式。先确认，再按所选动作交 `ApplyIndex` 或 `WithdrawIndex`。切换以成功提交的偏好为准。普通调和只合入核实成功的目标。明确修复才可按完整期望重建可归属损坏表。撤回用旧登记，末位先撤规则段，再撤索引。调用方据这两项结果决定能否继续撤入口并提交退出。
+- repo://internal/projection/rule.go 的 `InspectDiscoveryRule` 只核对成对规则段。首次追加等索引可用。末项撤回保留段外字节、现有文件身份和权限。repo://internal/projection/request.go 的 `InspectAntigravityRequest` 以只读方式查询所选原生记录。结果含时间、规则和普通索引线索。面板按 `RequestEvidence.For` 绑定当前选择并在关闭时释放。
+- 从隔离用户目录运行 `go test -v ./internal/projection`。S14、S15 用 `KITMESH_254_SEARCH` 指向本机已构建的 #194 查询工具。用 `KITMESH_254_EVIDENCE` 保存生成目录的查询两流、状态和正文。S20 仅生成合成 SQLite 样本。
+
 ## 少加载与用法历史
 
 - repo://internal/loadreport/history.go 独占应用数据目录中的 `load-history.json`。同一应用会话共用一个 `New(dataDir)` 实例。`Append` 接收已核实的个人用法。已管理宿主的空技能表示确认解除最后一项，登记受限时跳过追加。读取或保存失败时，调用方撤下旧报表。

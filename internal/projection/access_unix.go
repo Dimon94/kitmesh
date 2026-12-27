@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const searchLinkName = "search"
+
 const noFollow = unix.O_NOFOLLOW | unix.O_NONBLOCK
 
 func searchExecutable(info os.FileInfo, path string) bool {

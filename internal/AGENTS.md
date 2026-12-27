@@ -131,7 +131,7 @@
 - repo://cmd/kitmesh/source.go 的工具栏和空库共用 `EditSource`。repo://internal/app/preview.go 将输入、读取、错误、候选和预选发布到同一 `Model().Preview`。改选或取消后旧结果不能重新发布。临时原件路径见 `Candidates`，`Destination` 只表示预计保留位置。预选不授权写入。
 - repo://internal/readmodel/retained.go 按个人行和登记原件列出实际位置。`PreviewRetained` 核对行与目录，只展示该条原件，不再克隆。用 `go test -v ./internal/app -run Preview` 和 repo://script/verify_desktop.py 的 `--source` 复跑。repo://script/verify_source.py 的重开场景预置已登记样本。
 - repo://internal/hostprofile/available.go 的 `InstallOptions(locations)` 同时返回可选宿主与已检测但不可安装的宿主。阻断项列出实际位置、原因和恢复动作，不能选择。`Available(locations)` 只返回可选项。默认档位为按需搜索。共享根附实际读者，只说明影响。
-- 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。安装预览与确认均调用同一 Registry 的 `MigrationPath(version)`。普通提交改变留存位置时，旧确认失效，须重新预览。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
+- 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。只复用与登记原件独立且字节一致的普通文件，遇链接占位保持登记和占位原状。安装预览与确认均调用同一 Registry 的 `MigrationPath(version)`。普通提交改变留存位置时，旧确认失效，须重新预览。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
 - repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标、入口及资源缺项、索引行及文件缺项和待追加的个人指引。索引或规则已有阻塞时披露原因，整批入口预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
 - repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。确认前的缺项或阻塞变化使旧确认失效。提交后新增缺项在读回中报告，本轮写入只处理已披露且仍缺失的产物。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。
 

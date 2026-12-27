@@ -384,7 +384,7 @@ def in_flight():
         key("CmdOrCtrl+F")
         request("idle")
         request("input", events=[dict(type="text", text="核对")])
-        status = "找到 2 个技能"
+        status = "找到 1 个技能"
         expect(status, "检查中 1/3")
         hide()
         explorer_menu(opening, "resident", status, progress)

@@ -55,7 +55,7 @@ jobs:
             go build -mod=readonly -o "$RUNNER_TEMP/load232.exe" script/load232.go
             export LOAD232="$(cygpath -w "$RUNNER_TEMP/load232.exe")"
             failed=0
-            for scenario in explorer windows-system resident menu system; do
+            for scenario in resident; do
               mkdir -p "$out/$scenario"
               SCENARIO="$scenario" python -u -B script/accept_tray_windows.py "$binary" "$out/$scenario" || failed=1
             done

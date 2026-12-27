@@ -67,7 +67,7 @@ def exercise(phase, home, config, request, key, search, expect, capture):
     def activity(blocked=False):
         enter("app-menu")
         expect("帮助", "来源映射…")
-        if not blocked:
+        if not blocked or sys.platform == "win32":
             key("Down")
         key("Right")
         expect("操作记录…")

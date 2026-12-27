@@ -7,6 +7,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 //go:embed tray.png
@@ -24,7 +25,11 @@ func attachDesktop(a *app.App, window *mygo.Window) *mygo.Tray {
 		log.Print("系统托盘不可用，关闭主窗口将退出 KitMesh。", err)
 		return nil
 	}
-	tray.OnMenuWillOpen(func() { tray.SetMenu(menu()) })
+	refresh := func() { tray.SetMenu(menu()) }
+	if runtime.GOOS == "linux" {
+		ui.Effect(refresh)
+	}
+	tray.OnMenuWillOpen(refresh)
 	window.OnClose(func(e *mygo.CloseEvent) {
 		if !e.Quitting && trayAvailable(tray) {
 			e.PreventDefault()

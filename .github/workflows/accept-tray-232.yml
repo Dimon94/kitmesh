@@ -1,4 +1,4 @@
-name: "KitMesh #232 · 原窗恢复与 Xfce 首开"
+name: "KitMesh #232 · Xfce 首开进度和完成摘要"
 on:
   push:
     branches: [test/232-tray-lifecycle]
@@ -9,11 +9,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15]
+        runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     env:
-      PRODUCT: d90ca43d5f2ee5115769682c1caedc271ef08152
+      PRODUCT: 9e1e445ad0b0441d7894feb2f9195b1dbdae0372
       CGO_ENABLED: '0'
       PYTHONUTF8: '1'
     steps:
@@ -46,7 +46,7 @@ jobs:
               export GIT_INDEX_FILE="$RUNNER_TEMP/product-index"
               git read-tree HEAD
               git update-index --force-remove -- .github/workflows/accept-tray-232.yml script/load232.go script/accept_tray_232.py script/accept_tray_232.sh
-              test "$(git write-tree)" = 32b7ba3e26224f71487db17251dc4037f32ae066
+              test "$(git write-tree)" = 59daf4ad30732ccc900b3c06a830fc9c53bdf007
             )
             git version
             go version
@@ -55,17 +55,13 @@ jobs:
             uname -a
             export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)"
             export HOME="$(mktemp -d)"
-            if [[ "$RUNNER_OS" == macOS ]]; then
-              export TRAY_SCREENSHOTS="$out"
-              go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh
-            fi
             if [[ "$RUNNER_OS" == Linux ]]; then
               binary=$(script/build_desktop.sh linux/amd64 --automation)
               export LOAD232="$RUNNER_TEMP/load232"
               go build -o "$LOAD232" script/load232.go
               dpkg-query -W dbus-daemon systemd openbox libgtk-4-1 xdotool
               fail=0
-              for CASE in resident; do
+              for CASE in resident search; do
                 export CASE SCENARIO=panel
                 export XDG_RUNTIME_DIR=$(mktemp -d)
                 mkdir "$out/$CASE"

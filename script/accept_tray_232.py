@@ -137,7 +137,7 @@ def menu(name, status, detail=None, action=None):
     assert popup() == popup_id and geometry() == stable
     print("同次展开稳定", name, stable, wanted)
     if detail:
-        minimum = 300 if detail == complete else 236
+        minimum = 323 if detail == complete else 236
         if int(stable["WIDTH"]) < minimum or int(stable["HEIGHT"]) < 122:
             clipped.append((name, stable, wanted))
     if action is None:

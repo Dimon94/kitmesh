@@ -84,7 +84,6 @@ def linux_setup():
 
 
 def menu(name, status, detail=None, action=None):
-    # 独立面板仅放一个托盘图标。取实际 X11 面板边界，在图标中心点开 GTK 菜单。
     panel = next(r.split()[0] for r in xwindows() if "xfce4-panel" in r.lower())
     geo = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", panel).splitlines())
     print("Xfce 面板", geo)

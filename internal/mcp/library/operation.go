@@ -32,7 +32,7 @@ func planIntent(db *registry, change registrationChange) *intent {
 	p := &intent{Change: change, Expected: change.Before, Hosts: map[mcp.AgentHost]*step{}}
 	for _, host := range hostOrder {
 		before, after := wants(change.Before, host), wants(change.After, host)
-		if !before && !after || before && after && sameDefinition(change.Before.Server, change.After.Server) {
+		if !before && !after || before && after && sameHostDefinition(change.Before.Server.Definition, change.After.Server.Definition) {
 			continue
 		}
 		var req mcp.PersonalTarget
@@ -87,7 +87,9 @@ func (l *library) deliver(db *registry, hosts []mcp.AgentHost, retry bool) (mcp.
 		} else {
 			request := mcp.PersonalChange{Target: item.Target}
 			if wants(p.Change.After, host) {
-				request.Desired = &p.Change.After.Server
+				desired := p.Change.After.Server
+				desired.Notes, desired.Extra = "", nil
+				request.Desired = &desired
 			}
 			fact, err = l.host.Apply(request)
 		}

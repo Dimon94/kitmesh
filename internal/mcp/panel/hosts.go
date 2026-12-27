@@ -44,24 +44,6 @@ func hostNames[T any](selected map[mcp.AgentHost]T) string {
 	return strings.Join(names, "、")
 }
 
-func referenceLimit(host mcp.AgentHost, environment string) string {
-	if environment == "" {
-		return ""
-	}
-	switch host {
-	case personal.Antigravity:
-		return "Antigravity 的引用展开尚未核实。请移除引用或撤回分配。"
-	case personal.Codex:
-		for line := range strings.Lines(environment) {
-			key, ref, ok := strings.Cut(strings.TrimRight(line, "\r\n"), "=")
-			if ok && ref != "${"+key+"}" {
-				return "Codex 只转发同名变量。请改用同名引用或撤回分配。"
-			}
-		}
-	}
-	return ""
-}
-
 func configuration(status mcp.HostStatus, assigned, enabled bool) string {
 	switch {
 	case status.Unverified:

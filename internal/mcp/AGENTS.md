@@ -1,6 +1,6 @@
 # MCP 资源库四宿主共享合同
 
-`library.go` 定义登记、草稿、逐宿主事实与交付。`projection.go` 定义个人目标、归属、回执和宿主格式合同。共享包只依赖 `personal`。构造只接线，用 `var _ mcp.NewProjection = New` 等赋值核对签名。面板用同一份 `personal.Locations` 组装 `panel.New(library.New(loc, projection.New(loc)))`。
+`library.go` 定义登记、草稿、逐宿主事实与交付。`projection.go` 定义个人目标、归属、回执和宿主格式合同。共享包复用 `personal` 的宿主类型和 `definition` 的定义与草稿类型。构造只接线，用 `var _ mcp.NewProjection = New` 等赋值核对签名。面板用同一份 `personal.Locations` 组装 `panel.New(library.New(loc, projection.New(loc)))`。
 
 ## 实现票各自拥有写入范围
 
@@ -10,8 +10,9 @@
 | #285 | `internal/mcp/projection/` 及其测试 | `Inspect`、`Apply`、`RestoreLastWrite` 和内部 `HostProfile`。只写注入的个人配置目标及 `ConfigDir/com.dimon.kitmesh/mcp/projection/` 下按宿主隔离的阶段、单槽和回执。 |
 | #286 | `internal/mcp/library/` 及其测试 | `Save`、`Read`、`Resolve`。只写 `ConfigDir/com.dimon.kitmesh/mcp/library/` 的定义、版本、待办和关联登记。 |
 | #289 | `internal/mcp/panel/`、`script/mcp/`、`script/verify_mcp.py`，以及愿景、词表和系统地图的相关段 | `Submit`、`Reload`、草稿、确认和隔离验收。公共窗口与导航归 #193。 |
+| #287 | 共享登记和草稿、`server_record.go`、`host_definition.go`、`internal/mcp/library/` 与相关合同 | 保存同一份类型化定义并读回旧登记。调用点按新类型接线。个人配置新编码归 #288，编辑体验与共用旅程归 #290。 |
 
-Library 与 Projection 分别依赖共享合同，可独立实现。面板只经 Library 操作。四个 Agent Host 使用 `personal.Host` 的 `claude`、`codex`、`pi`、`antigravity`。当前运行接线只提交 Claude Code。旧登记中顶层 `Unverified` 的兼容读回归 #286，旧现场验收在该票接入后运行。
+Library 与 Projection 分别依赖共享合同，可独立实现。面板只经 Library 操作。四个 Agent Host 使用 `personal.Host` 的 `claude`、`codex`、`pi`、`antigravity`。旧登记中顶层 `Unverified` 的兼容读回归 #286。
 
 ## 登记、配置读回与实际调用分别核对
 
@@ -20,6 +21,8 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 3. `Apply` 的目标指向原键或已核实空位，空 `Desired` 表示撤除。每份实际替换的回执绑定子操作、服务器、个人目标、写后文件身份与摘要，或已证移除。普通归属只授权操作已证入口。普通 `Inspect` 省略操作，查写入证据时传原请求及原操作。已证 `Written` 才能补记，`NotWritten` 才能考虑重试，缺证返回 `WriteUnknown`。失败带非空错误和可用结果，不输出命令原文、展开值、单槽或回执。
 4. 恢复以 `LastWrite.Operation` 发起整笔操作，`LastWrite.Targets` 指向各宿主原写入请求。Library 先核对登记版本和名称空位，再逐项调用 `Inspect`。保留原请求目标，将 `Operation` 替换为 `OperationID{RestoreOf: 本宿主原写入的子操作 ID}`，此时 `ID` 为空。Projection 只读核对该宿主的原回执、单槽与现场，`Written` 和 nil 错误表示原写入可恢复。任一目标不符时，整笔零写。通过后为每个宿主以新 ID 及该宿主核对过的 `RestoreOf` 调用 `RestoreLastWrite(host, op)`，替换前再次核对。恢复前核对不得落盘阶段，也不得报告恢复已执行。
 5. `HostProfile.Inspect` 与 `Merge` 处理宿主文档，Projection 保全原件并按宿主选择个人入口。仅启用且已分配需要入口。Claude Code 用 `Home/.claude.json` 顶层 `mcpServers`，沿用原引用。Codex 用 `Home/.codex/config.toml` 的 `mcp_servers`，只支持同名转发。Pi 用 `Home/.pi/agent/mcp.json` 的 `mcpServers`，保留异名引用。Antigravity 用 `Home/.gemini/config/mcp_config.json` 的 `mcpServers`，只接收无引用的本地命令。Codex 与 Pi 的个人目录覆盖按签版由 #285 接线。未知宿主和无法表达的定义明确拒绝。真实调用由 #289 用隔离新会话验证。
+6. `Draft.Input` 接收一个表单或单定义 JSON，经 `definition.Parse` 形成 `LocalServer.Definition`。新增分配仍从可信的 `Draft.Assigned` 取得，编辑只替换定义。登记、待办和上次写入共用同一编码，读回旧 stdio 原字段。新登记只持有一个连接分支。读回旧文件时不落盘。
+7. Library 在持久化交付意图前检查全部受影响宿主的表达能力，报告具体宿主和字段。备注、扩展和暂停中编辑只写登记，保留上次宿主写入。交付只携带受管字段。#287 用受控 Projection 验证 Claude Code 的 HTTP、SSE 和显式超时。当前个人配置编码遇到这些字段会拒绝，等 #288 接手新编码与真实调用。
 
 ## S1–S10 公开入口索引
 

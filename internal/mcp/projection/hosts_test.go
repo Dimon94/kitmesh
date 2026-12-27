@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -42,10 +43,11 @@ func TestFourHostProjection(t *testing.T) {
 		t.Run(string(s.id), func(t *testing.T) {
 			path := filepath.Join(loc.Home, s.path)
 			target := mcp.PersonalTarget{Host: s.id, ServerID: "A", Name: "demo", Operation: mcp.OperationID{ID: "original"}}
-			server := mcp.LocalServer{ID: target.ServerID, Name: target.Name, Command: "never-start", Arguments: []string{"blue sky", ""}}
+			link := definition.Stdio{Command: "never-start", Args: []string{"blue sky", ""}}
 			if s.reference != "" {
-				server.Environment = map[string]mcp.VariableReference{"MODE": mcp.VariableReference(s.reference)}
+				link.Env = map[string]string{"MODE": s.reference}
 			}
+			server := mcp.LocalServer{ID: target.ServerID, Definition: definition.Definition{Name: target.Name, Link: link}}
 			fact, err := host.Apply(mcp.PersonalChange{Target: target, Desired: &server})
 			if err != nil || fact.Evidence != mcp.Written || fact.Target.Host != s.id || fact.State != mcp.Managed {
 				t.Fatalf("个人入口未写入，%+v %v", fact, err)
@@ -106,7 +108,7 @@ func TestRejectsUnsafeHostChanges(t *testing.T) {
 		name string
 		host personal.Host
 		raw  string
-		refs map[string]mcp.VariableReference
+		refs map[string]string
 		code mcp.FailureCode
 	}
 	for _, scenario := range []scenario{
@@ -114,8 +116,8 @@ func TestRejectsUnsafeHostChanges(t *testing.T) {
 		{"重复 JSON 字段", personal.Pi, `{"mcpServers":{"other":{"command":"one","command":"two"}}}`, nil, mcp.ReadFailed},
 		{"重复 TOML 字段", personal.Codex, "[mcp_servers.other]\ncommand = 'one'\ncommand = 'two'\n", nil, mcp.ReadFailed},
 		{"损坏 TOML 数组", personal.Codex, "items = ['x'\n[mcp_servers.other]\n", nil, mcp.ReadFailed},
-		{"异名引用", personal.Codex, "# 原文\n", map[string]mcp.VariableReference{"MODE": "${Other}"}, mcp.InvalidField},
-		{"Antigravity 引用", personal.Antigravity, `{"mcpServers":{}}`, map[string]mcp.VariableReference{"MODE": "${MODE}"}, mcp.InvalidField},
+		{"异名引用", personal.Codex, "# 原文\n", map[string]string{"MODE": "${Other}"}, mcp.InvalidField},
+		{"Antigravity 引用", personal.Antigravity, `{"mcpServers":{}}`, map[string]string{"MODE": "${MODE}"}, mcp.InvalidField},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			loc := testkit.New(t)
@@ -127,7 +129,7 @@ func TestRejectsUnsafeHostChanges(t *testing.T) {
 			testkit.Write(t, p.path, scenario.raw)
 			original := info(t, p.path)
 			target := mcp.PersonalTarget{Host: scenario.host, ServerID: "A", Name: "demo-name", Operation: mcp.OperationID{ID: "new"}}
-			server := mcp.LocalServer{ID: target.ServerID, Name: target.Name, Command: "never-start", Environment: scenario.refs}
+			server := mcp.LocalServer{ID: target.ServerID, Definition: definition.Definition{Name: target.Name, Link: definition.Stdio{Command: "never-start", Env: scenario.refs}}}
 			fact, err := hosts.Apply(mcp.PersonalChange{Target: target, Desired: &server})
 			failure, ok := err.(*mcp.Failure)
 			if !ok || failure.Code != scenario.code || failure.Path != p.path || fact.Evidence != mcp.NotWritten {
@@ -147,7 +149,7 @@ func TestPiReceiptPreflightIsReadOnly(t *testing.T) {
 	hosts := New(loc).(projections)
 	p := hosts[personal.Pi]
 	target := mcp.PersonalTarget{Host: personal.Pi, ServerID: "A", Name: "one", Operation: mcp.OperationID{ID: "create"}}
-	server := mcp.LocalServer{ID: "A", Name: "one", Command: "never-start"}
+	server := mcp.LocalServer{ID: "A", Definition: definition.Definition{Name: "one", Link: definition.Stdio{Command: "never-start"}}}
 	got := apply(t, hosts, mcp.PersonalChange{Target: target, Desired: &server})
 	probe := target
 	probe.Operation = mcp.OperationID{RestoreOf: target.Operation.ID}
@@ -187,7 +189,7 @@ func TestCodexWithdrawLastEntryKeepsFile(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(loc.Home, ".codex"))
 	hosts := New(loc).(projections)
 	target := mcp.PersonalTarget{Host: personal.Codex, ServerID: "A", Name: "demo", Operation: mcp.OperationID{ID: "add"}}
-	server := mcp.LocalServer{ID: "A", Name: "demo", Command: "never-start"}
+	server := mcp.LocalServer{ID: "A", Definition: definition.Definition{Name: "demo", Link: definition.Stdio{Command: "never-start"}}}
 	created := apply(t, hosts, mcp.PersonalChange{Target: target, Desired: &server})
 	created.Operation.ID = "remove"
 	fact, err := hosts.Apply(mcp.PersonalChange{Target: created})

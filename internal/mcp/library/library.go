@@ -2,11 +2,10 @@ package library
 
 import (
 	"errors"
-	"maps"
-	"reflect"
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -46,7 +45,7 @@ func sameEntry(a, b *mcp.Entry) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.Version != b.Version || !reflect.DeepEqual(a.Server, b.Server) {
+	if a.Version != b.Version || !sameServer(a.Server, b.Server) {
 		return false
 	}
 	for _, host := range hostOrder {
@@ -55,11 +54,6 @@ func sameEntry(a, b *mcp.Entry) bool {
 		}
 	}
 	return true
-}
-
-func sameDefinition(a, b mcp.LocalServer) bool {
-	return a.Name == b.Name && a.Command == b.Command &&
-		slices.Equal(a.Arguments, b.Arguments) && maps.Equal(a.Environment, b.Environment)
 }
 
 func target(server mcp.LocalServer, host mcp.AgentHost, current placement) mcp.PersonalTarget {
@@ -83,10 +77,10 @@ func (l *library) Read() (mcp.Snapshot, error) {
 func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 	operations.Lock()
 	defer operations.Unlock()
-	var added mcp.LocalServer
+	var added definition.Definition
 	var invalid *mcp.Failure
 	if c.Kind == mcp.Add {
-		invalid = parse(c.Draft, &added)
+		added, invalid = parse(c.Draft.Input)
 		for host := range c.Draft.Assigned {
 			if !supports(host) {
 				invalid = unsupportedHost()
@@ -122,12 +116,20 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 		if err := l.verifyDisputes(db.find(before.Server.ID), c); err != nil {
 			return db.entries(), err
 		}
-		if after != nil && reflect.DeepEqual(before.Server, after.Server) &&
+		if after != nil && sameServer(before.Server, after.Server) &&
 			before.Hosts[c.Host].Unverified == after.Hosts[c.Host].Unverified {
 			return l.snapshot(db)
 		}
 	}
-	db.Pending = planIntent(db, change)
+	plan := planIntent(db, change)
+	for _, host := range hostOrder {
+		if plan.Hosts[host] != nil && wants(after, host) {
+			if issue := mcp.HostDefinitionFailure(host, after.Server.Definition); issue != nil {
+				return db.entries(), issue
+			}
+		}
+	}
+	db.Pending = plan
 	if len(db.Pending.Hosts) == 0 {
 		p := db.Pending
 		rec := db.set(p.Change.After, p.id())

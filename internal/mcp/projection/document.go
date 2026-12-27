@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -29,7 +30,12 @@ var _ mcp.HostProfile = profile{}
 
 type configuration interface {
 	entry(name, except string) ([]byte, bool)
-	replace(mcp.PersonalChange) []byte
+	replace(name string, desired *stdioEntry) []byte
+}
+
+type stdioEntry struct {
+	name string
+	definition.Stdio
 }
 
 func (p *projection) read() (document, error) {
@@ -136,27 +142,36 @@ func (p profile) edit(raw []byte, change mcp.PersonalChange) (mcp.HostFact, mcp.
 	}
 	result := t
 	result.Ownership = ""
+	var replacement *stdioEntry
 	if server := change.Desired; server != nil {
 		if _, occupied := doc.entry(server.Name, t.Name); occupied {
 			return fact, t, nil, p.conflict(server.Name)
 		}
-		for name, ref := range server.Environment {
-			if p.host == personal.Antigravity || p.host == personal.Codex && string(ref) != "${"+name+"}" {
-				return fact, t, nil, &mcp.Failure{Code: mcp.InvalidField, Path: p.path, Field: "Environment",
-					Reason: "该宿主无法保留此环境变量引用。", Remedy: "调整引用或取消该宿主的分配后重试。"}
-			}
+		if issue := mcp.HostDefinitionFailure(p.host, server.Definition); issue != nil {
+			issue.Path = p.path
+			return fact, t, nil, issue
 		}
+		link, local := server.Link.(definition.Stdio)
+		if !local {
+			return fact, t, nil, &mcp.Failure{Code: mcp.InvalidField, Path: p.path, Field: "type",
+				Reason: "当前个人入口尚不能写入 HTTP 或 SSE。", Remedy: "请保留旧入口，待此宿主支持该连接类型后重试。"}
+		}
+		if server.TimeoutMS != nil {
+			return fact, t, nil, &mcp.Failure{Code: mcp.InvalidField, Path: p.path, Field: "timeout",
+				Reason: "当前个人入口尚不能写入显式超时。", Remedy: "请保留旧入口，待此宿主支持该字段后重试。"}
+		}
+		replacement = &stdioEntry{name: server.Name, Stdio: link}
 		result.Name = server.Name
 		if p.host == personal.Codex {
-			result.Ownership = p.ownership(result, tomlStdio(server).canonical())
+			result.Ownership = p.ownership(result, tomlStdio(link).canonical())
 		} else {
-			result.Ownership = p.ownership(result, jsonStdio(p.host, server))
+			result.Ownership = p.ownership(result, jsonStdio(p.host, link))
 		}
 	}
 	if result == t {
 		return fact, result, raw, nil
 	}
-	return fact, result, doc.replace(change), nil
+	return fact, result, doc.replace(t.Name, replacement), nil
 }
 
 type object map[string]json.RawMessage
@@ -240,26 +255,26 @@ func (d jsonConfiguration) entry(name, except string) ([]byte, bool) {
 	return entry, entry != nil
 }
 
-func (d jsonConfiguration) replace(change mcp.PersonalChange) []byte {
-	delete(d.servers, change.Target.Name)
-	if server := change.Desired; server != nil {
-		d.servers[server.Name] = jsonStdio(d.host, server)
+func (d jsonConfiguration) replace(name string, desired *stdioEntry) []byte {
+	delete(d.servers, name)
+	if desired != nil {
+		d.servers[desired.name] = jsonStdio(d.host, desired.Stdio)
 	}
 	d.root["mcpServers"], _ = json.Marshal(d.servers)
 	data, _ := json.Marshal(d.root)
 	return data
 }
 
-func jsonStdio(host mcp.AgentHost, server *mcp.LocalServer) []byte {
-	args := append([]string{}, server.Arguments...)
-	fields := map[string]any{"command": server.Command, "args": args}
+func jsonStdio(host mcp.AgentHost, link definition.Stdio) []byte {
+	args := append([]string{}, link.Args...)
+	fields := map[string]any{"command": link.Command, "args": args}
 	if host == personal.Claude {
 		fields["type"] = "stdio"
 	}
 	if host != personal.Antigravity {
-		env := server.Environment
+		env := link.Env
 		if env == nil {
-			env = map[string]mcp.VariableReference{}
+			env = map[string]string{}
 		}
 		fields["env"] = env
 	}
@@ -267,13 +282,13 @@ func jsonStdio(host mcp.AgentHost, server *mcp.LocalServer) []byte {
 	return data
 }
 
-func tomlStdio(server *mcp.LocalServer) tomlFields {
-	command, _ := json.Marshal(server.Command)
-	args, _ := json.Marshal(append([]string{}, server.Arguments...))
+func tomlStdio(link definition.Stdio) tomlFields {
+	command, _ := json.Marshal(link.Command)
+	args, _ := json.Marshal(append([]string{}, link.Args...))
 	fields := tomlFields{"command": string(command), "args": string(args)}
-	if len(server.Environment) != 0 {
-		env := make([]string, 0, len(server.Environment))
-		for name := range server.Environment {
+	if len(link.Env) != 0 {
+		env := make([]string, 0, len(link.Env))
+		for name := range link.Env {
 			env = append(env, name)
 		}
 		slices.Sort(env)

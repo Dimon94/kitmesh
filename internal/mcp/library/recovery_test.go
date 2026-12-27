@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -293,7 +294,7 @@ func TestS9UnknownNeverClaimsHost(t *testing.T) {
 			p.interrupted = ""
 			if existing {
 				a := s.Entries[0]
-				if !a.Hosts[personal.Claude].Unverified || !a.Server.Enabled || len(a.Server.Assignments) != 1 || a.Server.Arguments[0] != "blue sky" || a.Hosts[personal.Claude].State == mcp.Managed {
+				if !a.Hosts[personal.Claude].Unverified || !a.Server.Enabled || len(a.Server.Assignments) != 1 || a.Server.Link.(definition.Stdio).Args[0] != "blue sky" || a.Hosts[personal.Claude].State == mcp.Managed {
 					t.Fatal("未保留原定义和未核实状态")
 				}
 				if _, err := l.Save(remove(a)); err == nil || p.attempts != count {
@@ -366,7 +367,7 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 				}
 				if scenario == "edit-A" {
 					got := s.Entries[0].Server
-					if got.Enabled || len(got.Assignments) != 1 || got.Command != "updated" {
+					if got.Enabled || len(got.Assignments) != 1 || got.Link.(definition.Stdio).Command != "updated" {
 						t.Fatal("恢复覆盖暂停后的编辑")
 					}
 				}
@@ -401,7 +402,7 @@ func TestS10RestoreChecksOnlyLinkedRegistration(t *testing.T) {
 				if e.Server.ID == id && (e.Server.Name != "A" || !e.Server.Enabled || e.Hosts[personal.Claude].State != mcp.Managed || e.Version != a.Version) {
 					t.Fatal("关联登记未回退")
 				}
-				if e.Server.ID == b.Server.ID && scenario == "edit-B" && e.Server.Command != "updated" {
+				if e.Server.ID == b.Server.ID && scenario == "edit-B" && e.Server.Link.(definition.Stdio).Command != "updated" {
 					t.Fatal("覆盖了 B 的编辑")
 				}
 			}

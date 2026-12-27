@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/Dimon94/kitmesh/internal/mcp"
 )
 
 type tomlFields map[string]string
@@ -41,23 +39,23 @@ func (d tomlDocument) entry(name, except string) ([]byte, bool) {
 	return server.fields.canonical(), true
 }
 
-func (d tomlDocument) replace(change mcp.PersonalChange) []byte {
+func (d tomlDocument) replace(target string, desired *stdioEntry) []byte {
 	var out bytes.Buffer
 	last := 0
-	if old := d.servers[change.Target.Name]; old != nil {
+	if old := d.servers[target]; old != nil {
 		for _, edit := range old.spans {
 			out.Write(d.raw[last:edit.start])
 			last = edit.end
 		}
 	}
 	out.Write(d.raw[last:])
-	if s := change.Desired; s != nil {
+	if desired != nil {
 		if out.Len() != 0 && out.Bytes()[out.Len()-1] != '\n' {
 			out.WriteByte('\n')
 		}
-		name, _ := json.Marshal(s.Name)
+		name, _ := json.Marshal(desired.name)
 		out.WriteString("[mcp_servers." + string(name) + "]\n")
-		fields := tomlStdio(s)
+		fields := tomlStdio(desired.Stdio)
 		for _, key := range []string{"command", "args", "env_vars"} {
 			if value := fields[key]; value != "" {
 				out.WriteString(key + " = " + value + "\n")

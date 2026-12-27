@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -31,7 +32,7 @@ func setup(t *testing.T) fixture {
 	t.Chdir(t.TempDir())
 	return fixture{loc, filepath.Join(loc.Home, ".claude.json"), filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "projection"),
 		mcp.PersonalTarget{Host: personal.Claude, ServerID: "a", Name: "echo"},
-		mcp.LocalServer{ID: "a", Name: "echo", Command: filepath.Join(loc.Home, "probe"), Arguments: []string{"blue sky", ""}, Environment: map[string]mcp.VariableReference{"MODE": "${TEST_MODE}"}, Enabled: true, Assignments: map[personal.Host]struct{}{personal.Claude: {}}}}
+		mcp.LocalServer{ID: "a", Definition: definition.Definition{Name: "echo", Link: definition.Stdio{Command: filepath.Join(loc.Home, "probe"), Args: []string{"blue sky", ""}, Env: map[string]string{"MODE": "${TEST_MODE}"}}}, Enabled: true, Assignments: map[personal.Host]struct{}{personal.Claude: {}}}}
 }
 
 func request(target mcp.PersonalTarget, id string, desired *mcp.LocalServer) mcp.PersonalChange {
@@ -90,7 +91,7 @@ func assertHost(t *testing.T, f fixture, base string, server *mcp.LocalServer) {
 	}
 	want := decode(base)
 	if server != nil {
-		want["mcpServers"].(map[string]any)[server.Name] = map[string]any{"type": "stdio", "command": server.Command, "args": []any{server.Arguments[0], ""}, "env": map[string]any{"MODE": "${TEST_MODE}"}}
+		want["mcpServers"].(map[string]any)[server.Name] = map[string]any{"type": "stdio", "command": server.Link.(definition.Stdio).Command, "args": []any{server.Link.(definition.Stdio).Args[0], ""}, "env": map[string]any{"MODE": "${TEST_MODE}"}}
 	}
 	if !reflect.DeepEqual(decode(read(t, f.path)), want) {
 		t.Fatal("个人入口、参数边界、引用或非目标值有误")
@@ -101,7 +102,7 @@ func TestS2ToS6PersonalLifecycle(t *testing.T) {
 	f := setup(t)
 	testkit.Write(t, f.path, original)
 	t.Setenv("TEST_MODE", "unexpanded")
-	if err := os.WriteFile(f.server.Command, []byte("#!/bin/sh\ntouch started\n"), 0700); err != nil {
+	if err := os.WriteFile(f.server.Link.(definition.Stdio).Command, []byte("#!/bin/sh\ntouch started\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{".claude/settings.json", ".claude/skills/a/SKILL.md", ".codex/config.toml", ".mcp.json"} {
@@ -129,7 +130,7 @@ func TestS2ToS6PersonalLifecycle(t *testing.T) {
 		t.Fatal("无差异仍写入")
 	}
 	f.server.Name = "renamed"
-	f.server.Arguments[0] = "green"
+	f.server.Link.(definition.Stdio).Args[0] = "green"
 	rename := request(target, "rename", &f.server)
 	writes := 0
 	p.(projections)[personal.Claude].at = func(point string) {
@@ -163,7 +164,7 @@ func TestS2ToS6PersonalLifecycle(t *testing.T) {
 			t.Fatal("写入其他范围")
 		}
 	}
-	if read(t, f.server.Command) != "#!/bin/sh\ntouch started\n" {
+	if read(t, f.server.Link.(definition.Stdio).Command) != "#!/bin/sh\ntouch started\n" {
 		t.Fatal("命令原件被改写")
 	}
 	if _, err := os.Stat("started"); !os.IsNotExist(err) {

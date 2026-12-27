@@ -1,20 +1,21 @@
 package mcp
 
-import "github.com/Dimon94/kitmesh/internal/personal"
+import (
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/personal"
+)
 
 type AgentHost = personal.Host
-type VariableReference string
 
 type NewProjection func(personal.Locations) Projection
 type NewLibrary func(personal.Locations, Projection) Library
 type NewPanel func(Library) Panel
 
 type LocalServer struct {
-	ID, Name, Command string
-	Arguments         []string
-	Environment       map[string]VariableReference
-	Enabled           bool
-	Assignments       map[AgentHost]struct{}
+	ID string
+	definition.Definition
+	Enabled     bool
+	Assignments map[AgentHost]struct{}
 }
 
 type Panel interface {
@@ -57,12 +58,10 @@ type Change struct {
 	Host     AgentHost
 }
 
-// CommandLine 用单引号或双引号保留空格和空参数。Windows 原样保留反斜杠，
-// 双引号内用两个连续双引号表示一个双引号。其他平台在单引号外用反斜杠转义下一字符。
-// Environment 每行保留 NAME=${VAR} 原文。Assigned 只用于新增，空集合表示仅入库。
+// Input 保留当前表单或 JSON 草稿。Assigned 只用于新增，空集合表示仅入库。
 type Draft struct {
-	Name, CommandLine, Environment string
-	Assigned                       map[AgentHost]struct{}
+	Input    definition.DraftInput
+	Assigned map[AgentHost]struct{}
 }
 
 type ResolutionKind string
@@ -141,6 +140,7 @@ type Failure struct {
 	Code           FailureCode
 	Field, Path    string
 	Reason, Remedy string
+	Line, Column   int `json:",omitempty"`
 }
 
 func (f *Failure) Error() string { return f.Reason }

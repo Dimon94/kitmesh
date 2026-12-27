@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	projpkg "github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -20,7 +21,7 @@ func TestM02ReadEvidence(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(loc.Home, ".codex"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(loc.Home, ".pi", "agent"))
 	proj := projpkg.New(loc)
-	original := mcp.LocalServer{ID: "A", Name: "demo", Command: "demo-mcp", Arguments: []string{"blue sky", ""}, Enabled: true,
+	original := mcp.LocalServer{ID: "A", Definition: definition.Definition{Name: "demo", Link: definition.Stdio{Command: "demo-mcp", Args: []string{"blue sky", ""}}}, Enabled: true,
 		Assignments: map[mcp.AgentHost]struct{}{personal.Claude: {}}}
 	claude := filepath.Join(loc.Home, ".claude.json")
 	fact, err := proj.Apply(mcp.PersonalChange{
@@ -86,7 +87,7 @@ func TestM02ReadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.Server.ID != "A" || !slices.Equal(entry.Server.Arguments, []string{"blue sky", ""}) || len(entry.Server.Assignments) != 4 ||
+	if entry.Server.ID != "A" || !slices.Equal(entry.Server.Link.(definition.Stdio).Args, []string{"blue sky", ""}) || len(entry.Server.Assignments) != 4 ||
 		!bytes.Equal(originalHost, at(claude)) || !os.SameFile(originalFile, currentFile) {
 		t.Fatal("追加分配丢失身份、参数或重写了 Claude Code")
 	}
@@ -182,7 +183,7 @@ func TestM02RestorePreflightsAllHosts(t *testing.T) {
 			for host := range files {
 				assigned[host] = struct{}{}
 			}
-			s := save(t, open(), mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "group", CommandLine: `demo-mcp "blue sky" ""`, Assigned: assigned}})
+			s := save(t, open(), mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "group", CommandLine: `demo-mcp "blue sky" ""`}, Assigned: assigned}})
 			last := s.LastWrite.Operation
 			if len(s.LastWrite.Targets) != len(files) {
 				t.Fatal("恢复记录缺少逐项原操作")
@@ -225,7 +226,7 @@ func TestM02RestorePreflightsAllHosts(t *testing.T) {
 				return
 			}
 			if err != nil || s.Pending != nil || s.LastWrite != nil || len(s.Entries) != 1 ||
-				s.Entries[0].Server.ID != other.Server.ID || s.Entries[0].Server.Command != "updated" {
+				s.Entries[0].Server.ID != other.Server.ID || s.Entries[0].Server.Link.(definition.Stdio).Command != "updated" {
 				t.Fatalf("多端恢复未回退关联登记或保护邻项，%v", err)
 			}
 			for path := range prior {
@@ -262,7 +263,7 @@ func TestLegacyClaudeUnverifiedAndPending(t *testing.T) {
 	t.Run("旧待办只补记", func(t *testing.T) {
 		loc, stopped := isolated(t), host(t)
 		target := mcp.PersonalTarget{ServerID: "A", Host: personal.Claude, Name: "demo", Operation: mcp.OperationID{ID: "legacy"}}
-		server := mcp.LocalServer{ID: "A", Name: "demo", Command: "demo-mcp", Enabled: true, Assignments: map[mcp.AgentHost]struct{}{personal.Claude: {}}}
+		server := mcp.LocalServer{ID: "A", Definition: definition.Definition{Name: "demo", Link: definition.Stdio{Command: "demo-mcp"}}, Enabled: true, Assignments: map[mcp.AgentHost]struct{}{personal.Claude: {}}}
 		if _, err := stopped.Apply(mcp.PersonalChange{Target: target, Desired: &server}); err != nil {
 			t.Fatal(err)
 		}
@@ -291,7 +292,7 @@ func TestM02RenameAndRemoveKeepPartialResults(t *testing.T) {
 	claudePath := filepath.Join(loc.Home, ".claude.json")
 	testkit.Write(t, piPath, `{"mcpServers":{"taken":{"command":"external"}}}`)
 	l := library.New(loc, projpkg.New(loc))
-	s := save(t, l, mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "demo", CommandLine: "demo-mcp",
+	s := save(t, l, mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "demo", CommandLine: "demo-mcp"},
 		Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}, personal.Pi: {}}}})
 	entry := s.Entries[0]
 	s, err := l.Save(edit(entry, "taken", "demo-mcp changed"))

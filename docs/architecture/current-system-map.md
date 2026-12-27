@@ -21,7 +21,7 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 主窗口在 MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`。该入口复用窗口传入的个人目录，独立于技能搜索和扫描。面板、公共窗口接线与各宿主新会话调用分别验收。
 
 - repo://internal/mcp/panel/ 按服务器 ID 和宿主展示期望分配、配置读回及未完成动作。界面保留草稿、所见登记和确认。提交只走 `Panel.Submit`，重新核对走 `Reload`。
-- repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。技能登记保持独立。
+- repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。表单与单定义 JSON 共用 repo://internal/mcp/definition/，保存一个 stdio、HTTP 或 SSE 分支。Library 在交付意图落盘前核对受影响宿主的表达能力。技能登记保持独立。
 - repo://internal/mcp/projection/ 独占 Claude Code、Codex、Pi 和 Antigravity 个人配置中受管入口的写入、逐宿主回执和恢复。归属不明时保留现场。范围与检查见 repo://internal/mcp/AGENTS.md。
 
 ## Go 桌面读合同

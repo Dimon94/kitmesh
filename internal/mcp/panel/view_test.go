@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
@@ -90,7 +91,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 			t.Fatal("未读回受管个人入口")
 		}
 		server := state.Entries[0].Server
-		if server.Command != command || !slices.Equal(server.Arguments, args) {
+		if server.Link.(definition.Stdio).Command != command || !slices.Equal(server.Link.(definition.Stdio).Args, args) {
 			t.Errorf("%s 资源库中的命令或参数与输入不符", name)
 		}
 		data, err := os.ReadFile(filepath.Join(loc.Home, ".claude.json"))
@@ -127,7 +128,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	}
 	click("保存")
 	server := check("green")
-	if server.ID != id || server.Name != "green" || server.Environment["MODE"] != "${TEST_MODE}" {
+	if server.ID != id || server.Name != "green" || server.Link.(definition.Stdio).Env["MODE"] != "${TEST_MODE}" {
 		t.Fatal("编辑丢失草稿、身份、参数边界或引用")
 	}
 	click("启用 green")
@@ -191,7 +192,7 @@ func TestStaleRow(t *testing.T) {
 			if kind != mcp.Assign {
 				assigned[personal.Claude] = struct{}{}
 			}
-			old := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "demo", CommandLine: "echo old", Assigned: assigned}}).Entries[0]
+			old := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "demo", CommandLine: "echo old"}, Assigned: assigned}}).Entries[0]
 			if kind == mcp.Resume {
 				old = save(mcp.Change{Kind: mcp.Pause, ServerID: old.Server.ID, Before: &old}).Entries[0]
 			}
@@ -199,8 +200,8 @@ func TestStaleRow(t *testing.T) {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
 			}, 860, 620)
 			defer view.Close()
-			save(mcp.Change{Kind: mcp.Edit, ServerID: old.Server.ID, Before: &old, Draft: mcp.Draft{Name: "other", CommandLine: "printf new"}})
-			before := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: "demo", CommandLine: "echo replacement"}})
+			save(mcp.Change{Kind: mcp.Edit, ServerID: old.Server.ID, Before: &old, Draft: mcp.Draft{Input: definition.FormInput{Name: "other", CommandLine: "printf new"}}})
+			before := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "demo", CommandLine: "echo replacement"}}})
 			label := "分配给 Claude Code · "
 			if kind == mcp.Pause || kind == mcp.Resume {
 				label = "启用 "

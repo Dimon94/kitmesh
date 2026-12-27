@@ -12,7 +12,7 @@
 _Avoid_: 把 `.agents`、`.claude`、`.codex`、`.gemini` 或 `.pi` 目录本身当成 Agent；Harness。
 
 **本地 MCP 服务器（Local Server）**
-: MCP 资源库中由稳定 ID 标识的一份 stdio 定义，包含名称、命令、独立参数、环境变量引用、总开关和分配。改名保留 ID。
+: MCP 资源库内以稳定 ID 标识的服务器登记，持有一份 stdio、HTTP 或 SSE 定义。总开关与宿主分配属于登记。改名或切换连接类型保留 ID。
 
 **MCP 分配（Assignment）**
 : 用户为同一服务器 ID 选择的 Agent Host 集合。Claude Code、Codex、Pi 与 Antigravity 可独立选择，空集合表示仅入库。启用且已分配时才需要个人入口。暂停保留分配，撤回保留定义。

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -42,12 +43,12 @@ func TestS1ReadAndRejectInvalidDrafts(t *testing.T) {
 		t.Fatal("空库读取失败")
 	}
 	for _, bad := range []struct{ name, cmd, env, field string }{
-		{"", "probe", "", "Name"}, {"中文", "probe", "", "Name"}, {"a.b", "probe", "", "Name"}, {"a b", "probe", "", "Name"},
-		{"a", "  ", "", "CommandLine"}, {"a", `"" arg`, "", "CommandLine"}, {"a", `probe "open`, "", "CommandLine"},
-		{"a", `"C:\Program Files\echo.exe`, "", "CommandLine"},
-		{"a", "probe", "KEY=secret", "Environment"}, {"a", "probe", "1K=${KEY}", "Environment"}, {"a", "probe", "A=${K}\nB=${x y}", "Environment"},
+		{"", "probe", "", "name"}, {"中文", "probe", "", "name"}, {"a.b", "probe", "", "name"}, {"a b", "probe", "", "name"},
+		{"a", "  ", "", "command"}, {"a", `"" arg`, "", "command"}, {"a", `probe "open`, "", "command"},
+		{"a", `"C:\Program Files\echo.exe`, "", "command"},
+		{"a", "probe", "KEY=${BROKEN", "env"}, {"a", "probe", "1K=${KEY}", "env"}, {"a", "probe", "A=${K}\nB=${x y}", "env"},
 	} {
-		s, err := lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: bad.name, CommandLine: bad.cmd, Environment: bad.env, Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}}}})
+		s, err := lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: bad.name, CommandLine: bad.cmd, Environment: bad.env}, Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}}}})
 		if failure(t, err, mcp.InvalidField).Field != bad.field || s.Pending != nil || len(s.Entries) > 0 {
 			t.Fatalf("未定位 %s 或意外登记", bad.field)
 		}
@@ -80,18 +81,18 @@ func read(t *testing.T, l mcp.Library) mcp.Snapshot {
 func TestS5LibraryOnlyPreservesArguments(t *testing.T) {
 	loc := isolated(t)
 	t.Setenv("TEST_MODE", "private-test-value")
-	draft := mcp.Draft{Name: "echo_1-ok", CommandLine: `"/tmp/local probe" "blue sky" ""`, Environment: "MODE=${TEST_MODE}\nA=${OTHER}"}
+	draft := mcp.Draft{Input: definition.FormInput{Name: "echo_1-ok", CommandLine: `"/tmp/local probe" "blue sky" ""`, Environment: "MODE=${TEST_MODE}\nA=${OTHER}"}}
 	first := save(t, library.New(loc, nil), mcp.Change{Kind: mcp.Add, Draft: draft})
 	s := read(t, library.New(loc, nil))
 	if len(s.Entries) != 1 || s.LastWrite != nil {
 		t.Fatal("仅入库不应记录宿主写入")
 	}
 	a := s.Entries[0].Server
-	if a.ID == "" || a.ID != first.Entries[0].Server.ID || !a.Enabled || len(a.Assignments) != 0 || a.Command != "/tmp/local probe" || !slices.Equal(a.Arguments, []string{"blue sky", ""}) || a.Environment["MODE"] != "${TEST_MODE}" || a.Environment["A"] != "${OTHER}" {
+	if a.ID == "" || a.ID != first.Entries[0].Server.ID || !a.Enabled || len(a.Assignments) != 0 || a.Link.(definition.Stdio).Command != "/tmp/local probe" || !slices.Equal(a.Link.(definition.Stdio).Args, []string{"blue sky", ""}) || a.Link.(definition.Stdio).Env["MODE"] != "${TEST_MODE}" || a.Link.(definition.Stdio).Env["A"] != "${OTHER}" {
 		t.Fatal("身份、参数或引用读回不符")
 	}
 	_, err := library.New(loc, nil).Save(mcp.Change{Kind: mcp.Add, Draft: draft})
-	if f := failure(t, err, mcp.NameConflict); f.Field != "Name" || strings.Contains(f.Reason, os.Getenv("TEST_MODE")) {
+	if f := failure(t, err, mcp.NameConflict); f.Field != "name" || strings.Contains(f.Reason, os.Getenv("TEST_MODE")) {
 		t.Fatal("同名错误未定位或泄漏变量")
 	}
 }
@@ -101,7 +102,7 @@ func add(name string, assigned bool) mcp.Change {
 	if assigned {
 		hosts[personal.Claude] = struct{}{}
 	}
-	return mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Name: name, Assigned: hosts, CommandLine: `probe "blue sky" ""`, Environment: "MODE=${TEST_MODE}"}}
+	return mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Assigned: hosts, Input: definition.FormInput{Name: name, CommandLine: `probe "blue sky" ""`, Environment: "MODE=${TEST_MODE}"}}}
 }
 
 func action(kind mcp.ChangeKind, e mcp.Entry) mcp.Change {
@@ -111,7 +112,7 @@ func remove(e mcp.Entry) mcp.Change {
 	return action(mcp.Remove, e)
 }
 func edit(e mcp.Entry, name, cmd string) mcp.Change {
-	return mcp.Change{Kind: mcp.Edit, ServerID: e.Server.ID, Before: &e, Draft: mcp.Draft{Name: name, CommandLine: cmd}}
+	return mcp.Change{Kind: mcp.Edit, ServerID: e.Server.ID, Before: &e, Draft: mcp.Draft{Input: definition.FormInput{Name: name, CommandLine: cmd}}}
 }
 
 func TestS2S3S4S6AssignedLifecycle(t *testing.T) {
@@ -120,12 +121,12 @@ func TestS2S3S4S6AssignedLifecycle(t *testing.T) {
 	id := save(t, l, add("echo", true)).Entries[0].Server.ID
 	l = library.New(loc, p)
 	s := read(t, l)
-	if len(s.Entries) != 1 || s.Entries[0].Server.ID != id || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || !slices.Equal(s.Entries[0].Server.Arguments, []string{"blue sky", ""}) || s.Entries[0].Server.Environment["MODE"] != "${TEST_MODE}" || len(p.keys) != 1 {
+	if len(s.Entries) != 1 || s.Entries[0].Server.ID != id || s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || !slices.Equal(s.Entries[0].Server.Link.(definition.Stdio).Args, []string{"blue sky", ""}) || s.Entries[0].Server.Link.(definition.Stdio).Env["MODE"] != "${TEST_MODE}" || len(p.keys) != 1 {
 		t.Fatal("重开后入口、身份或参数不符")
 	}
 	s = save(t, l, edit(s.Entries[0], "renamed", "probe green"))
 	a := s.Entries[0].Server
-	if a.ID != id || len(a.Assignments) != 1 || !slices.Equal(a.Arguments, []string{"green"}) || p.request.Name != "echo" || len(p.keys) != 1 || p.keys["renamed"].ServerID != id {
+	if a.ID != id || len(a.Assignments) != 1 || !slices.Equal(a.Link.(definition.Stdio).Args, []string{"green"}) || p.request.Name != "echo" || len(p.keys) != 1 || p.keys["renamed"].ServerID != id {
 		t.Fatal("改名丢失身份、参数或分配")
 	}
 	save(t, l, action(mcp.Pause, s.Entries[0]))
@@ -141,7 +142,7 @@ func TestS2S3S4S6AssignedLifecycle(t *testing.T) {
 	}
 	save(t, l, add("other", false))
 	c := remove(s.Entries[0])
-	c.Draft = mcp.Draft{Name: "other", CommandLine: "invalid '"}
+	c.Draft = mcp.Draft{Input: definition.FormInput{Name: "other", CommandLine: "invalid '"}}
 	save(t, l, c)
 	s = read(t, library.New(loc, p))
 	if len(s.Entries) != 1 || s.Entries[0].Server.Name != "other" || len(p.keys) != 0 || s.LastWrite.After != nil || s.LastWrite.Before.Server.Name != "renamed" {
@@ -179,7 +180,7 @@ func TestS11NoLaunchOrExpansion(t *testing.T) {
 	}
 	t.Setenv("TEST_MODE", "sentinel-"+filepath.Base(loc.Home))
 	c := add("A", true)
-	c.Draft.CommandLine = probe
+	c.Draft.Input = definition.FormInput{Name: "A", CommandLine: probe, Environment: "MODE=${TEST_MODE}"}
 	s := save(t, library.New(loc, p), c)
 	if s.Entries[0].Hosts[personal.Claude].State != mcp.Managed || s.Entries[0].Hosts[personal.Claude].Problem != nil {
 		t.Fatal("应仅报告配置读回")

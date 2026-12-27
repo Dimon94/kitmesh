@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
@@ -26,7 +27,7 @@ func (p interrupt) Apply(c mcp.PersonalChange) (mcp.HostFact, error) {
 type request struct {
 	Kind, ID string
 	Draft    struct {
-		mcp.Draft
+		definition.FormInput
 		Assigned bool
 	}
 	Interrupt bool
@@ -70,7 +71,7 @@ func main() {
 		}
 		s, err = api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: mcp.ResolutionKind(req.Kind), Operation: op, Host: personal.Claude}})
 	default:
-		draft := req.Draft.Draft
+		draft := mcp.Draft{Input: req.Draft.FormInput}
 		if req.Draft.Assigned {
 			draft.Assigned = map[mcp.AgentHost]struct{}{personal.Claude: {}}
 		}

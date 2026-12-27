@@ -10,8 +10,10 @@ import (
 
 type projection struct {
 	t                            *testing.T
+	host                         mcp.AgentHost
 	keys, previous               map[string]mcp.PersonalTarget
 	request                      mcp.PersonalTarget
+	desired                      *mcp.LocalServer
 	fact                         mcp.HostFact
 	reject, readErr, interrupted mcp.FailureCode
 	writes, attempts, restores   int
@@ -19,7 +21,7 @@ type projection struct {
 }
 
 func host(t *testing.T) *projection {
-	return &projection{t: t, keys: make(map[string]mcp.PersonalTarget)}
+	return &projection{t: t, host: personal.Claude, keys: make(map[string]mcp.PersonalTarget)}
 }
 
 func problem(code mcp.FailureCode) *mcp.Failure {
@@ -71,7 +73,8 @@ func (p *projection) rejectWrite(code mcp.FailureCode) (mcp.HostFact, error) {
 func (p *projection) Apply(c mcp.PersonalChange) (mcp.HostFact, error) {
 	p.attempts++
 	p.request = c.Target
-	if c.Target.Operation.ID == "" || c.Target.Operation.RestoreOf != "" || c.Target.Host != personal.Claude || c.Target.ServerID == "" {
+	p.desired = c.Desired
+	if c.Target.Operation.ID == "" || c.Target.Operation.RestoreOf != "" || c.Target.Host != p.host || c.Target.ServerID == "" {
 		p.t.Fatal("交付的操作或个人目标无效")
 	}
 	if p.reject != "" {
@@ -108,7 +111,7 @@ func (p *projection) Apply(c mcp.PersonalChange) (mcp.HostFact, error) {
 
 func (p *projection) RestoreLastWrite(host mcp.AgentHost, op mcp.OperationID) (mcp.HostFact, error) {
 	p.restores++
-	if host != personal.Claude || op.ID == "" || op.ID == op.RestoreOf || op.RestoreOf != p.request.Operation.ID {
+	if host != p.host || op.ID == "" || op.ID == op.RestoreOf || op.RestoreOf != p.request.Operation.ID {
 		p.t.Fatal("恢复没有独立操作或关联了错误的写入")
 	}
 	p.request = p.fact.Target

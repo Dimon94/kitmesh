@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -81,10 +82,10 @@ func TestIsolatedContract(t *testing.T) {
 	var profile mcp.HostProfile = unavailableProfile{}
 
 	add := mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{
-		Name: "demo", CommandLine: command + ` "blue sky" ""`, Assigned: assigned,
+		Input: definition.FormInput{Name: "demo", CommandLine: command + ` "blue sky" ""`}, Assigned: assigned,
 	}}
 	server := mcp.LocalServer{
-		ID: "A", Name: "demo", Command: command, Arguments: []string{"blue sky", ""},
+		ID: "A", Definition: definition.Definition{Name: "demo", Link: definition.Stdio{Command: command, Args: []string{"blue sky", ""}}},
 		Enabled: true, Assignments: assigned,
 	}
 	entry := mcp.Entry{Server: server, Version: 1, Hosts: map[mcp.AgentHost]mcp.HostStatus{}}

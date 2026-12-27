@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -244,7 +245,14 @@ func (v screen) row(e mcp.Entry, pending *mcp.Pending) {
 				ui.ButtonBase().Label("编辑 " + server.Name).Key("mcp-edit-" + server.ID).Disabled(globalBlocked).OnClick(func() { v.editing.Set(&e) }).Children(func() {
 					ui.Text(server.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.BreakAll(true))
 				})
-				ui.Text(fmt.Sprintf("直连 · %s · %d 个参数 · %d 个环境变量引用", server.Command, len(server.Arguments), len(server.Environment))).Style(muted, s.BreakAll(true))
+				switch link := server.Link.(type) {
+				case definition.Stdio:
+					ui.Text(fmt.Sprintf("直连 · %s · %d 个参数 · %d 个环境变量", link.Command, len(link.Args), len(link.Env))).Style(muted, s.BreakAll(true))
+				case definition.HTTP:
+					ui.Text("HTTP").Style(muted)
+				case definition.SSE:
+					ui.Text("SSE").Style(muted)
+				}
 			})
 			summary := fmt.Sprintf("已分配给 %d 个宿主", len(server.Assignments))
 			switch {
@@ -262,19 +270,10 @@ func (v screen) row(e mcp.Entry, pending *mcp.Pending) {
 				if server.Enabled {
 					apply(mcp.Pause, "")
 				} else {
-					for _, h := range hosts {
-						if _, selected := server.Assignments[h.id]; selected {
-							if reason := referenceLimit(h.id, environmentText(&server)); reason != "" {
-								v.show(v.current.Peek().Snapshot, &mcp.Failure{Code: mcp.InvalidField, Field: server.Name, Reason: reason})
-								return
-							}
-						}
-					}
 					apply(mcp.Resume, "")
 				}
 			})
 		})
-		env := environmentText(&server)
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
 			for _, h := range hosts {
 				fact := e.Hosts[h.id]
@@ -289,10 +288,6 @@ func (v screen) row(e mcp.Entry, pending *mcp.Pending) {
 				ui.Column().Style(s.Gap(4), s.Align(s.Center), s.Grow(1)).Children(func() {
 					toggle := ui.Toggle(ui.NewSignal(assigned), "").Label(label + h.name + " · " + server.Name).Key("mcp-assign-" + server.ID + "-" + string(h.id))
 					toggle.Disabled(pending != nil || fact.Problem != nil && !fact.Unverified).OnChange(func() {
-						if reason := referenceLimit(h.id, env); kind == mcp.Assign && reason != "" {
-							v.show(v.current.Peek().Snapshot, &mcp.Failure{Code: mcp.InvalidField, Field: server.Name, Reason: reason})
-							return
-						}
 						apply(kind, h.id)
 					}).Children(func() {
 						if h.id == personal.Pi {

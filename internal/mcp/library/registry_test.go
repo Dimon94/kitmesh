@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	proj "github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -118,7 +119,7 @@ func TestStaleEditorAfterRestore(t *testing.T) {
 		}
 	}
 	fresh := read(t, a).Entries[0]
-	if fresh.Hosts[personal.Claude].State != mcp.Managed || fresh.Server.Arguments[0] != "new" {
+	if fresh.Hosts[personal.Claude].State != mcp.Managed || fresh.Server.Link.(definition.Stdio).Args[0] != "new" {
 		t.Fatal("最新登记或个人入口被覆盖")
 	}
 	save(t, a, edit(fresh, "demo", "echo confirmed"))

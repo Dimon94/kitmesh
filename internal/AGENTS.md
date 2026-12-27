@@ -23,6 +23,12 @@
 - `personal/reader.go` 固定 `Open`、`Browse` 和 `Reader` 的参数。App 和读模型各自定义返回类型。
 - `testkit/fixture.go` 提供 `New(t)` 创建隔离目录，`Write(t, path, text)` 写入样本，`Repository(t, root, origin)` 提交本地目录，`Git(t, root, args...)` 操作样本历史。只传测试目录。用 `go test -v ./internal/testkit -run TestIsolatedCheckout` 复跑 `fixture_test.go` 的磁盘与 Git 读回。
 
+## 调用面与用法估算共享值
+
+- `personal/surface.go` 定义个人与项目选择、撤回明细、索引健康和会话证据。`SessionObservation` 绑定单一会话维度和实际目录。`personal/registry.go` 的 `Observation` 继续表示逐检出 Git 检查结果。
+- `personal/usage.go` 共用 `LoadSnapshot`、`StartupRecord` 和 `EstimateTokens`。调用方传字符数。启动样本只携带宿主和时间。
+- `testkit/surface.go` 的 `NewSurface(t)` 装入两份物理检出、共享入口、含上次启用档的登记和两种索引文件。`SessionObservations` 生成三项合成证据。运行 `go test ./internal/personal ./internal/testkit` 核对共享值、只读入口和样本。
+
 ## 手动项目、逐检出观察和来源映射
 
 - repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。

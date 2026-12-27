@@ -252,11 +252,13 @@ func (s *scan) recordWorktree(dir string) {
 	}
 	s.worktrees[dir] = true
 	out, err := localGit(s.ctx, dir, "config", "--local", "--get", "remote.origin.url")
+	tree := personal.Worktree{Root: personal.CanonicalPath(dir), Origin: strings.TrimSpace(string(out))}
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
 		s.issue(dir, fmt.Sprintf("本地 Git 来源读取失败。请检查工作树后重新扫描。%v", err))
+		tree.OriginUnreadable = true
 	}
-	s.Worktrees = append(s.Worktrees, personal.Worktree{Root: personal.CanonicalPath(dir), Origin: strings.TrimSpace(string(out))})
+	s.Worktrees = append(s.Worktrees, tree)
 }
 
 func localGit(ctx context.Context, dir string, args ...string) ([]byte, error) {

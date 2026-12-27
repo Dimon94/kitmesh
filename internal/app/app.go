@@ -29,6 +29,7 @@ const (
 )
 
 type Scan struct {
+	Mapping  *MappingReceipt
 	Blocked  error
 	Records  p.Records
 	Roots    []p.RootReport

@@ -128,15 +128,35 @@ func installImpact(plan *app.InstallReview) {
 		ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {
 			ui.Text(hostNames([]p.Host{target.Claim.Host}) + "　·　" + levelNames[target.Claim.Level]).Style(s.FontWeight(s.Semibold))
 			readable("安装位置　" + target.Path)
+			for _, path := range target.Work.EntryFiles {
+				readable("待写入入口或资源　" + path)
+			}
 			if target.Claim.Level == p.Indexed {
 				readable("按需索引　" + indexFile(target))
+				if target.Work.AddIndexRow {
+					readable("待添加索引行　" + filepath.Join(target.Path, "SKILL.md"))
+				}
+				for _, path := range target.Work.IndexFiles {
+					readable("待写入索引文件　" + path)
+				}
 			} else {
 				ui.Text("不加入按需索引").Style(muted)
 			}
 			if target.RulePath != "" {
-				readable("个人规则　" + target.RulePath)
+				label := "保留个人规则"
+				if target.Work.AppendRule {
+					label = "待添加个人指引"
+				} else if target.Work.RuleIssue != nil {
+					label = "个人规则"
+				}
+				readable(label + "　" + target.RulePath)
 				readable(target.Guidance)
 				readable(target.Undo)
+			}
+			for _, issue := range []*p.Issue{target.Work.IndexIssue, target.Work.RuleIssue} {
+				if issue != nil {
+					readable(issue.Path + "　" + issue.Reason)
+				}
 			}
 			for _, entry := range target.Preserved {
 				label := "保留个人入口"

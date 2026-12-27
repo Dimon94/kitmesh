@@ -216,7 +216,11 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 			}
 			files, err := filesFor(t, entry)
 			if err == nil {
-				_, err = files.inspect(t, existing)
+				var missing []artifact
+				missing, err = files.inspect(t, existing)
+				for _, file := range missing {
+					t.Work.EntryFiles = append(t.Work.EntryFiles, file.path)
+				}
 			}
 			if err == nil {
 				t.Preserved, err = entrances(t, entry.Name, profile, scan, catalog)
@@ -224,6 +228,15 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 			if err != nil {
 				conflicts = append(conflicts, err)
 				continue
+			}
+			s.previewIndex(&t, rowFor(t, entry), records)
+			if t.RulePath != "" {
+				_, found, err := ruleRead(t.RulePath, t.Guidance)
+				if err != nil {
+					t.Work.RuleIssue = new(issue(t.RulePath, err))
+				} else {
+					t.Work.AppendRule = !found
+				}
 			}
 			impact.Targets = append(impact.Targets, t)
 		}

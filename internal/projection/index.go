@@ -35,6 +35,10 @@ func validIndexPath(path string) bool {
 	return filepath.IsAbs(path) && !strings.ContainsAny(path, lineBreaks+"\t") && filepath.Clean(path) == path
 }
 
+func invalidIndexPath(path string) error {
+	return blocked(path, "技能路径无法写入索引。请重选不含制表符或换行的安装位置。")
+}
+
 func rowFor(t p.InstallTarget, entry p.Entry) indexRow {
 	name, description := entry.Name, entry.Description
 	if t.IndexMode != cliMode {
@@ -271,18 +275,52 @@ func verifyRows(disk indexDisk, t p.InstallTarget, records *p.Records) error {
 	return nil
 }
 
-func (s *Projection) addIndexRows(t p.InstallTarget, wanted []indexRow, records p.Records) (indexDisk, error) {
+func (s *Projection) checkedIndex(t p.InstallTarget, records p.Records) (indexDisk, error) {
 	disk, err := s.readIndex(t)
-	if err != nil {
-		return disk, err
+	if err == nil {
+		err = verifyRows(disk, t, &records)
 	}
-	if err := verifyRows(disk, t, &records); err != nil {
-		return disk, err
+	return disk, err
+}
+
+func (s *Projection) previewIndex(t *p.InstallTarget, row indexRow, records p.Records) {
+	disk, err := s.checkedIndex(*t, records)
+	if err != nil {
+		t.Work.IndexIssue = new(issue(t.IndexPath, err))
+		return
+	}
+	if t.Claim.Level != p.Indexed {
+		return
+	}
+	switch old, found := disk.rows[row.Path]; {
+	case !validIndexPath(row.Path):
+		t.Work.IndexIssue = new(issue(row.Path, invalidIndexPath(row.Path)))
+	case found && old != row:
+		t.Work.IndexIssue = new(issue(disk.file, blocked(disk.file, "原目标的索引行与原件不符。请核对内容后重新确认。")))
+	default:
+		t.Work.AddIndexRow = !found
+		for _, file := range disk.gaps {
+			t.Work.IndexFiles = append(t.Work.IndexFiles, file.path)
+		}
+		if disk.data == nil {
+			t.Work.IndexFiles = append(t.Work.IndexFiles, disk.file)
+		}
+	}
+}
+
+func (s *Projection) addIndexRows(t p.InstallTarget, wanted []indexRow, disk indexDisk) (indexDisk, error) {
+	for _, file := range disk.gaps {
+		if !slices.Contains(t.Work.IndexFiles, file.path) {
+			return disk, unconfirmedGap(file.path)
+		}
+	}
+	if disk.data == nil && !slices.Contains(t.Work.IndexFiles, disk.file) {
+		return disk, unconfirmedGap(disk.file)
 	}
 	changed := false
 	for _, row := range wanted {
 		if !validIndexPath(row.Path) {
-			return disk, blocked(row.Path, "技能路径无法写入索引。请重选不含制表符或换行的安装位置。")
+			return disk, invalidIndexPath(row.Path)
 		}
 		if old, exists := disk.rows[row.Path]; exists {
 			if old != row {

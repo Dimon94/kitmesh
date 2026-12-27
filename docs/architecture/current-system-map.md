@@ -24,7 +24,7 @@ repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://i
 
 主窗口在 repo://cmd/kitmesh/source.go 预览公开仓库、本机文件夹或已登记行。repo://internal/app/preview.go 在后台调用 Git、Discovery 和 Identity，只向当前会话发布原件与版本。改选、取消和过期回传释放本轮暂存。既有行按身份和实际目录重读，预览不写登记或宿主。
 
-repo://internal/app/install.go 与检查共用运行槽。Host Profile 决定当前可选宿主，Projection 披露目标与冲突。确认只消费当前选择一次。远端保留完整仓库后按实际根重新核对原件与影响。Registry 一次提交本批原件、必要的旧版升级和首装主张。仅入库不写宿主和偏好。登记成功后才由 Projection 安装并逐项核实，补齐须重新确认原目标。repo://cmd/kitmesh/install.go 展示磁盘结果，不能据此认定新会话已经调用。
+repo://internal/app/install.go 与检查共用运行槽。Host Profile 决定当前可选宿主，Projection 披露目标、缺项与冲突。确认只消费当前选择一次，缺项或阻塞变化时须重新预览。远端保留完整仓库后按实际根重新核对原件与影响。Registry 一次提交本批原件、必要的旧版升级和首装主张。仅入库不写宿主和偏好。登记成功后才由 Projection 安装并逐项核实，补齐须重新确认原目标和缺项，提交后新增缺项逐项报告。repo://cmd/kitmesh/install.go 展示磁盘结果，不能据此认定新会话已经调用。
 
 主窗口从「帮助」打开操作记录。repo://internal/app/activity.go 按需读取历史，关闭后保留浏览状态。定位交 repo://internal/readmodel/locate.go 核对当前身份和实际检出，同一检出的多行展示只算一个位置。repo://internal/app/recovery.go 负责受限登记的独立确认和旧文件的本轮披露。Registry 撤销写入依据后，维护入口禁用卸载并提示重新读取。登记受限时隐藏技能列表和卸载入口，禁用来源映射，操作记录只读。交互与验证见 repo://internal/AGENTS.md 的「主窗口的历史与恢复」。
 
@@ -36,7 +36,7 @@ repo://internal/discovery/project.go 统一判定项目目录资格。repo://int
 
 受限读取保留登记原件，阻止常规提交。同一 Registry 的 `Reset` 只接受对本次损坏或未来版原件的明确确认。核对文件身份和字节后，先在同目录独立保留原字节，再沿用常规原子写入路径保存空 v3。失败保持受限，调用方按实际保留位置和登记路径引导修复、重读。重置不写操作记录。
 
-Go 来源首装复用 repo://internal/hostprofile/available.go 的 `Available` 核实宿主的执行与专属根写入资格，共享根只披露读者。repo://internal/registry/registration.go 的 `RegisterOriginals` 经同一 `Commit` 仅登记所选原件及明确目标。首装需要受管记录时在一次提交内升级旧档并保留迁移前字节。repo://internal/projection 的 `PreviewInstallation` 披露原件、目标、档位、索引、规则和旧入口，`Install` 消费确认影响和成功提交值，只写所选专属目标及相应索引和规则。`InspectInstallation` 分列入口、资源、索引和规则的磁盘核对。窗口接线、常规调和和真实宿主新会话由各自交付验证。
+Go 来源首装复用 repo://internal/hostprofile/available.go 的 `Available` 核实宿主的执行与专属根写入资格，共享根只披露读者。repo://internal/registry/registration.go 的 `RegisterOriginals` 经同一 `Commit` 仅登记所选原件及明确目标。首装需要受管记录时在一次提交内升级旧档并保留迁移前字节。repo://internal/projection 的 `PreviewInstallation` 披露原件、目标、档位、缺项、阻塞和旧入口，`Install` 消费确认影响和成功提交值，只补本轮已确认且仍缺失的入口、资源、索引和规则。`InspectInstallation` 分列入口、资源、索引和规则的磁盘核对。窗口接线、常规调和和真实宿主新会话由各自交付验证。
 
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
 

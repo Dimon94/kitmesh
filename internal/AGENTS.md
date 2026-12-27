@@ -132,8 +132,8 @@
 - repo://internal/readmodel/retained.go 按个人行和登记原件列出实际位置。`PreviewRetained` 核对行与目录，只展示该条原件，不再克隆。用 `go test -v ./internal/app -run Preview` 和 repo://script/verify_desktop.py 的 `--source` 复跑。repo://script/verify_source.py 的重开场景预置已登记样本。
 - repo://internal/hostprofile/available.go 的 `Available(locations)` 仅列可执行且有专属根写入资格的宿主。默认档位为按需搜索。共享根附实际读者，只说明影响。
 - 同一 Registry 已 `Load` 后调用 `Commit(registry.RegisterOriginals(items))`。远程先保留检出，以实际原件生成选项。仅入库传空 Install。首装可在同次提交升级 v1/v2，按迁移前字节保留一份旧档。安装预览与确认均调用同一 Registry 的 `MigrationPath(version)`。普通提交改变留存位置时，旧确认失效，须重新预览。提交成功才发布 Records。漂移或持久化未确认时重新读取并选择。
-- repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标，整批预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
-- repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。
+- repo://internal/projection/projection.go 的 `New(locations, search)` 接收应用内查询工具的绝对路径。静态表可留空。窗口用 `PreviewInstallation` 按真实原件、Catalog 和现有 Records 披露目标、入口及资源缺项、索引行及文件缺项和待追加的个人指引。索引或规则已有阻塞时披露原因，整批入口预览成功才可确认。远程保留后用实际根和原件重建影响，复核确认范围后提交登记。调用方只将当轮成功提交返回的 Records 与已确认 Impact 交给 `Install`。
+- repo://internal/projection/install.go 的 `Install` 只首写或补齐原目标，保留已有档位、其他宿主和无法核实的文件。`InspectInstallation` 逐目标读回入口、索引及适用规则。补齐先重新预览和确认。确认前的缺项或阻塞变化使旧确认失效。提交后新增缺项在读回中报告，本轮写入只处理已披露且仍缺失的产物。常规调和、CLI 真实查询和新会话调用由后续链路验证。运行 `go test -v ./internal/projection/...` 复跑隔离目录。
 
 - repo://internal/app/install.go 的 `SelectInstall` 从当前候选选择不重复的身份。未选目标用 nil，明确仅入库用非 nil 空集合。只有本轮 `Review.ID` 可交给 `ConfirmInstall`。重选、取消和重扫使旧确认失效。确认占用检查共用的 `inFlight`，先复核，再保留、登记和安装。登记保存失败保留已落位仓库。外部变更、迁移失败或持久性未确认时，从受限页重新读取，不续装。
 - repo://internal/app/install_hosts.go 只从 `remembered-source-hosts.json` 预选可用宿主，确认安装并成功登记后才更新偏好。CLI 索引使用桌面程序同目录的 `kitmesh-skill-search`。repo://cmd/kitmesh/install.go 逐项列出 `Result.Readbacks`，新会话另行验证。`RetryInstall` 按当前失败项重新读取原件，只接受原目标和原档位。

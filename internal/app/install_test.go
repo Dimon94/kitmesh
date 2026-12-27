@@ -134,7 +134,7 @@ func TestLibraryOnlyLocalInstallS3S5S10S15(t *testing.T) {
 }
 
 func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
-	for _, change := range []string{"move", "replace", "asset", "link", "host", "entry", "registry", "migration"} {
+	for _, change := range []string{"move", "replace", "asset", "link", "host", "entry", "index", "registry", "migration"} {
 		t.Run(change, func(t *testing.T) {
 			l := testkit.New(t)
 			testkit.SourceHosts(t, l, "codex")
@@ -173,6 +173,8 @@ func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
 				}
 			case "entry":
 				testkit.Write(t, plan.Impact.Targets[0].Path, "occupied")
+			case "index":
+				testkit.Write(t, plan.Impact.Targets[0].IndexPath, "occupied")
 			case "registry":
 				testkit.Write(t, file, string(readFile(t, file))+"\n")
 			case "migration":
@@ -199,6 +201,14 @@ func TestInstallRejectChangesS3S6S7S8S10(t *testing.T) {
 			if change == "entry" {
 				if string(readFile(t, plan.Impact.Targets[0].Path)) != "occupied" {
 					t.Fatal("覆盖已有入口")
+				}
+			} else if change == "index" {
+				target := plan.Impact.Targets[0]
+				if string(readFile(t, target.IndexPath)) != "occupied" {
+					t.Fatal("覆盖索引占位")
+				}
+				if _, err := os.Lstat(target.Path); !os.IsNotExist(err) {
+					t.Fatal("确认前索引变化仍写入入口", err)
 				}
 			} else if _, err := os.Stat(filepath.Join(l.Home, ".codex")); !os.IsNotExist(err) {
 				t.Fatal(err)
@@ -241,6 +251,7 @@ func TestInstallConflictAndRepairS8S12S13S14(t *testing.T) {
 	}
 	testkit.Write(t, index, "个人文件")
 	testkit.Write(t, rule, "个人正文\n")
+	plan = review(t, a, targets, ids[0])
 	a.ConfirmInstall(plan.ID)
 	v = a.Model().Preview
 	if v.Result == nil || len(v.Result.Readbacks) != 4 {

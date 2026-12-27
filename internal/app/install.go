@@ -165,6 +165,7 @@ func (a *App) reviewInstall(v *SourcePreview, scan Scan) (*InstallReview, error)
 
 func sameRepair(a, b p.InstallTarget) bool {
 	a.Preserved, b.Preserved = nil, nil
+	a.Work, b.Work = p.InstallWork{}, p.InstallWork{}
 	return reflect.DeepEqual(a, b)
 }
 

@@ -29,12 +29,21 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 `go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test ./...` 核对版本与样本。样本通过只证明隔离目录和本地 Git 历史可用。
 
-repo://script/build_desktop.sh 以 `cmd/kitmesh` 为正式主窗口入口。以下命令在该入口落地后生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
+repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 独占查询、展开项和扫描模型。打开与重扫依次调用 Registry、Discovery 和 Identity。登记受限时仅发布错误。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生分组和计数。repo://cmd/kitmesh/window.go 订阅 Signals，按行 ID 定位技能。
+
+repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 
 ```sh
 script/build_desktop.sh darwin/arm64
 script/build_desktop.sh windows/amd64
 script/build_desktop.sh linux/amd64
+```
+
+用 repo://script/verify_desktop.py 在有图形桌面的目标机验证分组、搜索、同名行原文、滚动与切换文件、读取失败恢复、关闭后保留查询和展开项、重扫和登记恢复。macOS、Linux 用 Unix 域套接字，Windows 用回环 TCP。仅 `--automation` 产物包含 MyGo 自动化插件，窗口和业务入口与常规构建共用。以 macOS 为例，另两端替换构建目标。
+
+```sh
+binary=$(script/build_desktop.sh darwin/arm64 --automation)
+python3 -B script/verify_desktop.py "$binary" "$(mktemp -d)"
 ```
 
 ## 当前链路
@@ -100,7 +109,7 @@ LIB-09 退出由 AppModel 串起同轮完整调用面盘点、确认复核、限
 | AppIdentity | 产品展示名、Bundle ID、主窗口 ID | 用户配置 | 静态常量 | Swift 标准库 | `KitMeshTests.testProductIdentity` |
 | HostProfile | 四宿主标识、发现根、同名诊断、四档与受管写入资格 | 扫描、身份和 UI | `HostProfiles.personalSkillRoots()`、`hosts(for:scope:homeDirectory:)`、`HostVerificationStatus`、`NameCollisionEngine.groups(from:)` | Foundation | `DiscoveryPiRootsTests.swift`、`NameCollisionTests.swift` |
 | ManagedProjection | 接管预览、受管投影与两种索引调和、项目技能本机调和（Pi 独占扩展+按项目索引、Codex `config.toml` 结构化合并写与单槽备份/漂移检测）、磁盘健康检查及逐宿主冲突报告 | 上游写入、项目目录写入、接管主张持久化 | `ProjectionReconciling`、`FileSystemProjectionReconciler`、`ProjectExposureReconciling`、`FileSystemProjectExposureReconciler` | HostProfile、Identity、Persistence 值类型 | `ManagedProjectionTests.swift`、`ControlPlaneE2ETests.swift`、`ProjectSkillsE2ETests.swift` |
-| 技能索引 CLI | App 内置工具，只读打开当前目录内的常规文件 `index.json`，按关键词返回最多五条技能路径 | 宿主筛选、索引调和 | `Contents/MacOS/kitmesh-skill-search` | Darwin、Foundation、ManagedProjection 的 `SkillIndexRow` | `SkillSearchE2ETests.swift` |
+| 技能索引 CLI | 只读打开当前目录内的常规文件 `index.json`，按关键词返回最多五条技能路径 | 宿主筛选、索引调和 | 独立命令 `cmd/skill-search`，App 内置工具 `Contents/MacOS/kitmesh-skill-search` | 独立命令仅用 Go 标准库，内置工具用 Darwin、Foundation、ManagedProjection 的 `SkillIndexRow` | `cmd/skill-search/main_test.go`、`SkillSearchE2ETests.swift` |
 | LegacyResidue | 旧残留报告、只读检查与 Pi 独占文件卸载 | 共享配置写入 | `LegacyResidueHandling`、`FileSystemLegacyResidueHandler` | HostProfile 值类型、Foundation | `LegacyResidueTests.swift` |
 | MagpieImport | 所选旧库的盘点、范围内读取、原件证据与逐宿主入口事实，以及显式确认的单原件独立复制 | 原件裁决、预览状态、登记写入、旧库和宿主写入 | `MagpieImportReader.swift` 实现 `MagpieReading.read(root:scope:)`。范围读取归 `MagpieScopedDisk.swift`，入口取证归 `MagpieImportEntries.swift`，未支持宿主的默认目录证据归 `MagpieHostDirectories.swift`，原件证据归 `MagpieImportOriginals.swift` | HostProfile、Identity、Registry 与 Discovery 值类型、`SkillMarkdown` 根字段解析 | repo://KitMesh/MagpieImport/AGENTS.md |
 | Discovery | Discovery Scan：遍历全部 Scan Root、发现入口标注；Project Scan Root 集中排除 `.git`、依赖与构建产物目录并设 10 层深度保险，denylist 命中记 Scan Issue 但仍为 complete，第 11 层截断记 Issue/partial；软链接解析、Canonical Path 去重防环、SKILL.md 解析校验（name 缺失/空白时回退安装目录名）与原文读取、Git 工作树根检测（`.git` 存在性）、复制投影内容指纹（SHA-256，fail closed）、受管标记与描述值类型 | 宿主规则与冲突诊断（归 HostProfile）、身份归因与指纹聚合（归 Identity）、Git 子进程 | `Discovery.personalSkillRoots`、`scanAll(personalRoots:projectRoots:)`、`scanPersonalRoots(_:)`、`scanProjectRoot(_:)`、`skillMarkdown(atCanonicalPath:)`、`contentFingerprint(ofSkillAtCanonicalPath:)` | Foundation、CryptoKit、HostProfile | `KitMeshTests/DiscoveryTests.swift`、`DiscoveryPiRootsTests.swift` |

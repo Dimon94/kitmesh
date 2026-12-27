@@ -1,0 +1,165 @@
+name: M07 检查更新 S13 三端验收
+
+on:
+  push:
+    branches: [test/216-check-acceptance]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin/arm64
+          - runner: windows-2025
+            target: windows/amd64
+          - runner: ubuntu-24.04
+            target: linux/amd64
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRODUCT: 6d33aa9cfbf22bd4de998c9a92d6623096187f79
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.PRODUCT }}
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.13'
+      - name: 安装 GTK 4、中文字体和 X11 窗口工具
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11 xdotool
+      - name: 正式构建
+        id: release
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop"
+          {
+            set -ex
+            test "$(git rev-parse HEAD)" = "$PRODUCT"
+            echo "$GITHUB_SHA" "$ImageOS" "$ImageVersion"
+            git rev-parse HEAD
+            go version
+            python3 --version
+            binary=$(script/build_desktop.sh ${{ matrix.target }})
+            go version -m "$binary"
+            echo "RELEASE=$binary" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$RUNNER_TEMP/desktop/release.log"
+      - name: 启动隔离的正式应用并核对系统可见窗口
+        run: |
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a dbus-run-session --); fi
+          "${display[@]}" python3 -u -B - "$RELEASE" <<'PY' 2>&1 | tee "$RUNNER_TEMP/desktop/launch.log"
+          import ctypes, os, plistlib, subprocess, sys, tempfile, time
+          from pathlib import Path
+
+          def visible_window(pid):
+              if sys.platform == "win32":
+                  user = ctypes.windll.user32
+                  hwnd = user.FindWindowW(None, "KitMesh")
+                  owner = ctypes.c_ulong()
+                  user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                  if owner.value == pid and user.IsWindowVisible(hwnd):
+                      return {"HWND": hwnd, "title": "KitMesh"}
+              elif sys.platform == "linux":
+                  query = subprocess.run(["xdotool", "search", "--onlyvisible", "--all", "--pid", str(pid),
+                                          "--name", "^KitMesh$"], stdout=subprocess.PIPE, text=True)
+                  if query.returncode == 0:
+                      return {"XID": query.stdout.strip(), "title": "KitMesh"}
+              else:
+                  cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                  cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+                  ptr = ctypes.c_void_p
+                  cg.CGWindowListCopyWindowInfo.restype = ptr
+                  cf.CFPropertyListCreateData.restype = ptr
+                  cf.CFDataGetBytePtr.restype = ptr
+                  cf.CFDataGetLength.restype = ctypes.c_long
+                  windows = ptr(cg.CGWindowListCopyWindowInfo(1, 0))
+                  data = ptr(cf.CFPropertyListCreateData(None, windows, 100, 0, None))
+                  items = plistlib.loads(ctypes.string_at(cf.CFDataGetBytePtr(data), cf.CFDataGetLength(data)))
+                  cf.CFRelease(data)
+                  cf.CFRelease(windows)
+                  return next((w for w in items if w["kCGWindowOwnerPID"] == pid and w["kCGWindowLayer"] == 0
+                               and w["kCGWindowBounds"]["Width"] >= 540 and w["kCGWindowBounds"]["Height"] >= 360), None)
+
+
+          def launch(process):
+              deadline = time.monotonic() + 20
+              while process.poll() is None and time.monotonic() < deadline:
+                  window = visible_window(process.pid)
+                  if window:
+                      print("正式应用可见", process.pid, window)
+                      return
+                  time.sleep(0.1)
+              raise AssertionError(("未观察到正式窗口", process.pid, process.poll()))
+
+          binary = Path(sys.argv[1]).resolve()
+          with tempfile.TemporaryDirectory() as temp:
+              home = Path(temp).resolve()
+              config = home / ("Library/Application Support" if sys.platform == "darwin" else ".config")
+              config.mkdir(parents=True)
+              env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CFFIXED_USER_HOME=str(home),
+                         XDG_CONFIG_HOME=str(config), APPDATA=str(config), LOCALAPPDATA=str(home / "Local"),
+                         XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+              print("正式构建启动", binary, home)
+              with subprocess.Popen([binary], cwd=home, env=env) as process:
+                  try:
+                      launch(process)
+                  finally:
+                      if process.poll() is None:
+                          process.terminate()
+          PY
+      - name: 自动化构建
+        id: automation
+        if: "!cancelled() && steps.release.outcome == 'success'"
+        run: |
+          {
+            set -ex
+            binary=$(script/build_desktop.sh ${{ matrix.target }} --automation)
+            go version -m "$binary"
+            echo "AUTOMATION=$binary" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$RUNNER_TEMP/desktop/automation.log"
+      - name: S13 只运行原生主窗检查、阅读和关窗阶段
+        if: "!cancelled() && steps.automation.outcome == 'success'"
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_ALLOW_PROTOCOL: file
+        run: |
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a dbus-run-session --); fi
+          "${display[@]}" python3 -u -B - "$AUTOMATION" "$RUNNER_TEMP/desktop" <<'PY' 2>&1 | tee "$RUNNER_TEMP/desktop/desktop.log"
+          import os, sys, tempfile
+          from pathlib import Path
+          from script.verify_desktop import run
+
+          with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as temp:
+              run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(temp).resolve(), 3)
+          PY
+      - name: 保留正式构建、启动、自动化交互和截图
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-216-${{ runner.os }}-${{ env.PRODUCT }}
+          path: ${{ runner.temp }}/desktop
+          if-no-files-found: error

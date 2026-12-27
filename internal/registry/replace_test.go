@@ -4,12 +4,83 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
+	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func TestExposureReplacementS9S16(t *testing.T) {
+	const old = `{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}`
+	t.Run("必要升级只替换一次", func(t *testing.T) {
+		r := New(testkit.New(t))
+		testkit.Write(t, r.path, old)
+		if _, err := r.Load(); err != nil {
+			t.Fatal(err)
+		}
+		preserved := r.MigrationPath(1)
+		calls := 0
+		r.replace = func(from, to string) (bool, error) {
+			calls++
+			data, err := os.ReadFile(preserved)
+			if err != nil || string(data) != old {
+				t.Fatalf("替换前未保留原字节 %q %v", data, err)
+			}
+			return replaceFile(from, to)
+		}
+		got, err := r.Commit(SetProjectExposure([]p.ProjectClaim{{Path: "/project/alpha", Host: p.Pi, Level: p.Indexed}}))
+		if err != nil || calls != 1 || got.SchemaVersion != 3 || len(got.ProjectClaims) != 1 {
+			t.Fatalf("升级替换 %d 次，得到 %+v %v", calls, got, err)
+		}
+	})
+	for _, replace := range []bool{false, true} {
+		name := "退出替换前失败"
+		if replace {
+			name = "退出替换后待核实"
+		}
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			r := New(l)
+			testkit.Write(t, r.path, `{"schemaVersion":3,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{},
+				"managedSkills":[{"skillSourceKey":"github.com/Owner/skills","repositoryRelativePath":"alpha","upstreamCheckoutCanonicalPath":"/checkout","directorySlug":"alpha"}],
+				"visibilityClaims":[{"skillSourceKey":"github.com/Owner/skills","repositoryRelativePath":"alpha","host":"pi","exposureLevel":"indexed"}]}`)
+			before, err := r.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := p.ExitScope{Operation: p.ReleaseManagement, Managed: before.Managed, Targets: []p.InstallTarget{{Claim: before.Claims[0]}}}
+			calls := 0
+			r.replace = func(from, to string) (bool, error) {
+				calls++
+				if !replace {
+					return false, os.ErrPermission
+				}
+				if err := os.Rename(from, to); err != nil {
+					return false, err
+				}
+				return true, errors.New("目录同步失败")
+			}
+			change := FinishExit(scope, p.Withdrawal{Verified: true})
+			got, err := r.Commit(change)
+			reason := WriteFailed
+			if replace {
+				reason = DurabilityUnconfirmed
+			}
+			var failure *CommitError
+			if !errors.As(err, &failure) || failure.Reason != reason || !reflect.DeepEqual(got, p.Records{}) {
+				t.Fatalf("退出保存应返回 %s 和空记录，得到 %+v %v", reason, got, err)
+			}
+			reopened, err := r.Load()
+			if err != nil || calls != 1 || !replace && !reflect.DeepEqual(reopened, before) ||
+				replace && (len(reopened.Managed) != 0 || len(reopened.Claims) != 0) {
+				t.Fatalf("重读未反映实际替换，调用 %d 次，得到 %+v %v", calls, reopened, err)
+			}
+		})
+	}
+}
 
 func TestDurabilityUnconfirmed(t *testing.T) {
 	l := testkit.New(t)

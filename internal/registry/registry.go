@@ -232,6 +232,7 @@ type projectClaim struct {
 	Path  personal.CanonicalPath `json:"canonicalSkillPath"`
 	Host  personal.Host          `json:"host"`
 	Level personal.ExposureLevel `json:"exposureLevel"`
+	Extra jsontext.Value         `json:",embed"`
 }
 
 func (doc *v3) decodeV2(data []byte) error {

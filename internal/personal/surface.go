@@ -94,6 +94,7 @@ type IndexRow struct {
 }
 
 // Targets 绑定退出前的主张。撤回只消费已披露的 Withdraw 和 IndexChanges。
+// RegistryOnly 携带本轮唯一核实的失联原件锚点。
 type ExitScope struct {
 	Operation    SurfaceOperation
 	Targets      []InstallTarget
@@ -102,6 +103,7 @@ type ExitScope struct {
 	Withdraw     []ExitArtifact
 	Preserve     []ExitArtifact
 	Absent       []ExitArtifact
+	RegistryOnly *Original
 }
 
 type ExitArtifactKind string
@@ -131,7 +133,9 @@ const (
 )
 
 type Withdrawal struct {
-	Items []WithdrawalItem
+	// Verified 表示本轮撤回已完整核实作用域。即使没有产物，也须明确核实。
+	Verified bool
+	Items    []WithdrawalItem
 }
 
 type WithdrawalItem struct {

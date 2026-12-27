@@ -120,15 +120,16 @@ func validLevel(level personal.ExposureLevel) bool {
 	return level == personal.Direct || level == personal.Indexed || level == personal.ManualOnly || level == personal.Disabled
 }
 
+type projectSlot struct {
+	path personal.CanonicalPath
+	host personal.Host
+}
+
 func (doc v3) readClaims(out *personal.Records) error {
-	type slot struct {
-		id   personal.SkillID
-		host personal.Host
-	}
-	seen := make(map[slot]bool)
+	seen := make(map[claimSlot]bool)
 	for _, c := range doc.Claims {
 		id, ok := c.id()
-		key := slot{id, c.Host}
+		key := claimSlot{id, c.Host}
 		if !ok || seen[key] || !validHost(c.Host) || !validLevel(c.Level) {
 			return errors.New("visibilityClaims")
 		}
@@ -143,10 +144,6 @@ func (doc v3) readClaims(out *personal.Records) error {
 		out.Claims = append(out.Claims, claim)
 	}
 
-	type projectSlot struct {
-		path personal.CanonicalPath
-		host personal.Host
-	}
 	projects := make(map[projectSlot]bool)
 	for _, c := range doc.ProjectClaims {
 		key := projectSlot{c.Path, c.Host}
@@ -160,7 +157,7 @@ func (doc v3) readClaims(out *personal.Records) error {
 		out.ProjectClaims = append(out.ProjectClaims, personal.ProjectClaim{Path: c.Path, Host: c.Host, Level: c.Level})
 	}
 	for host, mode := range doc.Modes {
-		if !validHost(host) || (mode != "catalog" && mode != "cliTop5") {
+		if !validHost(host) || (mode != personal.IndexCatalog && mode != personal.IndexCLITop5) {
 			return errors.New("indexModes")
 		}
 	}

@@ -52,6 +52,12 @@
 - 运行 `go test -v ./internal/registry ./internal/discovery`。`project_test.go` 检查路径边界，`registry_test.go` 与 `commit_test.go` 对照旧档、原件、写入失败和两种提交顺序，`replace_test.go` 验证替换后持久化未确认的读回。
 - 运行 `go test -v ./internal/registry -run Mapping`。repo://internal/registry/mapping_test.go 核对逐位置增删、四种旧登记交错提交、无变化零写和拒绝误删。
 
+## 调用面登记与退出
+
+- repo://internal/registry/exposure.go 的 `SetExposure` 保存已接管技能的个人启用档位。恢复时取 `Claim.ResumeLevel`。初次接管沿用 `RegisterOriginals`。项目改档在调和回读后交 `SetProjectExposure`，常驻撤销单槽例外。个人 `SetIndexMode` 的偏好跨零条索引保留。
+- 停用或解除使用 `FinishExit`。先用确认时的旧主张和接管关系限定撤回，核实整个范围后传回按宿主、种类和路径区分的结果。失联只去登记时，`ExitScope.RegistryOnly` 指向已经核实的唯一失联原件锚点。停用保留接管及上次启用档位。解除只移除所选接管及相关主张和旧授权。
+- 应用只用成功提交或重读的记录计算用法。全停保留主张，末项解除后才按空用法处理。受限、撤回失败或登记保存未核实时重读实际状态。运行 `go test ./internal/registry -run '^TestExposure'` 核对指定槽、升级与退出。
+
 ## 受限登记重置
 
 - repo://internal/registry/registry.go 的 `Load` 失败时原件留在原位。只对读到原字节的损坏或未来版登记开放重置。调用方每次重读都要废弃旧确认。

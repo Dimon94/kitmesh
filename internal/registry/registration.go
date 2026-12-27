@@ -26,7 +26,7 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 	if len(items) == 0 {
 		return false, 0, errors.New("没有选中的原件。请选择要入库的技能。")
 	}
-	var install *installRecords
+	var install *managedRecords
 	var changed bool
 	for _, item := range items {
 		path, added, err := d.addOriginal(item.Original, support)
@@ -38,7 +38,7 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 			continue
 		}
 		if install == nil {
-			install, err = prepareInstall(d.Other)
+			install, err = prepareManaged(d.Other)
 			if err != nil {
 				return false, 0, err
 			}
@@ -103,19 +103,19 @@ type claimSlot struct {
 	host p.Host
 }
 
-type installRecords struct {
+type managedRecords struct {
 	fields          map[string]jsontext.Value
 	managed, claims []jsontext.Value
 	byID            map[p.SkillID]managedSkill
-	levels          map[claimSlot]p.ExposureLevel
+	claimSlots      map[claimSlot]int
 	migrateFrom     int
 	changed         bool
 }
 
-func prepareInstall(other jsontext.Value) (*installRecords, error) {
-	s := &installRecords{
+func prepareManaged(other jsontext.Value) (*managedRecords, error) {
+	s := &managedRecords{
 		managed: []jsontext.Value{}, claims: []jsontext.Value{},
-		byID: make(map[p.SkillID]managedSkill), levels: make(map[claimSlot]p.ExposureLevel),
+		byID: make(map[p.SkillID]managedSkill), claimSlots: make(map[claimSlot]int),
 	}
 	if err := json.Unmarshal(other, &s.fields); err != nil {
 		return nil, err
@@ -155,18 +155,18 @@ func prepareInstall(other jsontext.Value) (*installRecords, error) {
 		id, _ := m.id()
 		s.byID[id] = m
 	}
-	for _, raw := range s.claims {
+	for i, raw := range s.claims {
 		var c claimFields
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return nil, err
 		}
 		id, _ := c.id()
-		s.levels[claimSlot{id, c.Host}] = c.Level
+		s.claimSlots[claimSlot{id, c.Host}] = i
 	}
 	return s, nil
 }
 
-func (s *installRecords) add(install p.FirstInstall, path p.CanonicalPath, original p.Original, support string) error {
+func (s *managedRecords) add(install p.FirstInstall, path p.CanonicalPath, original p.Original, support string) error {
 	id, root := install.ID, install.Root
 	skill := skill{Source: id.Source, Relative: &id.RelativeDir}
 	if len(install.Targets) == 0 {
@@ -188,8 +188,12 @@ func (s *installRecords) add(install p.FirstInstall, path p.CanonicalPath, origi
 			return fmt.Errorf("%s 的 %s 目标已停用。请选择启用档位或取消该目标。", original.Path, host)
 		}
 		slot := claimSlot{id, host}
-		if existing, ok := s.levels[slot]; ok {
-			if !managed || existing != level {
+		if i, ok := s.claimSlots[slot]; ok {
+			var existing claimFields
+			if err := json.Unmarshal(s.claims[i], &existing); err != nil {
+				return err
+			}
+			if !managed || existing.Level != level {
 				return fmt.Errorf("%s 的 %s 主张缺少匹配的首装授权。请重新读取后核对原目标。", original.Path, host)
 			}
 			continue
@@ -198,7 +202,7 @@ func (s *installRecords) add(install p.FirstInstall, path p.CanonicalPath, origi
 		if err != nil {
 			return err
 		}
-		s.levels[slot] = level
+		s.claimSlots[slot] = len(s.claims)
 		s.claims = append(s.claims, raw)
 		s.changed = true
 	}
@@ -229,7 +233,7 @@ func matchesInstall(install p.FirstInstall, path p.CanonicalPath, local bool, su
 	return err == nil && filepath.ToSlash(rel) == id.RelativeDir
 }
 
-func (s *installRecords) encode() (jsontext.Value, error) {
+func (s *managedRecords) encode() (jsontext.Value, error) {
 	var err error
 	s.fields["schemaVersion"] = jsontext.Value("3")
 	if s.fields["managedSkills"], err = json.Marshal(s.managed); err != nil {

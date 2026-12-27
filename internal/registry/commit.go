@@ -22,6 +22,7 @@ type Change struct {
 	observation *personal.Observation
 	mapping     *mappingChange
 	originals   *[]personal.Registration
+	surface     *surfaceChange
 }
 
 // AddProject 接受 discovery.ProjectRoot 核准的目录。
@@ -179,8 +180,14 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		return empty, err
 	}
 	var migrateFrom int
-	if change.originals != nil {
-		changed, version, err := doc.register(*change.originals, support)
+	if change.originals != nil || change.surface != nil {
+		var changed bool
+		var err error
+		if change.originals != nil {
+			changed, migrateFrom, err = doc.register(*change.originals, support)
+		} else {
+			changed, migrateFrom, err = doc.applySurface(*change.surface, support)
+		}
 		if err != nil {
 			return empty, err
 		}
@@ -188,9 +195,11 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 			if err := r.checkCurrent(); err != nil {
 				return empty, err
 			}
+			if r.known == nil {
+				return empty, nil
+			}
 			return r.decode(r.known, support)
 		}
-		migrateFrom = version
 	} else if err := doc.apply(change, support); err != nil {
 		if err == ErrNoChange {
 			return empty, r.noChange()

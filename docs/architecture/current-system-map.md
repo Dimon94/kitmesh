@@ -38,6 +38,8 @@ repo://internal/discovery/project.go 统一判定项目目录资格。repo://int
 
 Go 来源首装复用 repo://internal/hostprofile/available.go 的 `Available` 核实宿主的执行与专属根写入资格，共享根只披露读者。repo://internal/registry/registration.go 的 `RegisterOriginals` 经同一 `Commit` 仅登记所选原件及明确目标。首装需要受管记录时在一次提交内升级旧档，迁移前字节保存在独立普通文件。repo://internal/projection 的 `PreviewInstallation` 披露原件、目标、档位、缺项、阻塞和旧入口，`Install` 消费确认影响和成功提交值，只补本轮已确认且仍缺失的入口、资源、索引和规则。`InspectInstallation` 分列入口、资源、索引和规则的磁盘核对。窗口接线、常规调和和真实宿主新会话由各自交付验证。
 
+Go 调用面能力归 repo://internal/personal/profile.go 的 `Profile`。Discovery 使用同一份项目路由安排扫描，Registry 解码使用同一份档位判定。`Profile.Readers` 解释本轮入口与版本候选，`hostprofile.Inspect` 单独读取当前程序与专属根资格。项目档位和命令提示按实际工作区及入口解释。
+
 repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记录和已加载的手动目录。项目按 Git 公共目录与仓内路径选择展示代表。`WithPersonal` 合并本轮发现，repo://internal/identity/resolve.go 按工作区和实际技能目录关联阅读行与安装。`Catalog.Checkouts` 与 `Skill.Checkouts` 保留归并前的实际检出，展示代表只用于浏览和搜索。
 
 `Resolve` 从同一轮扫描得出可绑定安装和旧映射的核实结果。项目阅读行按实际复制安装采用有效映射，保留各宿主的原见入口。repo://internal/readmodel/mappings.go 的 `MappingTargets` 按安装规范路径从完整目录列出已确认身份的候选。Git origin 读取失败时，相关工作树不提供身份，其他已核实来源仍可选。浏览范围、搜索和展示合组不改变映射资格。

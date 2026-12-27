@@ -248,12 +248,7 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 }
 
 func (s *Projection) hostRoot(host p.Host) string {
-	for _, root := range discovery.Roots(s.locations.Home) {
-		if len(root.Hosts) == 1 && root.Hosts[0] == host {
-			return root.Path
-		}
-	}
-	return s.locations.Home
+	return cmp.Or(hostprofile.ProfileFor(s.locations.Home, host).Root, s.locations.Home)
 }
 
 func inside(dir, path string) bool {
@@ -333,6 +328,7 @@ func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanRes
 		}
 		preserved = append(preserved, p.Installation{
 			Root: entry.Root, AsFound: entry.AsFound, Dir: entry.Dir, RowID: fromCatalog[entry.AsFound].RowID, Hosts: entry.Hosts,
+			Name: entry.Name, InvocationName: entry.InvocationName,
 		})
 	}
 	for _, shared := range profile.SharedRoots {

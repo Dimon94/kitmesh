@@ -150,9 +150,11 @@ func (doc v3) readClaims(out *personal.Records) error {
 	projects := make(map[projectSlot]bool)
 	for _, c := range doc.ProjectClaims {
 		key := projectSlot{c.Path, c.Host}
-		supported := c.Host == personal.Pi && validLevel(c.Level) || c.Host == personal.Codex && (c.Level == personal.Direct || c.Level == personal.Disabled)
-		if !absolute(string(c.Path)) || !supported || projects[key] {
+		if !absolute(string(c.Path)) || projects[key] {
 			return errors.New("projectVisibilityClaims")
+		}
+		if reason := c.Host.ProjectSupport().Rejection(c.Level); reason != "" {
+			return errors.New("projectVisibilityClaims：" + reason)
 		}
 		projects[key] = true
 		out.ProjectClaims = append(out.ProjectClaims, personal.ProjectClaim{Path: c.Path, Host: c.Host, Level: c.Level})

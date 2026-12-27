@@ -57,6 +57,7 @@ type Entry struct {
 	Hosts                   []Host
 	Original                bool
 	Name, Description       string
+	InvocationName          string
 	WorktreeRoot            CanonicalPath
 	LinkTarget              string
 	Projection              *Projection

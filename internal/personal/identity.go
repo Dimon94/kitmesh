@@ -53,10 +53,10 @@ type Installation struct {
 	Workspace CanonicalPath
 	RowID     RowID
 	// 内容相同的安装合组时，缺省名称仍取各自的目录名。
-	Name          string
-	Root, AsFound string
-	Dir           CanonicalPath
-	Hosts         []Host
+	Name, InvocationName string
+	Root, AsFound        string
+	Dir                  CanonicalPath
+	Hosts                []Host
 }
 
 type MappingState string

@@ -31,6 +31,12 @@
 - `personal/usage.go` 共用 `LoadSnapshot`、`StartupRecord` 和 `EstimateTokens`。调用方传字符数。启动样本只携带宿主和时间。
 - `testkit/surface.go` 的 `NewSurface(t)` 装入两份物理检出、共享入口、含上次启用档的登记和两种索引文件。`SessionObservations` 生成三项合成证据。运行 `go test ./internal/personal ./internal/testkit` 核对共享值、只读入口和样本。
 
+### 宿主能力与实际入口
+
+- repo://internal/hostprofile/available.go 的 `Inspect` 分别读回四个宿主的程序路径、程序问题与专属根问题。首装用 `InstallOptions` 返回的可选档案和只展示的 `BlockedHost`，或用 `Available` 取得可选档案。`ProfileFor` 提供磁盘读回所需的静态专属根和个人规则路径。
+- repo://internal/personal/profile.go 的 `Host.ProjectSupport` 统一判定项目档位与拒绝原因。登记解码只核对档位。展示及项目执行用 `Profile.ProjectSupport` 绑定本轮实际工作区和入口，另外核实宿主资格。恢复个人停用目标用 `Claim.ResumeLevel`。
+- Discovery 从 `ProjectDiscoveryFolders` 取得扫描位置。`Profile.Readers` 按原见入口和实际工作区分别披露已归因读者和版本候选。`ProjectCommand` 用原文的 `InvocationName` 给 Pi 和 Codex 提供提示。命令结果归独立会话证据。
+
 ## 手动项目、逐检出观察和来源映射
 
 - repo://internal/discovery/project.go 的 `ProjectRoot(home, path)` 先打开所选目录。路径清理改变目录身份时，以实际路径登记。新增、自动发现和恢复旧项目都先判定目录资格。失联或禁用只阻止扫描，保留登记。

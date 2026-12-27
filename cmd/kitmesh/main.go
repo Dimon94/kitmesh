@@ -43,8 +43,12 @@ func main() {
 		window.OnShow(a.WindowOpened)
 		window.OnHide(a.WindowClosed)
 		window.OnClosed(a.WindowClosed)
+		tray := attachDesktop(a, window)
 		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
 			a.TerminateInFlight()
+			if tray != nil {
+				tray.Destroy()
+			}
 			// Windows 会话结束时 MyGo 已销毁窗口，仍须通知原生消息循环退出。
 			if runtime.GOOS == "windows" && e.SessionEnding {
 				mygo.App.Quit()

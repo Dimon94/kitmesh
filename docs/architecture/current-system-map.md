@@ -46,7 +46,11 @@ repo://cmd/kitmesh/mapping.go 按安装位置打开选择面板，KitMesh 菜单
 
 repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。重扫后 App 按 Registry 当前槽合并观察，Eligibility 以实时身份和跟踪版本判断候选，Identity 按当前关联重新核对受管副本的完整目录。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。检查不修改本地技能或执行更新。
 
-关闭窗口停止发起新检查。实际退出时，App 取消并等待扫描和检查结束。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
+repo://cmd/kitmesh/desktop.go 的 `attachDesktop` 只在能从系统托盘返回时隐藏原窗。隐藏后不发起新检查，已开始的检查继续。无可用托盘时，关闭最后一个窗口即退出。repo://cmd/kitmesh/tray.go 的 `trayMenu` 从主窗口共用的 `SkillReadModel` 读取当前范围或搜索命中的技能数，另列目录检查进度或完成摘要。Linux 面板按展开前的布局分配空间，桌面入口订阅同一 Signal 提前发布菜单。各端展开时都读取当前值。
+
+实际退出时，repo://cmd/kitmesh/main.go 的唯一 `OnWillQuit` 监听器调用 `TerminateInFlight`，取消并等待扫描和检查结束，再销毁托盘。Windows 会话结束时，监听器随后通知 MyGo 退出消息循环。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
+
+在 macOS 上运行 `go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh`。repo://cmd/kitmesh/desktop_test.go 驱动原生菜单和窗口，repo://script/verify_tray.py 核对原窗恢复、阅读内容、检查进度和退出。
 
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 

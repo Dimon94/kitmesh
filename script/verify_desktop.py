@@ -142,8 +142,56 @@ def check_window(home, config, request, press, key, search, expect, capture):
         assert " fetch " in command and "example.invalid" in command, command
         print("S3 退出前 Git", git_pid, command.strip(), "传输", ssh_pid, flush=True)
         capture("check-quitting")
-    key("CmdOrCtrl+W")
+    if os.name != "nt":
+        key("CmdOrCtrl+W")
     return slots, pids
+
+
+def request_windows_exit(process):
+    import ctypes
+    from ctypes import wintypes
+
+    class UniqueProcess(ctypes.Structure):
+        _fields_ = [("pid", wintypes.DWORD), ("created", wintypes.FILETIME)]
+
+    target = UniqueProcess(process.pid)
+    times = [wintypes.FILETIME() for _ in range(3)]
+    if not ctypes.windll.kernel32.GetProcessTimes(
+        wintypes.HANDLE(int(process._handle)), ctypes.byref(target.created),
+        *(ctypes.byref(t) for t in times)
+    ):
+        raise ctypes.WinError()
+    rm = ctypes.windll.rstrtmgr
+    session = wintypes.DWORD()
+    status = rm.RmStartSession(ctypes.byref(session), 0, ctypes.create_unicode_buffer(33))
+    assert status == 0, ("RmStartSession", status)
+    try:
+        status = rm.RmRegisterResources(session, 0, None, 1, ctypes.byref(target), 0, None)
+        assert status == 0, ("RmRegisterResources", status)
+        return rm.RmShutdown(session, 0, None)
+    finally:
+        rm.RmEndSession(session)
+
+
+def wait_windows_exit(process):
+    from concurrent.futures import Future
+    from threading import Thread
+
+    result = Future()
+
+    def shutdown():
+        try:
+            result.set_result(request_windows_exit(process))
+        except Exception as error:
+            result.set_exception(error)
+
+    deadline = time.monotonic() + 5
+    Thread(target=shutdown, daemon=True).start()
+    status = result.result(timeout=max(0, deadline - time.monotonic()))
+    assert status == 0, ("RmShutdown", status)
+    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+    assert code == 0 and time.monotonic() <= deadline, (process.pid, code, deadline)
+    print("S13 Windows 非强制退出", process.pid, "RmShutdown", status, "进程返回值", code, flush=True)
 
 
 def choose_file(request, key, *moves):
@@ -739,7 +787,10 @@ def run(binary, output, home, phase):
                 assert process.wait(timeout=5) == 0
             elif phase == 3:
                 slots, pids = result
-                assert process.wait(timeout=5) == 0
+                if os.name == "nt":
+                    wait_windows_exit(process)
+                else:
+                    assert process.wait(timeout=5) == 0
                 if pids:
                     for pid in pids:
                         try:
@@ -768,7 +819,8 @@ def run(binary, output, home, phase):
         registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
         assert registry["checkoutObservations"] == slots, registry
         assert not (first / "release.txt").exists()
-        print("S13 关窗退出，跟踪版本", tip, "原文、分支、索引和配置未变", after, flush=True)
+        action = "系统退出" if os.name == "nt" else "关窗退出"
+        print(f"S13 {action}，跟踪版本", tip, "原文、分支、索引和配置未变", after, flush=True)
     elif phase:
         after = protected_files(home, config, env)
         assert before == after and after["git status"].strip(), (before, after)

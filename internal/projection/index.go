@@ -18,8 +18,8 @@ import (
 
 const (
 	indexName        = "kitmesh-skill-index"
-	catalogMode      = "catalog"
-	cliMode          = "cliTop5"
+	catalogMode      = p.IndexCatalog
+	cliMode          = p.IndexCLITop5
 	columns          = "name\tdescription\tskill_md_path"
 	lineBreaks       = "\r\n\v\f\u0085\u2028\u2029"
 	indexDescription = "当用户提出写作、研究、分析等可能需要技能的业务任务时，先查 KitMesh 技能索引寻找相关已安装技能。用户无需提供技能名。"
@@ -42,24 +42,25 @@ func invalidIndexPath(path string) error {
 func rowFor(t p.InstallTarget, entry p.Entry) indexRow {
 	name, description := entry.Name, entry.Description
 	if t.IndexMode != cliMode {
-		clean := func(text string) string {
-			return strings.Map(func(r rune) rune {
-				if strings.ContainsRune(lineBreaks+"\t", r) {
-					return ' '
-				}
-				return r
-			}, text)
-		}
-		name, description = clean(name), clean(description)
+		name, description = singleLine(name), singleLine(description)
 	}
 	return indexRow{name, description, filepath.Join(t.Path, "SKILL.md")}
+}
+
+func singleLine(text string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(lineBreaks+"\t", r) {
+			return ' '
+		}
+		return r
+	}, text)
 }
 
 func indexEntry(mode string, previous bool) []byte {
 	lookup := "打开同目录的 catalog.tsv，按名称和描述查找适合当前任务的技能。"
 	candidate := "打开 skill_md_path 指向的 SKILL.md"
 	if mode == cliMode {
-		lookup = "在本 SKILL.md 所在的索引目录执行 `./search '关键词'`。使用一个非空关键词，程序最多返回五条技能路径，每行一条。"
+		lookup = "在本 SKILL.md 所在的索引目录执行 `./" + searchLinkName + " '关键词'`。使用一个非空关键词，程序最多返回五条技能路径，每行一条。"
 		candidate = "打开查询返回路径指向的 SKILL.md"
 	}
 	head := "---\nname: " + indexName + "\ndescription: "
@@ -131,7 +132,7 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 		out.gaps = append(out.gaps, artifact{path: entry, data: indexEntry(t.IndexMode, false)})
 	case err != nil:
 		return out, err
-	case !bytes.Equal(body, indexEntry(t.IndexMode, false)) && !bytes.Equal(body, indexEntry(t.IndexMode, true)):
+	case !matchingIndexEntry(body, t.IndexMode):
 		return out, blocked(entry, "索引正文已修改。请保留修改并恢复受管正文后重新确认。")
 	}
 	data, err := readRegular(out.file)
@@ -144,13 +145,11 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 		return out, err
 	}
 	if t.IndexMode == cliMode && (out.exists || t.Claim.Level == p.Indexed) {
-		link := filepath.Join(t.IndexPath, "search")
-		helper := s.search
-		info, err := os.Stat(helper)
-		if !filepath.IsAbs(helper) || err != nil || !searchExecutable(info, helper) {
-			return out, blocked(link, "索引的查询工具不可执行。请恢复应用内工具后重新确认。")
+		link := filepath.Join(t.IndexPath, searchLinkName)
+		if err := s.checkSearch(); err != nil {
+			return out, err
 		}
-		a := artifact{path: link, link: helper}
+		a := artifact{path: link, link: s.search}
 		missing, err := a.missing()
 		if err != nil {
 			return out, err
@@ -225,7 +224,7 @@ func encodeRows(rows map[string]indexRow, mode string) ([]byte, error) {
 	return []byte(table.String()), nil
 }
 
-func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
+func indexEntryOwner(row indexRow, t p.InstallTarget) (marker, error) {
 	entry := filepath.Dir(row.Path)
 	invalid := blocked(row.Path, "无法核实该索引行指向本宿主的按需入口。请核对旧行归属后重新确认。")
 	if filepath.Dir(entry) != filepath.Dir(t.IndexPath) || filepath.Base(row.Path) != "SKILL.md" || !safeSlug(filepath.Base(entry)) {
@@ -239,6 +238,16 @@ func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
 		m.Source == "" || m.Relative == nil || !filepath.IsAbs(string(m.Root)) {
 		return marker{}, invalid
 	}
+	return m, nil
+}
+
+func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
+	m, err := indexEntryOwner(row, t)
+	if err != nil {
+		return marker{}, err
+	}
+	invalid := blocked(row.Path, "无法核实该索引行指向本宿主的按需入口。请核对旧行归属后重新确认。")
+	entry := filepath.Dir(row.Path)
 	body, err := readRegular(row.Path)
 	if err != nil || (m.BodyHash != "" && bodyHash(body) != m.BodyHash) {
 		return marker{}, invalid

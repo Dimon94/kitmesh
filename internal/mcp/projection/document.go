@@ -151,6 +151,19 @@ func (p profile) edit(raw []byte, change mcp.PersonalChange) (mcp.HostFact, mcp.
 			issue.Path = p.path
 			return fact, t, nil, issue
 		}
+		result.Name = server.Name
+		if p.host == personal.Claude {
+			entry := claudeJSON(server.Definition)
+			if entry == nil {
+				return fact, t, nil, &mcp.Failure{Code: mcp.InvalidField, Path: p.path, Field: "type",
+					Reason: "Claude Code 的连接类型无效。", Remedy: "请选择 stdio、HTTP 或 SSE。"}
+			}
+			result.Ownership = p.ownership(result, entry)
+			if result != t {
+				raw = doc.(jsonConfiguration).replaceEntry(t.Name, result.Name, entry)
+			}
+			return fact, result, raw, nil
+		}
 		link, local := server.Link.(definition.Stdio)
 		if !local {
 			return fact, t, nil, &mcp.Failure{Code: mcp.InvalidField, Path: p.path, Field: "type",
@@ -161,7 +174,6 @@ func (p profile) edit(raw []byte, change mcp.PersonalChange) (mcp.HostFact, mcp.
 				Reason: "当前个人入口尚不能写入显式超时。", Remedy: "请保留旧入口，待此宿主支持该字段后重试。"}
 		}
 		replacement = &stdioEntry{name: server.Name, Stdio: link}
-		result.Name = server.Name
 		if p.host == personal.Codex {
 			result.Ownership = p.ownership(result, tomlStdio(link).canonical())
 		} else {
@@ -256,9 +268,16 @@ func (d jsonConfiguration) entry(name, except string) ([]byte, bool) {
 }
 
 func (d jsonConfiguration) replace(name string, desired *stdioEntry) []byte {
-	delete(d.servers, name)
 	if desired != nil {
-		d.servers[desired.name] = jsonStdio(d.host, desired.Stdio)
+		return d.replaceEntry(name, desired.name, jsonStdio(d.host, desired.Stdio))
+	}
+	return d.replaceEntry(name, "", nil)
+}
+
+func (d jsonConfiguration) replaceEntry(name, replacementName string, entry []byte) []byte {
+	delete(d.servers, name)
+	if entry != nil {
+		d.servers[replacementName] = entry
 	}
 	d.root["mcpServers"], _ = json.Marshal(d.servers)
 	data, _ := json.Marshal(d.root)
@@ -266,6 +285,11 @@ func (d jsonConfiguration) replace(name string, desired *stdioEntry) []byte {
 }
 
 func jsonStdio(host mcp.AgentHost, link definition.Stdio) []byte {
+	data, _ := json.Marshal(stdioJSONFields(host, link))
+	return data
+}
+
+func stdioJSONFields(host mcp.AgentHost, link definition.Stdio) map[string]any {
 	args := append([]string{}, link.Args...)
 	fields := map[string]any{"command": link.Command, "args": args}
 	if host == personal.Claude {
@@ -278,8 +302,34 @@ func jsonStdio(host mcp.AgentHost, link definition.Stdio) []byte {
 		}
 		fields["env"] = env
 	}
+	return fields
+}
+
+// Claude Code 的写入与归属使用同一份受管 JSON。库内字段留在登记中。
+func claudeJSON(d definition.Definition) []byte {
+	var fields map[string]any
+	switch link := d.Link.(type) {
+	case definition.Stdio:
+		fields = stdioJSONFields(personal.Claude, link)
+	case definition.HTTP:
+		fields = remoteJSONFields("http", link.URL, link.Headers)
+	case definition.SSE:
+		fields = remoteJSONFields("sse", link.URL, link.Headers)
+	default:
+		return nil
+	}
+	if d.TimeoutMS != nil {
+		fields["timeout"] = *d.TimeoutMS
+	}
 	data, _ := json.Marshal(fields)
 	return data
+}
+
+func remoteJSONFields(kind, url string, headers map[string]string) map[string]any {
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return map[string]any{"type": kind, "url": url, "headers": headers}
 }
 
 func tomlStdio(link definition.Stdio) tomlFields {

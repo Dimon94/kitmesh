@@ -1,5 +1,6 @@
 """python3 -BS script/verify_mcp.py run|readback S编号 外部证据目录 [--binary 自动化主窗口] [--window-only]。
-S8–S10 只用当前源码。窗口场景的运行与回查都需要同一份 --automation 构建。
+M02-S1 至 M02-S10 走四宿主实窗，独立于原 Claude 场景。缺少调用证据时返回 Unknown 和非零退出码。
+原 S8–S10 只用当前源码。窗口场景的运行与回查都需要同一份 --automation 构建。
 --window-only 仅验证窗口和配置，证据单独存放，Claude Code 调用仍为 Unknown。
 Linux 运行时用 xvfb-run -a dbus-run-session -- 启动。离线编译复用 GOMODCACHE 和 GOCACHE。
 """
@@ -115,6 +116,11 @@ class Journey:
 
     def run(self):
         s = self.scenario
+        if s.startswith("M02-"):
+            from mcp.multihost import exercise
+            exercise(self)
+            require(self.index == len(self.record["events"]), "读回有多余步骤")
+            return
         if s in faults.TESTS:
             result = self.take(["go", s], lambda: faults.tests(s, self.fixture))
             require(result["exit"] == 0 and set(faults.TESTS[s]) <= set(result["passed"]), "缺少 Go 故障检查")
@@ -151,7 +157,8 @@ def execute(args, path, scope):
         fixture = Fixture(root / "MCP Home", root / ("panel.exe" if os.name == "nt" else "panel"))
         if args.binary:
             fixture.binary = binary
-        build(fixture)
+        if not args.scenario.startswith("M02-") or os.name == "nt":
+            build(fixture)
         record = dict(identity, complete=False, events=[])
         try:
             Journey(args.scenario, path.parent, record, fixture).run()
@@ -164,7 +171,7 @@ def execute(args, path, scope):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["run", "readback"])
-    parser.add_argument("scenario", choices=[f"S{i}" for i in range(1, 13)])
+    parser.add_argument("scenario", choices=[f"S{i}" for i in range(1, 13)] + [f"M02-S{i}" for i in range(1, 11)])
     parser.add_argument("output", type=Path)
     parser.add_argument("--binary", type=Path, help="当前检出的 --automation 主窗口")
     parser.add_argument("--window-only", action="store_true", help="跳过新会话调用，仅验窗口和配置")
@@ -191,12 +198,18 @@ def main():
                        sessions=[dict(version=s["version"], servers=s["servers"], results=s["results"],
                                       errors=s["errors"]) for s in sessions])
         ok = True
+        if args.scenario.startswith("M02-"):
+            calls = [e for e in events if e["input"][0] == "host"]
+            summary["hosts"] = [dict(host=e["input"][1], expected=e["input"][2],
+                                     version=e["value"].get("version", "Unknown"),
+                                     result=e["value"].get("status", "verified")) for e in calls]
+            ok = not any(h["result"] == "Unknown" for h in summary["hosts"])
     except (OSError, ValueError, IndexError, KeyError, TypeError, subprocess.SubprocessError) as err:
         summary = {"failed": str(err) if type(err) is ValueError else type(err).__name__}
         ok = False
     summary["scope"] = scope
     if args.window_only:
-        summary["claude"] = "Unknown"
+        summary["calls" if args.scenario.startswith("M02-") else "claude"] = "Unknown"
     seen = dict(locator=str(path.relative_to(args.output.resolve())), observed=json.dumps(summary, ensure_ascii=False, sort_keys=True))
     print(json.dumps(dict(scenario=args.scenario, cases=[dict(input=args.scenario, seen=seen, ok=ok)]),
                      ensure_ascii=False))

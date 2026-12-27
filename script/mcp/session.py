@@ -1,4 +1,4 @@
-"""本机端点只发模型回复。工具发现、启动、执行和拒绝均由 Claude Code 完成。"""
+"""本机端点只发模型回复。工具发现、启动、执行和拒绝均由真实宿主完成。"""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
@@ -6,7 +6,7 @@ import subprocess
 import threading
 
 
-def model(tool, challenge, offered):
+def model(tool, challenge, offered, arguments=None):
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -20,7 +20,7 @@ def model(tool, challenge, offered):
             call = len(offered) == 1
             block = ({"type": "tool_use", "id": "toolu_" + challenge, "name": tool, "input": {}}
                      if call else {"type": "text", "text": ""})
-            delta = ({"type": "input_json_delta", "partial_json": json.dumps({"challenge": challenge})}
+            delta = ({"type": "input_json_delta", "partial_json": json.dumps(arguments or {"challenge": challenge})}
                      if call else {"type": "text_delta", "text": "done"})
             message = {"id": "msg_" + secrets.token_hex(8), "type": "message", "role": "assistant",
                        "model": payload["model"], "content": [], "stop_reason": None, "stop_sequence": None,

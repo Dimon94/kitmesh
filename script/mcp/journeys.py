@@ -133,8 +133,8 @@ def conflict(t, saved):
     for edit in (False, True):
         ui.form(draft("taken"), edit)
         ui.press("mcp-save")
-        controls = ui.screen("冲突", "Claude Code 已有同名入口。换用空闲名称，或在 Claude Code 中处理冲突后重试。",
-                             "取消操作", "重试")
+        controls = ui.screen("冲突", "个人配置已有同名入口。换用空闲名称，或先在宿主中处理冲突。",
+                             "取消操作", "重试 · Claude Code")
         state = t.panel("read")
         require("mcp-restore" not in controls and sorted(state["Actions"]) == ["cancel", "retry"] and
                 state["Failure"]["Code"] == "nameConflict" and t.disk()["host"] == occupied["host"], "冲突覆盖个人配置")
@@ -145,8 +145,8 @@ def conflict(t, saved):
             require(not read["Actions"] and len(read["Entries"]) == 1 and
                     t.disk()["host"] == occupied["host"], "取消冲突仍有残留")
     t.change("release")
-    ui.press("mcp-retry")
-    ui.screen("重试", "编辑 taken", "已写入 Claude Code")
+    ui.press("mcp-retry-" + t.identity + "-claude")
+    ui.screen("重试", "编辑 taken", "已写入")
     t.state("taken")
     t.submit("add", Draft=draft("second"))
     ui.screen("换名添加", "2 台", "编辑 second", "编辑 taken")
@@ -172,14 +172,14 @@ def replaced(t):
         t.submit(undo)
         t.state()
         drift = t.change("drift")
-        t.ui.press("mcp-" + ("enable" if kind == "pause" else "assign") + "-" + t.identity)
-        t.ui.screen("拒绝外改", "受管入口已更改或缺失。核对个人配置，恢复原入口后重试。", "取消操作")
+        t.ui.press("mcp-" + ("enable" if kind == "pause" else "assign") + "-" + t.identity + ("-claude" if kind == "revoke" else ""))
+        t.ui.screen("拒绝外改", "受管入口已更改或缺失。核对个人配置，恢复原入口后重试。")
         pending = t.panel("read")
         require(pending["Failure"]["Code"] == "targetChanged" and t.disk()["host"] == drift["host"],
                 "外改入口被覆盖")
-        t.ui.press("mcp-cancel")
-        t.ui.screen("保留现场", "需要处理")
-        require(t.disk()["host"] == drift["host"], "取消后外改丢失")
+        require("cancel" not in pending["Actions"], "原态漂移时允许取消")
         t.change("repair")
         t.ui.press("mcp-reload")
+        t.ui.screen("已修复", "取消操作")
+        t.ui.press("mcp-cancel")
         t.state()

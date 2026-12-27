@@ -66,6 +66,7 @@ def prefix(home):
 
 def environment(home, config):
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), USERPROFILE=str(home),
+               CODEX_HOME=str(home / ".codex"), PI_CODING_AGENT_DIR=str(home / ".pi/agent"),
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                XDG_STATE_HOME=str(home / ".local/state"), TMPDIR=str(home), TEMP=str(home), TMP=str(home),

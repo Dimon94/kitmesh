@@ -60,7 +60,11 @@ func main() {
 		s, _ = api.Reload()
 		var op mcp.OperationID
 		if s.Pending != nil {
-			op = s.Pending.Change.Operation
+			if req.Kind == "cancel" {
+				op = s.Pending.Change.Operation
+			} else {
+				op = s.Pending.Hosts[personal.Claude].Target.Operation
+			}
 		} else if s.LastWrite != nil {
 			op = s.LastWrite.Operation
 		}

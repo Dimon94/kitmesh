@@ -9,7 +9,7 @@ from .fixture import ROOT, digest, require
 def sources():
     files = [ROOT / name for name in ("go.mod", "go.sum", "script/verify_mcp.py", "script/build_desktop.sh")]
     for directory in ("cmd", "internal", "script/mcp"):
-        files.extend(p for p in (ROOT / directory).rglob("*") if p.suffix in (".go", ".py", ".png"))
+        files.extend(p for p in (ROOT / directory).rglob("*") if p.suffix in (".go", ".py", ".png", ".svg"))
     return digest(json.dumps({p.relative_to(ROOT).as_posix(): digest(p.read_bytes()) for p in sorted(files)}).encode())
 
 

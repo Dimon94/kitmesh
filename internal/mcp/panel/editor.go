@@ -32,6 +32,15 @@ func commandLine(server *mcp.LocalServer) string {
 	return strings.Join(words, " ")
 }
 
+func environmentText(server *mcp.LocalServer) string {
+	var refs []string
+	for key, ref := range server.Environment {
+		refs = append(refs, key+"="+string(ref))
+	}
+	slices.Sort(refs)
+	return strings.Join(refs, "\n")
+}
+
 func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	server := &entry.Server
 	editing := server.ID != ""
@@ -39,16 +48,10 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	if editing {
 		title, save, kind = "编辑 "+server.Name, "保存", mcp.Edit
 	}
-	var refs []string
-	for key, ref := range server.Environment {
-		refs = append(refs, key+"="+string(ref))
-	}
-	slices.Sort(refs)
-	_, assigned := server.Assignments[personal.Claude]
+	picks := map[mcp.AgentHost]*ui.Signal[bool]{}
 	name := ui.NewSignal(server.Name)
 	command := ui.NewSignal(commandLine(server))
-	env := ui.NewSignal(strings.Join(refs, "\n"))
-	claude := ui.NewSignal(!editing || assigned)
+	env := ui.NewSignal(environmentText(server))
 	warning := ui.NewSignal[*mcp.Failure](nil)
 	invalid := func(field string) func() bool {
 		return func() bool { f := warning.Get(); return f != nil && f.Field == field }
@@ -70,7 +73,7 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		closeEditor()
 		v.show(snapshot, err)
 	}
-	dialog.Style(s.Width(490), s.MaxWidth(s.Percent(96)), s.Gap(9)).Label(title)
+	dialog.Style(s.Width(550), s.MaxWidth(s.Percent(96)), s.Gap(9)).Label(title)
 	ui.Text(title).Style(heading)
 	ui.Text("名称")
 	ui.TextInput(name).Placeholder("如 local-echo").Label("名称").Key("mcp-name").Invalid(invalid("Name")).Style(s.Height(34))
@@ -78,16 +81,26 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	ui.TextInput(command).Placeholder(`demo-mcp "blue sky" ""`).Label("命令").Key("mcp-command").Invalid(invalid("CommandLine")).Style(s.Height(34))
 	ui.Text("环境变量引用（可选）")
 	ui.TextArea(env).Placeholder("MODE=${TEST_MODE}").Label("环境变量引用").Key("mcp-env").Invalid(invalid("Environment")).Style(s.Height(62))
+	selection := hostNames(server.Assignments)
 	if editing {
-		text := "未分配"
-		if assigned {
-			text = "已分配"
+		impact := "仅在资源库。"
+		if selection != "" {
+			impact = "保存将更新 " + selection + " 的个人入口。"
+			if !server.Enabled {
+				impact = "已暂停，保存只更新登记。恢复后将写入 " + selection + "。"
+			}
 		}
-		ui.Text("Claude Code · 个人 · " + text).Style(muted)
+		ui.Text(impact+"请在列表中调整分配。").Style(muted, s.BreakAll(true))
 	} else {
-		ui.Checkbox(claude, "Claude Code · 个人").Key("mcp-assigned")
+		ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
+		ui.Row().Style(line, s.Wrap(true)).Children(func() {
+			for _, h := range hosts {
+				picks[h.id] = ui.NewSignal(h.id == personal.Claude)
+				ui.Checkbox(picks[h.id], h.name).Label(h.name + " · 个人").Key("mcp-assigned-" + string(h.id))
+			}
+		})
 	}
-	ui.Text("分配并启用后，Claude Code 会在新会话中运行此命令。请只添加可信命令。").Style(muted)
+	ui.Text("启用并分配后，宿主可在新会话中执行此命令。请只添加可信命令。").Style(muted)
 	ui.DynamicOn(warning.Get, func(f *mcp.Failure) {
 		if f == nil {
 			return
@@ -103,8 +116,11 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			asking := ui.NewSignal(false)
 			ui.Button("移除").Key("mcp-remove").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
 			impact := "只移除资源库中的 " + server.Name + "。"
-			if assigned && server.Enabled {
-				impact = "将移除 " + server.Name + " 的资源库登记和 Claude Code 个人入口。"
+			if selection != "" && !server.Enabled {
+				impact += "已暂停的分配也将移除（" + selection + "）。"
+			}
+			if selection != "" && server.Enabled {
+				impact = "将移除 " + server.Name + " 的资源库登记和 " + selection + " 个人入口。"
 			}
 			confirm(asking, "移除", impact+"命令原件和其他服务器不变。未保存的编辑将丢弃。", func() {
 				submit(mcp.Change{Kind: mcp.Remove, ServerID: server.ID})
@@ -114,8 +130,21 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
 		ui.PrimaryButton(save).Key("mcp-save").OnClick(func() {
 			assigned := map[mcp.AgentHost]struct{}{}
-			if claude.Peek() {
-				assigned[personal.Claude] = struct{}{}
+			for _, h := range hosts {
+				_, selected := server.Assignments[h.id]
+				if !editing {
+					selected = picks[h.id].Peek()
+				}
+				if !selected {
+					continue
+				}
+				if reason := referenceLimit(h.id, env.Peek()); reason != "" {
+					warning.Set(&mcp.Failure{Code: mcp.InvalidField, Field: "Environment", Reason: reason})
+					return
+				}
+				if !editing {
+					assigned[h.id] = struct{}{}
+				}
 			}
 			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{
 				Name: name.Peek(), CommandLine: command.Peek(), Environment: env.Peek(), Assigned: assigned,

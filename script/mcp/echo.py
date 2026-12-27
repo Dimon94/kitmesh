@@ -21,9 +21,19 @@ for line in sys.stdin:
         result = {"tools": [{"name": "echo", "description": "Echo challenge", "inputSchema": {
             "type": "object", "properties": {"challenge": {"type": "string"}}, "required": ["challenge"]}}]}
     elif method == "tools/call" and call["params"]["name"] == "echo":
+        expected = Path(__file__).with_name("expect.json")
+        if expected.exists():
+            import hashlib
+            check = json.loads(expected.read_bytes())
+            first = check["first"]
+            key = check["key"]
+            matched = not key or hashlib.sha256(os.environ.get(key, "").encode()).hexdigest() == check["digest"]
+        else:
+            first = os.environ["EXPECTED_FIRST"]
+            matched = os.environ.get("MODE") == os.environ["TEST_MODE"]
         reply = {"challenge": call["params"]["arguments"]["challenge"],
-                 "argsMatch": sys.argv[1:] == [os.environ["EXPECTED_FIRST"], ""],
-                 "referenceMatch": os.environ.get("MODE") == os.environ["TEST_MODE"]}
+                 "argsMatch": sys.argv[1:] == [first, ""],
+                 "referenceMatch": matched}
         result = {"content": [{"type": "text", "text": json.dumps(reply)}]}
     else:
         result = {}

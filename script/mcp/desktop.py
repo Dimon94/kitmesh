@@ -68,9 +68,9 @@ class Desktop:
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             sock = self.connections.enter_context(connect(self.process, address))
             self.stream = self.connections.enter_context(sock.makefile("rwb", buffering=0))
-        self.screen("技能", "个人 · 1 个技能")
+        self.screen("技能", "搜索个人技能")
         self.press("nav-mcp")
-        self.screen("资源库", "资源库中", "添加服务器")
+        self.screen("资源库", "资源库中", "重新核对")
 
     def close(self):
         if self.process:
@@ -133,17 +133,17 @@ class Desktop:
             require(controls["mcp-command"]["value"] == draft()["CommandLine"], "编辑回填丢失命令路径或参数")
         else:
             controls = self.screen("新建", "新的 MCP 服务器", "Claude Code · 个人",
-                                   "分配并启用后，Claude Code 会在新会话中运行此命令。请只添加可信命令。")
-            require(controls["mcp-assigned"]["checked"], "默认分配未选中")
+                                   "启用并分配后，宿主可在新会话中执行此命令。请只添加可信命令。")
+            require(controls["mcp-assigned-claude"]["checked"], "默认分配未选中")
             if not data["Assigned"]:
-                self.press("mcp-assigned")
+                self.press("mcp-assigned-claude")
         self.fill(name=data["Name"], command=data["CommandLine"], env=data["Environment"])
         controls = self.screen("填写", "保存" if edit else "添加")
         require(controls["mcp-command"]["value"] == data["CommandLine"] and
                 controls["mcp-env"]["value"] == data["Environment"] and
                 controls["mcp-name"]["value"] == data["Name"], "表单值不符")
         if not edit:
-            require(controls["mcp-assigned"]["checked"] == data["Assigned"], "分配选择不符")
+            require(controls["mcp-assigned-claude"]["checked"] == data["Assigned"], "分配选择不符")
 
     def submit(self, kind, **params):
         if kind in ("add", "edit"):
@@ -153,11 +153,11 @@ class Desktop:
             self.press("mcp-save")
         else:
             control = "enable" if kind in ("pause", "resume") else "assign"
-            self.press("mcp-" + control + "-" + self.t.identity)
+            self.press("mcp-" + control + "-" + self.t.identity + ("-claude" if control == "assign" else ""))
         self.screen("提交", "资源库中", "添加服务器")
 
     def row(self, name, assigned, enabled):
-        label = "已暂停" if not enabled else "已写入 Claude Code" if assigned else "仅在资源库"
+        label = "已暂停" if not enabled else "已写入" if assigned else "仅在资源库"
         controls = self.screen("列表", label, "编辑 " + name, "分配给 Claude Code · " + name, "启用 " + name)
-        require(controls["mcp-assign-" + self.t.identity]["checked"] == assigned and
+        require(controls["mcp-assign-" + self.t.identity + "-claude"]["checked"] == assigned and
                 controls["mcp-enable-" + self.t.identity]["checked"] == enabled, "行内开关或分配不符")

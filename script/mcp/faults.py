@@ -57,7 +57,7 @@ def s8(t):
         state = t.panel("read")
         require(state["Failure"]["Code"] == code and state["Failure"]["Path"] == "@/.claude.json", "重开未定位损坏或外改")
         require(t.disk() == before, "重开改动了现场")
-        rejected(t, "pause", code, ["cancel", "retry"])
+        rejected(t, "pause", code, ["retry"])
         t.change("repair")
         fresh = t.change("neighbors")
         t.submit("retry")
@@ -104,6 +104,13 @@ def s9(t):
     require(not t.panel("read")["Actions"], "取消后仍有待办")
 
 
+def refused_restore(t, code):
+    before = t.disk()
+    state = t.panel("restore")
+    require(state["Failure"]["Code"] == code and not state["Actions"] and state["Restore"]
+            and t.disk() == before, "恢复预检未保留登记、原件与上次写入")
+
+
 def s10(t):
     original = t.disk()
     t.add()
@@ -115,8 +122,7 @@ def s10(t):
     require(t.disk()["host"] is None and not t.panel("read")["Entries"], "原缺失未恢复")
     t.add()
     t.change("neighbors")
-    rejected(t, "restore", "fileChanged", ["cancel", "retry"])
-    t.submit("cancel")
+    refused_restore(t, "fileChanged")
     t.state()
     t.submit("pause")
     t.submit("add", Draft=draft("second", assigned=False))
@@ -126,7 +132,5 @@ def s10(t):
     t.state(extra=True)
     t.submit("pause")
     t.submit("edit", Draft=draft(first="green"))
-    state = rejected(t, "restore", "registrationChanged", ["cancel"])
-    require("已编辑" in state["Failure"]["Reason"], "未说明登记已编辑")
-    t.submit("cancel")
+    refused_restore(t, "registrationChanged")
     t.state(first="green", enabled=False, extra=True)

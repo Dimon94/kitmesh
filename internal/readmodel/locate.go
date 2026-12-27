@@ -1,6 +1,9 @@
 package readmodel
 
-import p "github.com/Dimon94/kitmesh/internal/personal"
+import (
+	"github.com/Dimon94/kitmesh/internal/pathmatch"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+)
 
 type Location struct {
 	Skill      p.Skill
@@ -22,11 +25,11 @@ func Locate(c p.Catalog, id p.SkillID, checkout p.CanonicalPath) (*Location, str
 			}
 		}
 		isCheckout := len(roots) > 0
-		if !isCheckout && id == (p.SkillID{Source: p.SourceKey(skill.Dir)}) {
+		if !isCheckout && id.RelativeDir == "" && pathmatch.Directory(string(id.Source), string(skill.Dir)) {
 			roots = append(roots, skill.Dir)
 		}
 		for _, root := range roots {
-			if checkout != "" && root != checkout {
+			if checkout != "" && !pathmatch.Directory(string(checkout), string(root)) {
 				continue
 			}
 			if found != nil && found.Root != root {

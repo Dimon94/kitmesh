@@ -1,0 +1,169 @@
+name: S10 取证
+
+on:
+  push:
+    branches: [research/194-s10-trace]
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2596bb7525261f525c6cc64161e3f86cedceea41
+          persist-credentials: false
+      - name: 冷构建并运行第二个检出退出单例
+        shell: bash
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          sysctl hw.activecpu
+          work=$(mktemp -d "$RUNNER_TEMP/s10.XXXXXX")
+          git archive HEAD | tar -x -C "$work"
+          cd "$work"
+          python3 -u - <<'PY'
+          import ctypes
+          import json
+          from pathlib import Path
+          import re
+          import subprocess
+          import time
+
+          events = Path.cwd() / "s10.events"
+
+          def instrument(filename, points):
+              source = Path("KitMeshTests") / filename
+              lines = source.read_text().splitlines(keepends=True)
+              for number, statement in sorted(points.items(), reverse=True):
+                  line = lines[number - 1]
+                  indent = line[:len(line) - len(line.lstrip())]
+                  lines.insert(number - 1, "".join(indent + part + "\n" for part in statement.splitlines()))
+              source.write_text("".join(lines))
+
+          instrument("UpdateBatchFixtures.swift", {
+              5: f'private let s10Events = try! FileHandle(forWritingTo: URL(fileURLWithPath: {json.dumps(str(events))}))' + r"""
+          func s10Trace(_ stage: String) {
+              let process = ProcessInfo.processInfo
+              s10Events.write(Data("\(process.processIdentifier) \(process.systemUptime) \(stage)\n".utf8))
+          }
+          """,
+              92: 's10Trace("fixture.inspect")',
+              98: 's10Trace("fixture.startCheck")',
+              170: 's10Trace("pause.hit")',
+              178: 's10Trace("fetch.resumed")'
+          })
+          instrument("UpdateBatchE2ETests.swift", {
+              221: r's10Trace("start \(ProcessInfo.processInfo.activeProcessorCount)")' + '\ndefer { s10Trace("end") }',
+              228: 's10Trace("fixture.check")',
+              229: 's10Trace("fixture.check.done")',
+              231: 's10Trace("model.start")',
+              232: 's10Trace("start.done prepare")',
+              233: 's10Trace("prepare.done pause.arm")',
+              234: 's10Trace("pause.armed confirm")',
+              235: 's10Trace("waitForPause")',
+              236: 's10Trace("waitForPause.done terminate")',
+              237: 's10Trace("terminate.done resume")',
+              238: 's10Trace("resume.done waitForUpdate")',
+              242: 's10Trace("cancelled reopen")',
+              244: 's10Trace("reopen.done assertions")',
+              253: 's10Trace("assertions.done")'
+          })
+
+          common = ["-project", "KitMesh.xcodeproj", "-scheme", "KitMesh",
+                    "-destination", "platform=macOS,arch=arm64", "-derivedDataPath", ".build/DerivedData",
+                    "CODE_SIGNING_ALLOWED=NO"]
+          with open("build.log", "w") as log:
+              build = subprocess.run(["xcodebuild", "build-for-testing", *common],
+                                     stdout=log, stderr=subprocess.STDOUT)
+          if build.returncode:
+              print("S10 冷构建失败", build.returncode)
+              diagnostic = re.compile(
+                  r"^\s*(?:(?:(?:/|[\w.+-]+/)(?:[^:\n]*/)?)?"
+                  r"([\w.+-]+\.[\w-]+(?::\d+(?::\d+)?)?|"
+                  r"<unknown>:\d+|xcodebuild|swiftc|clang|ld):\s+)?((?:fatal )?error: .+)"
+              )
+              with open("build.log", errors="replace") as log:
+                  for line in log:
+                      match = diagnostic.match(line)
+                      if not match:
+                          continue
+                      location, message = match.groups()
+                      message = re.sub(r"""(['"])[^'"]*/[^'"]*\1""", "[路径]", message)
+                      message = re.split(
+                          r"(?i)\S*[/\\$=\x00-\x1f]|\S*\w@|\b(?:authorization|bearer|password|"
+                          r"[\w-]*(?:token|secret|api[_-]?key)|gh\w+_|github_pat_|sk-)|\b[\w-]{32,}",
+                          message, maxsplit=1
+                      )[0].rstrip()
+                      print("S10", ((location + ": " if location else "") + message)[:320])
+                      break
+              raise SystemExit(build.returncode)
+
+          def sample(pid):
+              host = Path(".build/DerivedData/Build/Products/Debug/KitMesh.app/Contents/MacOS/KitMesh")
+              executable = ctypes.create_string_buffer(4096)
+              ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, executable, len(executable))
+              if executable.value != bytes(host.resolve()):
+                  print("S10 目标宿主已退出或路径不匹配，跳过采样")
+                  return
+              capture = subprocess.run(["/usr/bin/sample", str(pid), "1", "10", "-file", "host.sample"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              if capture.returncode:
+                  print("S10 宿主采样失败", capture.returncode)
+                  return
+              graph = Path("host.sample").read_text(errors="replace").partition("Call graph:")[2]
+              graph = graph.partition("Total number in stack")[0].partition("Binary Images:")[0]
+              threads = re.split(r"(?m)^ +\d+ Thread_(\d+)", graph)
+              count = 0
+              for tid, stack in zip(threads[1::2], threads[2::2]):
+                  if not re.search(r"com\.apple\.main-thread|\.cooperative|\(in (KitMesh|libswift_Concurrency)|waitUntilExit", stack):
+                      continue
+                  print("S10 Thread_" + tid)
+                  count += 1
+                  for frame in stack.splitlines():
+                      symbol = re.match(r"^([ +!:|]*\d+ [^/]+?  \(in [\w.\-]+\))", frame)
+                      if symbol and re.search(r"KitMesh|libswift_Concurrency|dispatch_|semaphore|wait|mach_msg|CFRunLoop|NSCondition|pthread_|__ulock|read_nocancel|swift_task", symbol[1]):
+                          print(symbol[1])
+              print("S10 相关线程数", count)
+
+          def run(label, selectors):
+              print("S10", label)
+              command = ["xcodebuild", "test-without-building", *common,
+                         "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120",
+                         "-maximum-test-execution-time-allowance", "300",
+                         *("-only-testing:KitMeshTests/" + case for case in selectors)]
+              log = Path(label + ".log")
+              deadline = None
+              with events.open("w+") as stream, log.open("w") as output:
+                  process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
+                  while True:
+                      status = process.poll()
+                      for line in stream:
+                          pid, uptime, stage = line.strip().split(" ", 2)
+                          if stage.startswith("start "):
+                              start = float(uptime)
+                              deadline = time.monotonic() + 25
+                              print("S10 activeProcessorCount", stage.split()[1])
+                          elif stage == "end":
+                              deadline = None
+                          print(f"S10 +{float(uptime) - start:.3f}s {stage}")
+                      if status is not None:
+                          break
+                      if deadline is not None and time.monotonic() >= deadline:
+                          deadline = None
+                          sample(int(pid))
+                      time.sleep(0.2)
+              for line in log.read_text(errors="replace").splitlines():
+                  case = re.match(r"Test Case '-\[KitMeshTests\.(\w+) (\w+)\]' (started|passed|failed|exceeded execution time allowance)", line)
+                  if case:
+                      print(label, *case.groups())
+              print("S10", label, "xcodebuild", status)
+              if status:
+                  raise SystemExit(status)
+
+          run("single", ["UpdateBatchE2ETests/testS10QuitDuringSecondCheckoutDoesNotReplay"])
+          PY

@@ -11,10 +11,10 @@ import sys
 import tempfile
 import time
 
-from verify_desktop import automation_stream, fixture
+from verify_desktop import automation_stream, check_fixture, fixture
 
 
-def exercise(process, stream, home, registry, resident, unfocused):
+def exercise(process, stream, home, registry, scenario, unfocused):
     def request(method, **params):
         stream.write((json.dumps(dict(id=1, method=method, params=params)) + "\n").encode())
         reply = json.loads(stream.readline())
@@ -39,10 +39,13 @@ def exercise(process, stream, home, registry, resident, unfocused):
                 return shown
         raise AssertionError((labels, shown))
 
-    def menu(status, action="menu"):
+    def menu(status, action="menu", check=None):
         items = native(action, True)
         print("NSMenu", items, action)
-        assert items == [[status, False], ["打开 KitMesh", True], ["退出 KitMesh", True]], items
+        labels = [[status, False]]
+        if check:
+            labels.append([check, False])
+        assert items == labels + [["打开 KitMesh", True], ["退出 KitMesh", True]], items
 
     def key(name):
         request("input", events=[dict(type="key", key=name)])
@@ -79,7 +82,25 @@ def exercise(process, stream, home, registry, resident, unfocused):
     system_prompt = native("systemPrompt", True)
     assert original["visible"] and original["kind"] == "content"
     total = "个人 · 4 个技能"
-    if not resident:
+    if scenario == "检查":
+        status = "个人 · 2 个技能"
+        expect(status, "检查中 0/1")
+        native("close")
+        window(False)
+        menu(status, check="正在检查 · 已完成 0 / 1 个目录")
+        (home / "proceed").touch()
+        summary = "检查完成 · 成功 1 · 失败 0 · 可更新 1 · 跳过 1"
+        deadline = time.monotonic() + 10
+        while [summary, False] not in native("menu", True):
+            assert time.monotonic() < deadline, "未收到原批检查摘要"
+        menu(status, "打开 KitMesh", summary)
+        window(True, True)
+        expect(status, "检查更新")
+        menu(status)
+        assert len((home / "transfers").read_text().splitlines()) == 1
+        native("quit")
+        return
+    if scenario == "可见":
         expect(total)
         native("quit")
         return
@@ -180,30 +201,33 @@ def exercise(process, stream, home, registry, resident, unfocused):
     menu(total, "退出 KitMesh")
 
 
-def run(resident, unfocused):
+def run(scenario, unfocused):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp).resolve()
         config = home / "Library/Application Support"
         address = str(home / "app.sock")
         env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
                    MYGO_AUTOMATION=address, LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-        fixture(home, env)
+        if scenario == "检查":
+            check_fixture(home, env)
+        else:
+            fixture(home, env)
         # 扫描器只传 PATH 给 Git。开启真实 Git 的跟踪，保留原命令、输出和退出码。
         git = home / "git"
         git.write_text(f'#!/bin/sh\nGIT_TRACE={shlex.quote(str(home / "git.log"))} exec {shlex.quote(shutil.which("git"))} "$@"\n')
         git.chmod(0o700)
         env["PATH"] = str(home) + os.pathsep + env["PATH"]
         registry = config / "com.dimon.kitmesh/registry.json"
-        if resident:
+        if scenario == "常驻":
             registry.parent.mkdir(parents=True)
             os.mkfifo(registry)
         with subprocess.Popen([sys.argv[1], "--tray-desktop"], cwd=home, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             try:
                 with automation_stream(process, address) as stream:
-                    exercise(process, stream, home, registry, resident, unfocused)
+                    exercise(process, stream, home, registry, scenario, unfocused)
                 assert process.wait(timeout=10) == 0
-                print("S5/S7", "常驻菜单退出" if resident else "可见系统退出", process.pid, process.returncode)
+                print("S6" if scenario == "检查" else "S5", scenario, process.pid, process.returncode)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -211,7 +235,7 @@ def run(resident, unfocused):
 
 if __name__ == "__main__":
     unfocused = []
-    run(True, unfocused)
-    run(False, unfocused)
+    for scenario in ("常驻", "可见", "检查"):
+        run(scenario, unfocused)
     if unfocused:
         sys.exit(77)

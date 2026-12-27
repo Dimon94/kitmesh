@@ -784,7 +784,14 @@ def run(binary, output, home, phase):
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
             if phase >= 4:
-                assert process.wait(timeout=5) == 0
+                if os.name == "nt":
+                    code = process.poll()
+                    if code is None:
+                        wait_windows_exit(process)
+                    else:
+                        assert code == 0, code
+                else:
+                    assert process.wait(timeout=5) == 0
             elif phase == 3:
                 slots, pids = result
                 if os.name == "nt":

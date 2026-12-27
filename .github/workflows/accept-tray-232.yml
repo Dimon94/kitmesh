@@ -1,4 +1,4 @@
-name: "KitMesh #232 · Xfce 首开进度和完成摘要"
+name: "KitMesh #232 · macOS 原窗恢复与在途菜单"
 on:
   push:
     branches: [test/232-tray-lifecycle]
@@ -6,11 +6,7 @@ permissions:
   contents: read
 jobs:
   accept:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 12
     env:
       PRODUCT: 9e1e445ad0b0441d7894feb2f9195b1dbdae0372
@@ -28,10 +24,6 @@ jobs:
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.13'
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11 xdotool wmctrl openbox x11-utils scrot xfce4-panel xfconf libdbusmenu-gtk3-4
       - name: 产品提交聚焦检查与实窗
         shell: bash
         run: |
@@ -55,20 +47,9 @@ jobs:
             uname -a
             export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)"
             export HOME="$(mktemp -d)"
-            if [[ "$RUNNER_OS" == Linux ]]; then
-              binary=$(script/build_desktop.sh linux/amd64 --automation)
-              export LOAD232="$RUNNER_TEMP/load232"
-              go build -o "$LOAD232" script/load232.go
-              dpkg-query -W dbus-daemon systemd openbox libgtk-4-1 xdotool
-              fail=0
-              for CASE in resident search; do
-                export CASE SCENARIO=panel
-                export XDG_RUNTIME_DIR=$(mktemp -d)
-                mkdir "$out/$CASE"
-                xvfb-run -a -s '-screen 0 1500x1750x24' dbus-run-session -- bash script/accept_tray_232.sh "$binary" "$out/$CASE" || fail=1
-              done
-              test "$fail" = 0
-            fi
+            test "$RUNNER_ARCH" = ARM64
+            export TRAY_SCREENSHOTS="$out"
+            go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh
           } 2>&1 | tee "$out/desktop.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

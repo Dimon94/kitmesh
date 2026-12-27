@@ -144,5 +144,5 @@
 - repo://internal/app/check.go 在 `WindowOpened` 后消费一次开窗意图。个人和项目扫描都完整、登记和 Git 可用时，按全部观察的最晚完成时间和本地阻塞状态判断。手动 `CheckNow` 忽略间隔。两者共用 App 的 `inFlight`，项目设置仍可提交。
 - `Model().CheckView` 与浏览共用 Signal。`Progress.Completed` 和 `Total` 不计跳过，`Pending` 标识未完成的根。重扫先发布新范围，再按 `Registry.Observation(root)` 合并仍匹配当前槽的结果。拒写保留磁盘旧槽，撤销本轮资格。用 `Candidates()` 读取检出成员和版本。跨重扫发布 `Copies` 时，复用本批历史核对当前关联和完整目录。检查不执行更新。
 - repo://internal/app/app.go 的 `refresh` 将同一取消信号传给 `ScanProjectsContext`、`ScanContext`、`ReadEvidenceContext` 和检出检查。Discovery 与 Identity 共用 `git.CommandContext`。退出时回收正在读取配置或历史的进程，停止调度下一根。
-- repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。后台投递不等 UI 回调。
+- repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。实际退出也取消在读来源，等待本会话暂存释放，保留已落位检出。后台投递与释放不等 UI 回调。
 - repo://cmd/kitmesh/check.go 显示目录结果和恢复动作。repo://internal/app/check_test.go 核对开窗、同源多根、项目交错和副本。repo://internal/app/check_unix_test.go 读取真实传输进程。repo://script/verify_desktop.py 使用隔离的本地上游，核对搜索、检查、收起摘要、原文、关窗以及引用与文件。

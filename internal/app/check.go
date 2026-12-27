@@ -360,4 +360,6 @@ func (a *App) TerminateInFlight() {
 		<-a.scanning.done
 		a.scanning = nil
 	}
+	a.model.Peek().Preview.discard()
+	a.previewReads.Wait()
 }

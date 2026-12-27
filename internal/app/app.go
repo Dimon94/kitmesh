@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/audit"
@@ -87,6 +88,7 @@ type App struct {
 	now                              func() time.Time
 	windowOpen, pendingOpen, exiting bool
 	inFlight, scanning               *operation
+	previewReads                     sync.WaitGroup
 	nextPreview                      PreviewID
 	afterScan                        []func()
 }

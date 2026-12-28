@@ -105,7 +105,7 @@
 
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。
 - repo://internal/readmodel/browse.go 的 `Browse` 按完整目录确定账号层级，按命中行计数。搜索期间忽略折叠，清空后恢复。repo://internal/readmodel/browse_test.go 核对 S9。
-- repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
+- repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。窗口提供 `nav-skills` 和 `nav-mcp`，搜索、重扫和登记错误只在技能页显示。切回技能页沿用同一个 App 的查询、展开项和读模型。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
 

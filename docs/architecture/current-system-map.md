@@ -16,6 +16,15 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 - 旧版迁移：首次启动前使用 repo://script/migrate_to_kitmesh.py，默认只读，显式传入 `--apply` 后迁移旧登记库、接管目录和受管宿主入口。常规启动只读取 KitMesh 数据目录。
 
+## Go 桌面 MCP 个人配置
+
+repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
+
+- repo://internal/mcp/panel/ 按服务器 ID 和宿主展示期望分配、配置读回及未完成动作。编辑窗用 `definition.Render` 回填，用 `Convert` 切换表单和单台 JSON。界面保留当前输入、所见登记和确认。提交只走 `Panel.Submit`，重新核对走 `Reload`。
+- repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。表单与单定义 JSON 共用 repo://internal/mcp/definition/，保存一个 stdio、HTTP 或 SSE 分支。Library 在交付意图落盘前核对受影响宿主的表达能力。技能登记保持独立。
+- repo://internal/mcp/transport/ 只负责一次连接的协商、工具列举与调用。repo://script/mcp/m03/ 从隔离登记读回后调用 `Open`，另开 Claude Code 会话核对同类端点。面板不参与连接和凭据展开。
+- repo://internal/mcp/projection/ 独占 Claude Code、Codex、Pi 和 Antigravity 个人配置中受管入口的写入、逐宿主回执和恢复。归属不明时保留现场。范围与检查见 repo://internal/mcp/AGENTS.md。
+
 ## Go 桌面读合同
 
 `go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test ./...` 核对版本与样本。样本通过只证明隔离目录和本地 Git 历史可用。
@@ -52,7 +61,11 @@ repo://cmd/kitmesh/mapping.go 按安装位置打开选择面板，KitMesh 菜单
 
 repo://internal/app/check.go 用同一 App 的运行槽和 Signal 处理开窗与手动检查。repo://internal/checkrun/check.go 从完整目录冻结范围，通过 Git 取回、Registry 逐根保存、Audit 记录终态。重扫后 App 按 Registry 当前槽合并观察，Eligibility 以实时身份和跟踪版本判断候选，Identity 按当前关联重新核对受管副本的完整目录。repo://cmd/kitmesh/check.go 逐项显示进度、结果和恢复动作。检查不修改本地技能或执行更新。
 
-关闭窗口停止发起新检查。实际退出时，App 取消并等待扫描和检查结束。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
+repo://cmd/kitmesh/desktop.go 的 `attachDesktop` 只在能从系统托盘返回时隐藏原窗。隐藏后不发起新检查，已开始的检查继续。无可用托盘时，关闭最后一个窗口即退出。repo://cmd/kitmesh/tray.go 的 `trayMenu` 从主窗口共用的 `SkillReadModel` 读取当前范围或搜索命中的技能数，另列目录检查进度或完成摘要。Linux 面板按展开前的布局分配空间，桌面入口订阅同一 Signal 提前发布菜单。各端展开时都读取当前值。
+
+实际退出时，repo://cmd/kitmesh/main.go 的唯一 `OnWillQuit` 监听器调用 `TerminateInFlight`，取消并等待扫描和检查结束，再销毁托盘。Windows 会话结束时，监听器随后通知 MyGo 退出消息循环。Discovery 读取工作树配置、Identity 读取本地历史和检查取回都通过 repo://internal/git/git.go 的 `CommandContext` 回收在途进程树。
+
+在 macOS 上运行 `go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh`。repo://cmd/kitmesh/desktop_test.go 驱动原生菜单和窗口，repo://script/verify_tray.py 核对原窗恢复、阅读内容、检查进度和退出。
 
 repo://script/build_desktop.sh 使用 `mygo_nowebview` 构建主窗口。以下命令生成 `.build/desktop/<目标>/kitmesh`，Windows 文件带 `.exe`。每条命令追加 `--deps` 可单独编译共享合同和 MyGo Native UI 依赖。交叉构建、实机启动和窗口交互分别取证。
 

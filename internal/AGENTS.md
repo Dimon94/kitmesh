@@ -124,7 +124,7 @@
 ## 主窗口调用面盘点与新会话
 
 - repo://internal/app/surface.go 用同一轮目录和登记读回个人、项目入口及两种索引。按实际工作区、宿主和原见路径核实。保留物理目录、同根别名、版本候选、读者、缺件及冲突。repo://internal/readmodel/surface.go 的 `Surface` 从未筛选库存取行详情，索引用完整文件路径关联。repo://internal/readmodel/browse.go 的 `BrowseSurface` 在原查询上应用来源、宿主、状态和实际工作区交集。具体工作区可越过浏览代表。
-- repo://internal/app/surface_evidence.go 的 `ReviewSession` 只消费当前目标范围的独立证据索引。`SelectSessionRuntime` 绑定平台、宿主版本与形态。repo://internal/readmodel/session.go 按目录及正文身份、路径、实际档位、模式、时间及轨迹判定每个维度。冲突双方保留。切换、关闭、刷新释放旧证据。Antigravity 用 `ReadAntigravityRequest` 独立读取所选请求。
+- repo://internal/app/surface_evidence.go 的 `ReviewSession` 只消费当前目标范围的独立证据索引。`SelectSessionRuntime` 绑定平台、宿主版本与形态。repo://internal/readmodel/session.go 按目录及正文身份、路径、实际档位、模式、时间及轨迹判定每个维度。按需与点名的命中轨迹须指向盘点中可按物理归属核实的独有资源。冲突双方保留。切换、关闭、刷新释放旧证据。Antigravity 用 `ReadAntigravityRequest` 独立读取所选请求。
 - repo://cmd/kitmesh/surface.go 在原主窗口显示盘点和会话核对。首装或操作结果用 `ReviewInstallation` 或 `OpenSurfaceReview` 打开同一个视图。只读重查用 `Rescan`。
 - repo://internal/app/usage.go 在启动及确认操作后的 `RefreshLoadReport` 中追加可核实用法，使用同一个 LoadHistory。只读重查只读取统计；受限或无登记时不追加。报表或错误通过 `Model().LoadReport`、`LoadReportError` 发布。
 - 复跑 `go test -v ./internal/app -run '^TestSurface'`。设 `KITMESH_257_S18_MANIFEST` 可连接 #256 已生成的隔离实物清单。repo://script/verify_desktop.py 的 `--surface` 从各端正式窗口检查实际范围、三格 Unknown、返回阅读与重开。

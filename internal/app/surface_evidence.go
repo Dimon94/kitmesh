@@ -47,7 +47,7 @@ func (a *App) ReadSessionEvidence(path string) {
 
 func (a *App) publishSession(m SkillReadModel, runtime readmodel.SessionRuntime, observations []p.SessionObservation, err error) {
 	view := *m.SurfaceView
-	report := readmodel.ReviewSession(*view.Location, runtime, observations, a.now())
+	report := m.Inventory.ReviewSession(*view.Location, runtime, observations, a.now())
 	view.Session, view.EvidenceError = &report, err
 	m.SurfaceView = &view
 	a.model.Set(m)

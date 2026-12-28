@@ -313,7 +313,7 @@ func (a *App) ReviewInstallation(target p.InstallTarget) {
 }
 
 func (a *App) openSurfaceReview(m SkillReadModel, row p.RowID, loc readmodel.SurfaceLocation) {
-	report := readmodel.ReviewSession(loc, readmodel.SessionRuntime{}, nil, a.now())
+	report := m.Inventory.ReviewSession(loc, readmodel.SessionRuntime{}, nil, a.now())
 	m.SurfaceView = &SurfaceSelection{RowID: row, Location: &loc, Session: &report}
 	a.model.Set(m)
 }

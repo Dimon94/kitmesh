@@ -92,8 +92,8 @@ func TestSurfaceS1S2S4S16(t *testing.T) {
 		MarkdownID: sharedTarget.Entry.MarkdownID, Platform: rt.Platform, Version: rt.Version, RuntimeForm: rt.Form,
 		Dimension: p.NativeInvoked, Result: p.SessionYes, Proof: p.NativeResourceRead, Alias: "shared-native",
 		At: time.Now(), ValidUntil: time.Now().Add(time.Hour), TargetPath: f.SharedPath,
-		EvidencePath: filepath.Join(f.Home, "native.txt"), Reason: "合成轨迹", ObservedPath: p.CanonicalPath(filepath.Join(f.SharedPath, "SKILL.md")),
-		ResourcePath: filepath.Join(f.SharedPath, "resource.txt"),
+		EvidencePath: filepath.Join(f.Home, "native.txt"), Reason: "合成轨迹", ObservedPath: p.CanonicalPath(filepath.Join(alias, "SKILL.md")),
+		ResourcePath: filepath.Join(alias, "resource.txt"),
 	}})
 	expectCells(t, a, p.SessionUnknown, p.SessionUnknown, p.SessionYes)
 	a.FilterSurface(readmodel.SurfaceFilter{SurfaceScope: p.SurfaceScope{Workspace: p.CanonicalPath(project), Host: p.Codex}, State: readmodel.SurfaceCandidate})
@@ -148,12 +148,20 @@ func TestSurfaceS8S13S15S17S18(t *testing.T) {
 	dir := filepath.Join(l.Home, "alpha")
 	testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("alpha"))
 	testkit.Write(t, filepath.Join(dir, "resource.txt"), "合成正文资源")
+	nestedResource := filepath.Join("references", "detail.txt")
+	testkit.Write(t, filepath.Join(dir, nestedResource), "合成子目录资源")
+	outside := filepath.Join(l.Home, "foreign.txt")
+	testkit.Write(t, outside, "另一份资源")
 	testkit.SourceHosts(t, l, "codex", "claude")
 	a := app.Open(l)
 	a.PreviewSource(dir)
 	a.ConfirmInstall(review(t, a, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Claude: p.Indexed}).ID)
 	installed := a.Model().Preview.Result.Readbacks
 	result := installed[slices.IndexFunc(installed, func(r p.Readback) bool { return r.Target.Claim.Host == p.Codex })]
+	other := filepath.Join(l.Home, ".codex", "skills", "other")
+	testkit.Write(t, filepath.Join(other, "SKILL.md"), skill("alpha")+"另一份正文")
+	testkit.Write(t, filepath.Join(other, "resource.txt"), "另一份技能的独有资源")
+	a.Rescan()
 	a.ReviewInstallation(result.Target)
 	view := a.Model().SurfaceView
 	if view == nil || view.Location == nil || view.Location.Path() != result.Target.Path ||
@@ -183,9 +191,42 @@ func TestSurfaceS8S13S15S17S18(t *testing.T) {
 	a.SelectSessionRuntime(r)
 	a.ReadSessionEvidence(evidence)
 	expectCells(t, a, p.SessionNo, p.SessionYes, p.SessionYes)
+	foreignLink := filepath.Join(dir, "references", "foreign.txt")
+	if err := os.Symlink(outside, foreignLink); err != nil {
+		t.Fatal(err)
+	}
+	bodyLink := filepath.Join(dir, "references", "body.txt")
+	if err := os.Symlink(filepath.Join(dir, "SKILL.md"), bodyLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(loc.Path(), ".kitmesh-managed.json"),
+		filepath.Join(loc.Path(), "agents", "openai.yaml"),
+		filepath.Join(loc.Path(), "references", "missing.txt"),
+		filepath.Join(loc.Path(), "references", "foreign.txt"),
+		filepath.Join(loc.Path(), "references", "body.txt"),
+		filepath.Join(other, "resource.txt"),
+	} {
+		badIndex, badNative := index, native
+		badIndex.ResourcePath, badNative.ResourcePath = path, path
+		a.ReviewSession(scope, []p.SessionObservation{first, badIndex, native})
+		expectCells(t, a, p.SessionNo, p.SessionUnknown, p.SessionYes)
+		a.ReviewSession(scope, []p.SessionObservation{first, index, badNative})
+		expectCells(t, a, p.SessionNo, p.SessionYes, p.SessionUnknown)
+	}
+	if err := os.Remove(foreignLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(bodyLink); err != nil {
+		t.Fatal(err)
+	}
+	nestedIndex, nestedNative := index, native
+	nestedIndex.ResourcePath, nestedNative.ResourcePath = filepath.Join(loc.Path(), nestedResource), filepath.Join(loc.Path(), nestedResource)
+	a.ReviewSession(scope, []p.SessionObservation{first, nestedIndex, nestedNative})
+	expectCells(t, a, p.SessionNo, p.SessionYes, p.SessionYes)
 	wrong := native
-	wrong.ObservedPath = p.CanonicalPath(filepath.Join(l.Home, "other", "SKILL.md"))
-	wrong.ResourcePath = filepath.Join(l.Home, "other", "resource.txt")
+	wrong.ObservedPath = p.CanonicalPath(filepath.Join(other, "SKILL.md"))
+	wrong.ResourcePath = filepath.Join(other, "resource.txt")
 	a.ReviewSession(scope, []p.SessionObservation{first, index, wrong})
 	expectCells(t, a, p.SessionNo, p.SessionYes, p.SessionNo)
 	wrong.Alias = "another-native"
@@ -214,6 +255,7 @@ func TestSurfaceS8S13S15S17S18(t *testing.T) {
 	if a.Model().SurfaceView != nil {
 		t.Fatal("切换宿主沿用了旧会话")
 	}
+	t.Log("S17 资源标记、策略、正文别名与非目标资源保留 Unknown。真实子目录命中，错目标保留反证")
 	t.Log("S17 合成索引：否／是／是。错目标、矛盾、失效、复用及缺对照逐格分类")
 	t.Log("S18 正式安装结果进入同一路径。真实调用 Unknown")
 

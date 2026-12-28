@@ -1,6 +1,7 @@
 package readmodel
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,12 +33,12 @@ type SessionFinding struct {
 	Issue  string
 }
 
-func ReviewSession(location SurfaceLocation, runtime SessionRuntime, observations []p.SessionObservation, now time.Time) SessionReport {
+func (inventory Inventory) ReviewSession(location SurfaceLocation, runtime SessionRuntime, observations []p.SessionObservation, now time.Time) SessionReport {
 	uses := make(map[string]int)
 	findings := make(map[p.SessionDimension][]SessionFinding)
 	for _, sample := range observations {
 		finding := SessionFinding{SessionObservation: sample}
-		finding.Result, finding.Issue = classifySession(location, runtime, sample, now)
+		finding.Result, finding.Issue = inventory.classifySession(location, runtime, sample, now)
 		if finding.Result != p.SessionUnknown {
 			uses[sample.Alias]++
 		}
@@ -84,7 +85,7 @@ func expectedObservation(level p.ExposureLevel, dimension p.SessionDimension) p.
 	return p.SessionNo
 }
 
-func classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObservation, now time.Time) (p.SessionResult, string) {
+func (inventory Inventory) classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObservation, now time.Time) (p.SessionResult, string) {
 	unmanaged := l.Scope.Workspace == "" && l.Expected == p.Unselected && l.Entry.Projection == nil && l.HasReader(l.Scope.Host)
 	switch {
 	case runtime.Platform == "" || strings.TrimSpace(runtime.Version) == "" || strings.TrimSpace(runtime.Form) == "":
@@ -101,8 +102,6 @@ func classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObser
 		return p.SessionUnknown, "缺少会话别名、证据位置或轨迹依据。"
 	}
 	matched := l.matchesObservation(o.ObservedPath)
-	within, err := filepath.Rel(observationDirectory(o.ObservedPath), o.ResourcePath)
-	resource := filepath.IsAbs(o.ResourcePath) && err == nil && filepath.IsLocal(within) && within != "." && within != "SKILL.md"
 	control := filepath.IsAbs(o.ControlPath) && !l.matchesObservation(p.CanonicalPath(o.ControlPath))
 	index := slices.Contains(l.IndexEvidencePaths, o.IndexPath)
 	switch o.Dimension {
@@ -114,7 +113,7 @@ func classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObser
 			return p.SessionNo, ""
 		}
 	case p.OnDemandFound:
-		if o.Result == p.SessionYes && o.Proof == p.IndexResourceRead && matched && resource && index {
+		if o.Result == p.SessionYes && o.Proof == p.IndexResourceRead && matched && index && l.matchesResource(o) {
 			return p.SessionYes, ""
 		}
 		if o.Result == p.SessionNo && o.ObservedPath == "" &&
@@ -122,12 +121,25 @@ func classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObser
 			return p.SessionNo, ""
 		}
 	case p.NativeInvoked:
-		if o.Proof == p.NativeResourceRead && resource && filepath.IsAbs(string(o.ObservedPath)) {
-			if !matched {
-				return p.SessionNo, "原生点名解析到另一份技能。"
-			}
-			if o.Result == p.SessionYes {
+		if o.Proof == p.NativeResourceRead {
+			if matched && o.Result == p.SessionYes && l.matchesResource(o) {
 				return p.SessionYes, ""
+			}
+			if !matched {
+				for _, observed := range inventory.Locations {
+					if observed.Scope.Host != l.Scope.Host ||
+						observed.Scope.Workspace != "" && observed.Scope.Workspace != l.Scope.Workspace ||
+						!observed.matchesObservation(o.ObservedPath) || !observed.matchesResource(o) {
+						continue
+					}
+					if l.Installed() && observed.Entry.DirectoryID == l.Entry.DirectoryID {
+						if o.Result == p.SessionYes {
+							return p.SessionYes, ""
+						}
+						break
+					}
+					return p.SessionNo, "原生点名解析到另一份技能。"
+				}
 			}
 		}
 		if o.Result == p.SessionNo && o.Proof == p.NativeRejected && o.ObservedPath == "" {
@@ -135,6 +147,50 @@ func classifySession(l SurfaceLocation, runtime SessionRuntime, o p.SessionObser
 		}
 	}
 	return p.SessionUnknown, "缺少完整轨迹、确切目标、独有资源或正对照。"
+}
+
+func (l SurfaceLocation) matchesResource(o p.SessionObservation) bool {
+	dir := string(l.Entry.Dir)
+	observed := observationDirectory(o.ObservedPath)
+	if dir == "" || !filepath.IsAbs(observed) || !filepath.IsAbs(o.ResourcePath) {
+		return false
+	}
+	actual, err := filepath.EvalSymlinks(observed)
+	if err != nil || actual != dir {
+		return false
+	}
+	relative, err := filepath.Rel(observed, o.ResourcePath)
+	if err != nil || !filepath.IsLocal(relative) {
+		relative, err = filepath.Rel(dir, o.ResourcePath)
+	}
+	if err != nil || !filepath.IsLocal(relative) || relative == filepath.Join("agents", "openai.yaml") {
+		return false
+	}
+	child, _, _ := strings.Cut(relative, string(filepath.Separator))
+	if !slices.Contains(l.Resources, filepath.Join(dir, child)) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(o.ResourcePath)
+	if err != nil {
+		return false
+	}
+	owner := dir
+	if l.Entry.Projection != nil {
+		if l.Readback.Entry != p.Verified {
+			return false
+		}
+		owner = string(l.Anchor)
+	}
+	within, err := filepath.Rel(owner, resolved)
+	if err != nil || !filepath.IsLocal(within) {
+		return false
+	}
+	top, _, _ := strings.Cut(within, string(filepath.Separator))
+	if top == ".git" || within == "SKILL.md" || within == ".kitmesh-managed.json" || within == filepath.Join("agents", "openai.yaml") {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (l SurfaceLocation) SessionDirectory() p.CanonicalPath {

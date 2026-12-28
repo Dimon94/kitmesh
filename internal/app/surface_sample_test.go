@@ -77,7 +77,7 @@ func TestSurfaceS18ExistingDisk(t *testing.T) {
 				}) {
 					t.Fatalf("缺少独立旁路：%s", item.Bypass)
 				}
-				report := readmodel.ReviewSession(loc, readmodel.SessionRuntime{}, nil, time.Now())
+				report := inventory.ReviewSession(loc, readmodel.SessionRuntime{}, nil, time.Now())
 				for _, cell := range report.Cells {
 					if cell.Result != p.SessionUnknown {
 						t.Fatal("磁盘事实写入会话格", cell)

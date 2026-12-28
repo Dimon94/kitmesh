@@ -73,7 +73,7 @@
 - repo://internal/app/app.go 的 `Open` 和 `Rescan` 在桌面事件循环中异步读取，`Model` 订阅同一份 Signal。无事件循环时同步返回。repo://internal/app/app_test.go 从隔离目录核对 S1–S4、S8 的文件、链接、检出和来源。repo://internal/app/takeover_darwin_test.go 核对目录仅改大小写后的受管安装与历史来源。
 - repo://internal/readmodel/browse.go 的 `Browse` 按完整目录确定账号层级，按命中行计数。搜索期间忽略折叠，清空后恢复。repo://internal/readmodel/browse_test.go 核对 S9。
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。窗口提供 `nav-skills` 和 `nav-mcp`，搜索、重扫和登记错误只在技能页显示。切回技能页沿用同一个 App 的查询、展开项和读模型。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
-- repo://internal/identity/evidence.go 从现有 `library.json` 读取 Magpie 名单。只按本轮扫描的直链和唯一库位置关联入口，旧接管记录不参与关联。`Resolve` 以实际安装的 `RowID` 保留对应入口，技能页和设置消费同一份 Catalog。通过 `go test -v ./cmd/kitmesh -run '^TestMagpieReadOnly$'` 复跑 repo://cmd/kitmesh/magpie_test.go 的 App 读回、MyGo 测试窗口和隔离目录对照。
+- repo://internal/identity/evidence.go 从现有 `library.json` 读取 Magpie 名单。直链按实际父目录解析第一跳，核对唯一库位置和本轮扫描的实际目录。旧接管记录不参与关联。`Resolve` 以实际安装的 `RowID` 保留对应入口，技能页和设置消费同一份 Catalog。技能行保留已登记的库原件路径并隐藏该原件的安装入口。App 拒绝从该原件预览安装或创建登记，并在执行确认前重读名单。通过 `go test -v ./cmd/kitmesh -run '^TestMagpieReadOnly'` 复跑 repo://cmd/kitmesh/magpie_test.go 的 App 读回、MyGo 测试窗口和隔离目录对照。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
 

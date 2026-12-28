@@ -57,7 +57,7 @@ func (dirs scannedPaths) match(recorded p.CanonicalPath) p.CanonicalPath {
 	return recorded
 }
 
-func readMagpie(home string, dirs scannedPaths, entries []p.Entry, e *p.LocalEvidence) {
+func readMagpieLibrary(home string, dirs scannedPaths, e *p.LocalEvidence) {
 	root := filepath.Join(home, ".config", "magpie")
 	type manifest struct {
 		Skills []struct {
@@ -69,7 +69,6 @@ func readMagpie(home string, dirs scannedPaths, entries []p.Entry, e *p.LocalEvi
 	}
 	library := readJSON[manifest](filepath.Join(root, "library.json"), &e.Issues)
 	e.Associations = make(map[p.CanonicalPath]p.Upstream)
-	slots := make(map[p.CanonicalPath]int)
 	for _, skill := range library.Skills {
 		if !filepath.IsLocal(skill.Name) {
 			continue
@@ -83,17 +82,54 @@ func readMagpie(home string, dirs scannedPaths, entries []p.Entry, e *p.LocalEvi
 		if source != nil && source.Kind == "github" && validRepository(source.Repo) {
 			e.Associations[slot] = p.Upstream{Repository: source.Repo, File: path.Join(source.Path, "SKILL.md")}
 		}
-		if filepath.Base(skill.Name) != skill.Name || skill.Bundle != "" {
+		if skill.Name == "." || filepath.Base(skill.Name) != skill.Name || skill.Bundle != "" {
+			continue
+		}
+		item := p.MagpieSkill{Name: skill.Name, LibraryPath: string(slot), Agents: skill.Agents, OffHere: skill.OffHere}
+		if actual, err := filepath.EvalSymlinks(dir); err == nil {
+			item.Original = dirs.match(p.CanonicalPath(actual))
+		}
+		e.Magpie = append(e.Magpie, item)
+	}
+}
+
+// ReadMagpie 供仅入库确认重读名单和实际原件，不重复扫描宿主。
+func ReadMagpie(home string) []p.MagpieSkill {
+	var evidence p.LocalEvidence
+	readMagpieLibrary(home, nil, &evidence)
+	return evidence.Magpie
+}
+
+func IsMagpieOriginal(skills []p.MagpieSkill, dir p.CanonicalPath) bool {
+	for _, skill := range skills {
+		if skill.Original != "" && pathmatch.Directory(string(skill.Original), string(dir)) {
+			return true
+		}
+	}
+	return false
+}
+
+func magpieSlot(path string) (string, error) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+func readMagpie(home string, dirs scannedPaths, entries []p.Entry, e *p.LocalEvidence) {
+	readMagpieLibrary(home, dirs, e)
+	slots := make(map[string]int)
+	for i, skill := range e.Magpie {
+		slot, err := magpieSlot(skill.LibraryPath)
+		if err != nil {
 			continue
 		}
 		if _, duplicate := slots[slot]; duplicate {
 			slots[slot] = -1
 		} else {
-			slots[slot] = len(e.Magpie)
+			slots[slot] = i
 		}
-		e.Magpie = append(e.Magpie, p.MagpieSkill{
-			Name: skill.Name, LibraryPath: string(slot), Agents: skill.Agents, OffHere: skill.OffHere,
-		})
 	}
 	if len(slots) == 0 {
 		return
@@ -103,20 +139,27 @@ func readMagpie(home string, dirs scannedPaths, entries []p.Entry, e *p.LocalEvi
 		if entry.LinkTarget == "" || entry.Projection != nil || len(entry.Hosts) == 0 {
 			continue
 		}
-		// 扫描项可能沿用父目录的链接目标。只把实际直链关联到名单。
+		// 扫描项可能沿用父目录的链接目标。只读取入口本身的链接。
 		target, err := os.Readlink(entry.AsFound)
 		if err != nil {
 			continue
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(entry.AsFound), target)
+			parent, err := filepath.EvalSymlinks(filepath.Dir(entry.AsFound))
+			if err != nil {
+				continue
+			}
+			target = filepath.Join(parent, target)
 		}
-		target = filepath.Clean(target)
-		index, found := slots[p.CanonicalPath(target)]
+		target, err = magpieSlot(target)
+		if err != nil {
+			continue
+		}
+		index, found := slots[target]
 		if !found && pathmatch.Directory(target, string(entry.Dir)) {
-			index, found = slots[entry.Dir]
+			index, found = slots[string(entry.Dir)]
 		}
-		if found && index >= 0 {
+		if found && index >= 0 && pathmatch.Directory(string(e.Magpie[index].Original), string(entry.Dir)) {
 			e.MagpieLinks[entry.AsFound] = index
 		}
 	}

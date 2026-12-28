@@ -119,7 +119,7 @@ func library(a *app.App) {
 		maintenance(a)
 		currentSkill(a)
 		ui.Show(func() bool { return len(a.Model().Catalog.Magpie) > 0 }, func() {
-			ui.Text(magpieReadOnly).Role(ui.RoleStatus).Style(muted)
+			ui.Text(p.MagpieReadOnlyMessage).Role(ui.RoleStatus).Style(muted)
 		})
 		if m := ui.Untrack(a.Model); m.Preserved != "" {
 			ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {

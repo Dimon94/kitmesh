@@ -100,8 +100,6 @@ func projectSettings(a *app.App, done func()) {
 	})
 }
 
-const magpieReadOnly = "Magpie 当前无限定作用域的写入口，无法安全接管，请在 Magpie 内手动处理"
-
 func magpieSettings(a *app.App) {
 	ui.Dynamic(func() {
 		skills := a.Model().Catalog.Magpie
@@ -110,7 +108,7 @@ func magpieSettings(a *app.App) {
 		}
 		ui.Column().Role(ui.RoleGroup).Label("Magpie 分发").Style(s.Gap(8)).Children(func() {
 			ui.Text("Magpie 分发").Style(s.FontWeight(s.Semibold))
-			ui.Text(magpieReadOnly).Role(ui.RoleStatus).Style(muted)
+			ui.Text(p.MagpieReadOnlyMessage).Role(ui.RoleStatus).Style(muted)
 			for _, skill := range skills {
 				ui.Column().Style(card, s.Padding(12), s.Gap(4), s.BreakAll(true)).Children(func() {
 					ui.Text(skill.Name).Style(s.FontWeight(s.Semibold))

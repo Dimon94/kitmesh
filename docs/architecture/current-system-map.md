@@ -31,7 +31,7 @@ repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败指出未保存的动作，放弃后按盘面重读。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
 
-Go 桌面沿用 Identity 的 Magpie 名单读取，在技能页顶部、直链技能行和「设置 → Magpie 分发」展示只读状态。设置分列原名单、本机停用和本轮扫描入口的读者。读取、归因和查看不调用 Magpie，也不修改文件或登记。验证入口见 repo://internal/AGENTS.md 的「主窗口、阅读器与读模型」。
+Go 桌面沿用 Identity 的 Magpie 名单读取，在技能页顶部、直链技能行和「设置 → Magpie 分发」展示只读状态。设置分列原名单、本机停用和本轮扫描入口的读者。App 在安装预览和确认中按同一份名单核对实际原件，命中时停止登记和安装。读取、归因和查看不调用 Magpie，也不修改文件或登记。验证入口见 repo://internal/AGENTS.md 的「主窗口、阅读器与读模型」。
 
 主窗口在 repo://cmd/kitmesh/source.go 预览公开仓库、本机文件夹或已登记行。repo://internal/app/preview.go 在后台调用 Git、Discovery 和 Identity，只向当前会话发布原件与版本。改选、取消和实际退出释放未保留的本轮暂存，在读请求回收不等窗口回调。既有行按身份和实际目录重读，预览不写登记或宿主。
 

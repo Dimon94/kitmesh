@@ -18,10 +18,13 @@ type LocalEvidence struct {
 
 type MagpieSkill struct {
 	Name, LibraryPath string
+	Original          CanonicalPath
 	Agents            []string
 	OffHere           bool
 	Installations     []Installation
 }
+
+const MagpieReadOnlyMessage = "Magpie 当前无限定作用域的写入口，无法安全接管，请在 Magpie 内手动处理"
 
 type Takeover struct {
 	Original CanonicalPath

@@ -12,11 +12,14 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
+	"github.com/Dimon94/kitmesh/internal/identity"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
 type PreviewID uint64
+
+var errMagpieReadOnly = errors.New(p.MagpieReadOnlyMessage)
 
 type InstallReview struct {
 	ID            PreviewID
@@ -128,6 +131,11 @@ func (a *App) reviewInstall(v *SourcePreview, scan Scan) (*InstallReview, error)
 	items, err := v.registrations(scan.Records)
 	if err != nil {
 		return nil, err
+	}
+	for _, item := range items {
+		if identity.IsMagpieOriginal(scan.Catalog.Magpie, item.Original.Path) {
+			return nil, errMagpieReadOnly
+		}
 	}
 	impact, err := a.projector().PreviewInstallation(items, scan.Catalog, scan.Records)
 	if err != nil {
@@ -247,6 +255,8 @@ func (a *App) install(ctx context.Context, v *SourcePreview, plan InstallReview,
 	plan.ID = 0
 	if len(v.Targets) > 0 {
 		scan.Catalog = a.scan(ctx, func() (p.Records, error) { return scan.Records, nil }).Catalog
+	} else if v.stage == nil {
+		scan.Catalog.Magpie = identity.ReadMagpie(a.locations.Home)
 	}
 	err := a.verifySelection(ctx, v, &plan, scan)
 	if err == nil && v.stage != nil {
@@ -271,7 +281,10 @@ func (a *App) install(ctx context.Context, v *SourcePreview, plan InstallReview,
 	}
 	if err != nil {
 		v.discard()
-		*v = SourcePreview{Input: v.Input, Retained: v.Retained, Err: fmt.Errorf("%w 请重新预览后选择。", err)}
+		if !errors.Is(err, errMagpieReadOnly) {
+			err = fmt.Errorf("%w 请重新预览后选择。", err)
+		}
+		*v = SourcePreview{Input: v.Input, Retained: v.Retained, Err: err}
 		return false
 	}
 	items, err := v.registrations(scan.Records)

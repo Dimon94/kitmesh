@@ -217,6 +217,9 @@ func (a *App) readRetained(ctx context.Context, v *SourcePreview, m SkillReadMod
 			return err
 		}
 		e := scan.Entries[0]
+		if identity.IsMagpieOriginal(m.Catalog.Magpie, e.Dir) {
+			return errMagpieReadOnly
+		}
 		if o.Anchor != nil {
 			return v.collect(ctx, discovery.ScanLocalSource(a.locations.Home, string(e.Dir)), nil, p.Facts{}, "", row)
 		}

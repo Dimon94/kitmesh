@@ -73,7 +73,7 @@ func row(e p.Entry, id p.RowID, evidence p.LocalEvidence) p.Row {
 
 // Resolve 只按本次扫描建立身份。上游关联和指纹只影响展示。
 func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.Catalog {
-	c := p.Catalog{Projects: scan.Projects}
+	c := p.Catalog{Projects: scan.Projects, Magpie: slices.Clone(evidence.Magpie)}
 	roots := make(map[p.CanonicalPath]p.SourceKey)
 	sources := make(map[p.SourceKey]bool)
 	for _, tree := range scan.Worktrees {
@@ -259,6 +259,9 @@ func Resolve(scan p.ScanResult, records p.Records, evidence p.LocalEvidence) p.C
 		c.Installations = append(c.Installations, install)
 		if copyInstallation && !claimed {
 			c.BindableCopies = append(c.BindableCopies, install)
+		}
+		if index, ok := evidence.MagpieLinks[e.AsFound]; ok {
+			c.Magpie[index].Installations = append(c.Magpie[index].Installations, install)
 		}
 	}
 	return c

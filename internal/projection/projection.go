@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
@@ -20,6 +21,8 @@ import (
 type Projection struct {
 	locations p.Locations
 	search    string
+	surfaceMu sync.Mutex
+	pending   *surfacePlan
 }
 
 // New 接收会话的用户目录和已打包查询工具的绝对路径。静态表不需要查询工具。
@@ -257,12 +260,17 @@ func inside(dir, path string) bool {
 }
 
 func outsideSources(t p.InstallTarget, records p.Records, catalog p.Catalog, selectedRoots ...p.CanonicalPath) error {
-	paths := []string{t.Path, t.IndexPath}
+	paths := []string{t.IndexPath}
+	if t.Path != "" {
+		paths = append(paths, t.Path)
+	}
 	if t.RulePath != "" {
 		paths = append(paths, t.RulePath)
 	}
 	var roots []p.CanonicalPath
-	roots = append(roots, t.Root)
+	if t.Root != "" {
+		roots = append(roots, t.Root)
+	}
 	roots = append(roots, selectedRoots...)
 	for _, o := range records.Originals {
 		roots = append(roots, o.Path)

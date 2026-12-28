@@ -224,7 +224,7 @@ func checkRule(r *p.Readback, err error) {
 func (s *Projection) inspectTarget(t p.InstallTarget) error {
 	profile := hostprofile.ProfileFor(s.locations.Home, t.Claim.Host)
 	root := profile.Root
-	if !filepath.IsAbs(root) || !safeSlug(filepath.Base(t.Path)) || !slices.Contains(profile.Levels, t.Claim.Level) {
+	if !filepath.IsAbs(root) || !safeSlug(filepath.Base(t.Path)) || profile.Support(p.SurfaceScope{Host: t.Claim.Host}).Rejection(t.Claim.Level) != "" {
 		return blocked(t.Path, "安装目标不是已知宿主的启用入口。请选择有效目标。")
 	}
 	want := choice(t.Claim, t.Original, t.Root, filepath.Base(t.Path), profile, t.IndexMode)
@@ -247,9 +247,31 @@ func (s *Projection) inspectTarget(t p.InstallTarget) error {
 
 // InspectInstallation 只读取磁盘。读回不启动宿主，也不要求宿主进程仍可用。
 func (s *Projection) InspectInstallation(t p.InstallTarget) p.Readback {
+	t = entryTarget(t)
 	r := readback(t)
 	if err := s.inspectTarget(t); err != nil {
 		fail(&r, &r.Entry, t.Path, err)
+		return r
+	}
+	if t.Claim.Level == p.Disabled {
+		disk, err := readEntryDisk(t.Path)
+		if err == nil && disk.info != nil {
+			err = blocked(t.Path, "停用目标仍有入口。请核对实物归属。")
+		}
+		if err != nil {
+			fail(&r, &r.Entry, t.Path, err)
+		} else {
+			r.Entry = p.Verified
+		}
+		var index indexDisk
+		index, err = s.readIndex(t)
+		if err == nil && index.exists && index.data == nil {
+			err = blocked(index.file, "索引表缺失，无法核实停用后无该目标行。请核对索引。")
+		}
+		if err == nil {
+			err = verifyRows(index, t, nil)
+		}
+		checkIndex(&r, indexRow{Path: filepath.Join(t.Path, "SKILL.md")}, index, err)
 		return r
 	}
 	origins := sources{make(map[p.CanonicalPath]p.ScanResult)}
@@ -258,7 +280,11 @@ func (s *Projection) InspectInstallation(t p.InstallTarget) p.Readback {
 		var files entryFiles
 		files, err = filesFor(t, entry)
 		if err == nil {
-			err = entryReadback(t, files)
+			var disk entryDisk
+			disk, err = readEntryDisk(t.Path)
+			if err == nil {
+				err = disk.readback(t, files)
+			}
 		}
 	}
 	if err != nil {

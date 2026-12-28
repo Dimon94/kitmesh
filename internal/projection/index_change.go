@@ -146,8 +146,15 @@ func (s *Projection) PreviewIndex(selection p.SelectionSet, targets []p.InstallT
 	}
 	disk := &plan.disk
 	if disk.info == nil {
-		if len(plan.before) != 0 && op != p.DisableExposure && op != p.ReleaseManagement {
-			return IndexPlan{}, blocked(path, "预期索引缺失。请核对原目录及归属。")
+		if op != p.DisableExposure && op != p.ReleaseManagement {
+			for body, old := range plan.before {
+				if op == p.ChangeExposure && slices.ContainsFunc(targets, func(t p.InstallTarget) bool {
+					return filepath.Join(t.Path, "SKILL.md") == body && t.Claim.ID == old.Claim.ID && t.Root == old.Root
+				}) {
+					continue
+				}
+				return IndexPlan{}, blocked(path, "预期索引缺失。请核对原目录及全部消费者后重新确认。")
+			}
 		}
 	} else {
 		if err := plan.checkArtifacts(); err != nil {

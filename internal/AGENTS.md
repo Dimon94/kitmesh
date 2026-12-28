@@ -37,6 +37,18 @@
 - repo://internal/personal/profile.go 的 `Host.ProjectSupport` 统一判定项目档位与拒绝原因。登记解码只核对档位。展示及项目执行用 `Profile.ProjectSupport` 绑定本轮实际工作区和入口，另外核实宿主资格。恢复个人停用目标用 `Claim.ResumeLevel`。
 - Discovery 从 `ProjectDiscoveryFolders` 取得扫描位置。`Profile.Readers` 按原见入口和实际工作区分别披露已归因读者和版本候选。`ProjectCommand` 用原文的 `InvocationName` 给 Pi 和 Codex 提供提示。命令结果归独立会话证据。
 
+### 个人受管入口、撤回与限定刷新
+
+- repo://internal/projection/surface.go 的 `PreviewExposure` 接受逐目标实际原件或入口、宿主和档位。repo://internal/projection/surface_readers.go 核对原见位置与全部保留读者。返回的影响绑定同一 Projection 本轮确认。调用方负责当前 PreviewID、取消和操作互斥。确认时传当前 Catalog 和旧 Records 调用 `ValidateExposure`，再提交接管或启用档位。首次接管沿用 `RegisterOriginals`，已有接管用 `SetExposure`。切换索引模式用所选宿主的 `SetIndexMode`。模式与修复影响中的目标只披露索引和规则。显式首装与补齐继续走 `PreviewInstallation`、`Install` 和原 Work。
+- repo://internal/projection/reconcile.go 的 `Reconcile` 只消费已确认目标及成功提交的 Records。repo://internal/projection/surface_entry.go 核对接管关系、标记、正文摘要、策略和完整资源路径。专属旧链只在指向同一核实原件时可替换。启用、切档和模式调和分别读回入口、索引、规则。旧链只在这些适用栏核实后结束，外部占位与不明整表单独报告。晚冲突按目标分列。命令是否可用由索引单独核实。
+- repo://internal/projection/withdraw_plan.go 以旧登记披露完整退出范围。repo://internal/projection/withdraw.go 的 `Withdraw` 按宿主先处理适用规则、再处理目标行、最后撤入口。每项按宿主、种类和路径报告撤下、保留、缺失、失败或未执行。repo://internal/projection/exit_residue.go 逐宿主核对失联锚点、两种表、规则及交接，全空才给 RegistryOnly。只有 `Withdrawal.Verified` 才交 `FinishExit`。混合操作先完成并提交退出，再提交启用并调和。失败重读实物和登记，重新选择后才执行。
+- M08 从确认且核实成功的检出或副本传 `[]personal.Checkout` 给 `PreviewRefresh`，再用已成功提交的 Records 调用同一 `Reconcile`。刷新限定既有合格入口；失败栏与上游结果分开。M09 和盘点用 `hostprofile.Inspect`、`InspectDistribution(id, host, records)`、`InspectExpectedIndex` 及 `InspectDiscoveryRule` 分读资格、实物归属、停用和规则。会话结果需要独立证据。
+- repo://internal/projection/exposure_test.go 和 repo://internal/projection/exposure_scope_test.go 通过真实 Commit 与两种索引核对上述合同。运行 `go test -v ./internal/projection -run '^TestExposure'`。repo://internal/projection/exposure_sample_test.go 在 `KITMESH_256_EVIDENCE` 指定目录生成四宿主两模式的 S18 样本。CLI 用 `KITMESH_254_SEARCH` 指向已构建的本机 #194 查询工具。
+
+### Pi 和 Codex 项目本机用法
+
+- #255 的 `ApplyProject` 和 `InspectProject` 绑定实际工作区、原见入口和同一宿主能力表。Pi 将用户级扩展和按工作区筛选的静态索引写入用户侧。Codex 合并用户配置中的目标 `skills.config` 项。调用者逐项核实磁盘后交 `SetProjectExposure`，再重读登记。运行 `go test -v ./internal/projection -run '^(TestProject|TestCodexProject)'` 复跑项目 Adapter。
+
 ### 个人技能索引与 Antigravity 证据
 
 - repo://internal/projection/index_health.go 的 `InspectExpectedIndex` 按本宿主登记读回实际模式、行、命令和估算。没有登记期望时用 `InspectIndex` 观察实物。`SuggestCLI` 只依据可读静态表条数。用法估算按宿主取一次 `StartupTokens`。

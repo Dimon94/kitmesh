@@ -118,6 +118,9 @@ func library(a *app.App) {
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
 		maintenance(a)
 		currentSkill(a)
+		ui.Show(func() bool { return len(a.Model().Catalog.Magpie) > 0 }, func() {
+			ui.Text(p.MagpieReadOnlyMessage).Role(ui.RoleStatus).Style(muted)
+		})
 		if m := ui.Untrack(a.Model); m.Preserved != "" {
 			ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {
 				ui.Text("登记已重置。原文件已保留在以下位置。").Role(ui.RoleStatus)
@@ -281,6 +284,9 @@ func skillRow(a *app.App, row readmodel.Entry) {
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 			ui.Text(row.Name).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 			ui.Text(row.Description).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.MaxLines(2))
+			if row.Magpie {
+				ui.Text("Magpie 分发入口").Style(muted)
+			}
 		})
 		ui.Text(hostNames(row.Hosts)).Style(muted, s.MaxWidth(s.Percent(42)))
 	})

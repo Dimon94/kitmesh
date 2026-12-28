@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/discovery"
@@ -64,6 +65,7 @@ func projectSettings(a *app.App, done func()) {
 		})
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
+		magpieSettings(a)
 		ui.Text("自动发现").Style(s.FontWeight(s.Semibold))
 		for _, group := range readmodel.AutomaticProjects(m.Catalog) {
 			hosts := m.Catalog.Projects[group.Workspace].Hosts
@@ -95,6 +97,41 @@ func projectSettings(a *app.App, done func()) {
 			})
 		}
 		projectNotices(m.Projects)
+	})
+}
+
+func magpieSettings(a *app.App) {
+	ui.Dynamic(func() {
+		skills := a.Model().Catalog.Magpie
+		if len(skills) == 0 {
+			return
+		}
+		ui.Column().Role(ui.RoleGroup).Label("Magpie 分发").Style(s.Gap(8)).Children(func() {
+			ui.Text("Magpie 分发").Style(s.FontWeight(s.Semibold))
+			ui.Text(p.MagpieReadOnlyMessage).Role(ui.RoleStatus).Style(muted)
+			for _, skill := range skills {
+				ui.Column().Style(card, s.Padding(12), s.Gap(4), s.BreakAll(true)).Children(func() {
+					ui.Text(skill.Name).Style(s.FontWeight(s.Semibold))
+					readable(skill.LibraryPath)
+					if len(skill.Agents) > 0 {
+						ui.Text("Magpie 名单　" + strings.Join(skill.Agents, " · ")).Style(muted)
+					}
+					if skill.OffHere {
+						ui.Text("本机停用").Style(muted)
+					}
+					if len(skill.Installations) == 0 {
+						ui.Text("当前扫描未核实直链入口").Style(muted)
+					}
+					for _, installation := range skill.Installations {
+						ui.Text("入口读者　" + hostNames(installation.Hosts)).Style(muted)
+						readable(installation.AsFound)
+						if string(installation.Dir) != skill.LibraryPath {
+							readable(string(installation.Dir))
+						}
+					}
+				})
+			}
+		})
 	})
 }
 

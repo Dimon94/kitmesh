@@ -39,6 +39,7 @@ type Group struct {
 
 type Entry struct {
 	p.Row
+	Magpie         bool
 	Hosts          []p.Host
 	BindableCopies []p.Installation
 	Checkouts      []p.Checkout
@@ -94,6 +95,12 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 	for _, i := range catalog.BindableCopies {
 		copies[i.RowID] = append(copies[i.RowID], i)
 	}
+	magpieRows := make(map[p.RowID]bool)
+	for _, skill := range catalog.Magpie {
+		for _, installation := range skill.Installations {
+			magpieRows[installation.RowID] = true
+		}
+	}
 	checkouts := map[p.SkillID][]p.Checkout{}
 	for _, skill := range catalog.Skills {
 		for _, checkout := range skill.Checkouts {
@@ -136,6 +143,9 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 	setRows := func(g *Group, rows []Entry) {
 		g.Count = len(rows)
 		if g.Expanded {
+			for i := range rows {
+				rows[i].Magpie = magpieRows[rows[i].RowID]
+			}
 			slices.SortStableFunc(rows, func(a, b Entry) int { return cmp.Compare(a.Name, b.Name) })
 			g.Rows = rows
 		}

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/identity"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/egoist/mygo"
@@ -21,7 +22,9 @@ func retainedRows(a *app.App, row readmodel.Entry) {
 	for _, o := range readmodel.Retained(m.Catalog, m.Records.Originals, row.RowID) {
 		ui.Row().Style(line, s.Padding(0, 16, 12, 44)).Children(func() {
 			ui.Text(string(o.Path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
+			ui.Show(func() bool { return !identity.IsMagpieOriginal(a.Model().Catalog.Magpie, o.Path) }, func() {
+				ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
+			})
 		})
 	}
 }

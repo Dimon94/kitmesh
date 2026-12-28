@@ -25,11 +25,10 @@ jobs:
             target: linux/amd64
     env:
       PRODUCT: 90c0fb074e1183831822955116de3fc2e3870834
-      HOST_TYPE: ${{ runner.environment }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
         env:
           GIT_CONFIG_COUNT: 1
@@ -48,6 +47,7 @@ jobs:
       - name: 同一原生身份验证程序、可写根与真实目录拒写
         shell: pwsh
         env:
+          HOST_TYPE: ${{ runner.environment }}
           CGO_ENABLED: '0'
           GOENV: 'off'
         run: |

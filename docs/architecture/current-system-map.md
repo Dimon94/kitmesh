@@ -47,7 +47,9 @@ repo://internal/discovery/project.go 统一判定项目目录资格。repo://int
 
 受限读取保留登记原件，阻止常规提交。同一 Registry 的 `Reset` 只接受对本次损坏或未来版原件的明确确认。核对文件身份和字节后，先在同目录独立保留原字节，再沿用常规原子写入路径保存空 v3。失败保持受限，调用方按实际保留位置和登记路径引导修复、重读。重置不写操作记录。
 
-Go 来源首装复用 repo://internal/hostprofile/available.go 的 `Available` 核实宿主的执行与专属根写入资格，共享根只披露读者。repo://internal/registry/registration.go 的 `RegisterOriginals` 经同一 `Commit` 仅登记所选原件及明确目标。首装需要受管记录时在一次提交内升级旧档，迁移前字节保存在独立普通文件。repo://internal/projection 的 `PreviewInstallation` 披露原件、目标、档位、缺项、阻塞和旧入口，`Install` 消费确认影响和成功提交值，只补本轮已确认且仍缺失的入口、资源、索引和规则。`InspectInstallation` 分列入口、资源、索引和规则的磁盘核对。窗口接线、常规调和和真实宿主新会话由各自交付验证。
+Go 来源首装复用 repo://internal/hostprofile/available.go 的 `Available` 核实宿主的执行与专属根写入资格，共享根只披露读者。repo://internal/registry/registration.go 的 `RegisterOriginals` 经同一 `Commit` 仅登记所选原件及明确目标。首装需要受管记录时在一次提交内升级旧档，迁移前字节保存在独立普通文件。repo://internal/projection 的 `PreviewInstallation` 披露原件、目标、档位、缺项、阻塞和旧入口，`Install` 消费确认影响和成功提交值，只补本轮已确认且仍缺失的入口、资源、索引和规则。`InspectInstallation` 分列入口、资源、索引和规则的磁盘核对。窗口接线和真实宿主新会话由各自交付验证。
+
+Go 个人受管入口由同一 Projection 编排。预览绑定实际原件、物理检出、宿主、档位、已见读者和完整索引差异。启用与切档先持久提交，再限定调和入口及资源。退出基于旧登记依序核实规则、目标行及入口，完整撤回才交 Registry 保存。限定刷新只消费已成功且已有合格入口的目标；归属与停用可独立读回。合同与样本见 repo://internal/AGENTS.md 的「个人受管入口、撤回与限定刷新」。
 
 Go 个人技能索引归 repo://internal/projection/index_change.go 的 `PreviewIndex`、`ApplyIndex` 与 `WithdrawIndex`。限定差异保留未选消费者。repo://internal/projection/index_health.go 的 `InspectExpectedIndex` 分列登记模式、实际模式、查询能力及估算。CLI 入口链接到内置 #194 工具。Antigravity 的个人规则在索引可用后追加，末位消费者退出时先撤规则段。repo://internal/projection/request.go 的 `InspectAntigravityRequest` 独立读取所选原生请求的时间、规则和普通索引线索。
 

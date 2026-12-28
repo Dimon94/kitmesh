@@ -44,11 +44,15 @@ func (m marker) matches(t p.InstallTarget) bool {
 }
 
 func readMarker(path string) (marker, error) {
-	var m marker
 	data, err := readRegular(path)
 	if err != nil {
-		return m, err
+		return marker{}, err
 	}
+	return decodeMarker(path, data)
+}
+
+func decodeMarker(path string, data []byte) (marker, error) {
+	var m marker
 	if json.Unmarshal(data, &m) != nil {
 		return m, blocked(path, "受管标记无法解析。请恢复原标记后重新确认。")
 	}
@@ -101,7 +105,7 @@ func filesFor(t p.InstallTarget, entry p.Entry) (entryFiles, error) {
 		out.files = append(out.files, links...)
 	}
 	if t.Claim.Level != p.Direct {
-		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte("policy:\n  allow_implicit_invocation: false\n")})
+		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte(isolatedPolicy)})
 	}
 	return out, nil
 }

@@ -57,7 +57,7 @@ func ScanContext(ctx context.Context, roots personal.PersonalRoots, originals []
 			s.issue(root.Path, err.Error())
 			continue
 		}
-		r := rootScan{scan: &s, root: root, seen: make(map[personal.FileID]bool)}
+		r := rootScan{scan: &s, root: root, seen: make(map[personal.FileID]int)}
 		if r.visit(root.Path, info.Mode(), "", 0) {
 			readable = true
 		}
@@ -85,7 +85,7 @@ func (s *scan) issue(path, reason string) {
 type rootScan struct {
 	*scan
 	root      personal.PersonalRoot
-	seen      map[personal.FileID]bool
+	seen      map[personal.FileID]int
 	workspace personal.CanonicalPath
 	projects  map[personal.CanonicalPath]personal.Project
 	warnings  *[]personal.Issue
@@ -112,7 +112,7 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 		link = target
 		info, err := os.Stat(path)
 		if err != nil {
-			r.issue(path, "软链接无法解析，请检查目标后重新扫描。"+err.Error())
+			r.issue(path, "软链接无法解析，请检查目标 "+link+" 后重新扫描。"+err.Error())
 			return false
 		}
 		mode = info.Mode()
@@ -131,10 +131,14 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 	if r.workspace != "" && !r.enterProject(path, dir, depth, isLink) {
 		return false
 	}
-	if r.seen[id] {
+	if index, seen := r.seen[id]; seen {
+		if index >= 0 {
+			entry := &r.Entries[index]
+			entry.Aliases = append(entry.Aliases, path)
+		}
 		return false
 	}
-	r.seen[id] = true
+	r.seen[id] = -1
 	children, err := os.ReadDir(dir)
 	if err != nil {
 		r.issue(path, "目录不可读，请检查权限后重新扫描。"+err.Error())
@@ -172,10 +176,13 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 		r.recordWorktree(dir)
 	}
 	if skill || projection != nil {
-		r.addSkill(personal.Entry{
+		index := len(r.Entries)
+		if r.addSkill(personal.Entry{
 			Workspace: r.workspace, Root: r.root.Path, Hosts: r.root.Hosts, AsFound: path, Dir: personal.CanonicalPath(dir),
 			DirectoryID: id, LinkTarget: link, Projection: projection,
-		})
+		}) {
+			r.seen[id] = index
+		}
 		return true
 	}
 	for _, child := range children {

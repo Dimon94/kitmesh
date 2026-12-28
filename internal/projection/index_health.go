@@ -31,6 +31,18 @@ type personalIndex struct {
 	table indexDisk
 }
 
+type IndexTable struct {
+	Path  string
+	Mode  p.IndexMode
+	Rows  []p.IndexRow
+	Issue *p.Issue
+}
+
+type IndexInventory struct {
+	p.IndexHealth
+	Tables []IndexTable
+}
+
 func (s *Projection) indexLocation(host p.Host) (p.Profile, string, error) {
 	profile := hostprofile.ProfileFor(s.locations.Home, host)
 	if !filepath.IsAbs(profile.Root) {
@@ -203,19 +215,61 @@ func (s *Projection) InspectIndex(host p.Host, selected p.IndexMode) p.IndexHeal
 
 // InspectExpectedIndex 用同一宿主的已提交按需主张区分缺失索引和零消费者。
 func (s *Projection) InspectExpectedIndex(host p.Host, records p.Records) p.IndexHealth {
-	mode := cmp.Or(records.IndexModes[host], catalogMode)
-	expected, err := s.indexedTargets(host, records, mode)
-	h := s.inspectIndex(host, mode, expected)
-	if err != nil {
-		h.State = p.IndexUnavailable
-		h.Issues = append(h.Issues, issue(h.Path, err))
-	}
-	return h
+	return s.inspectIndexInventory(host, &records, false).IndexHealth
 }
 
 func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, expected map[string]p.InstallTarget) p.IndexHealth {
 	selected = cmp.Or(selected, catalogMode)
 	disk, err := s.readPersonalIndex(host, selected)
+	return s.indexHealth(host, selected, expected, disk, err)
+}
+
+// InspectIndexInventory 逐表返回完整目标路径，即使同时有两种模式或其中一张表损坏。
+func (s *Projection) InspectIndexInventory(host p.Host, records *p.Records) IndexInventory {
+	return s.inspectIndexInventory(host, records, true)
+}
+
+func (s *Projection) inspectIndexInventory(host p.Host, records *p.Records, tables bool) IndexInventory {
+	mode := catalogMode
+	var expected map[string]p.InstallTarget
+	var expectationErr error
+	if records != nil {
+		mode = cmp.Or(records.IndexModes[host], catalogMode)
+		expected, expectationErr = s.indexedTargets(host, *records, mode)
+	}
+	disk, err := s.readPersonalIndex(host, mode)
+	result := IndexInventory{IndexHealth: s.indexHealth(host, mode, expected, disk, err)}
+	if records == nil {
+		result.SelectedMode = ""
+	}
+	if expectationErr != nil {
+		result.State = p.IndexUnavailable
+		result.Issues = append(result.Issues, issue(result.Path, expectationErr))
+	}
+	if tables {
+		for _, actual := range []p.IndexMode{catalogMode, cliMode} {
+			name, _ := dataFiles(actual)
+			file, ok := disk.files[name]
+			if !ok {
+				continue
+			}
+			table := IndexTable{Mode: actual, Path: filepath.Join(disk.path, name)}
+			parsed := indexDisk{file: table.Path, data: file.data, rows: make(map[string]indexRow)}
+			if err := decodeRows(&parsed, actual); err != nil {
+				table.Issue = new(issue(table.Path, err))
+			} else {
+				for _, path := range slices.Sorted(maps.Keys(parsed.rows)) {
+					row := parsed.rows[path]
+					table.Rows = append(table.Rows, p.IndexRow{Name: row.Name, Description: row.Description, Path: row.Path})
+				}
+			}
+			result.Tables = append(result.Tables, table)
+		}
+	}
+	return result
+}
+
+func (s *Projection) indexHealth(host p.Host, selected p.IndexMode, expected map[string]p.InstallTarget, disk personalIndex, err error) p.IndexHealth {
 	h := p.IndexHealth{Host: host, Path: disk.path, SelectedMode: selected, ActualMode: disk.mode, Command: p.NotApplicable}
 	report := func(path string, err error) {
 		h.Issues = append(h.Issues, issue(path, err))

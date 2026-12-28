@@ -80,6 +80,10 @@ func repository(skill p.Skill) (owner, label string) {
 
 // Browse 按完整目录判定账号层级。搜索临时展开，折叠只影响可见行，不改变命中总数。
 func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
+	return BrowseSurface(catalog, query, expanded, Inventory{}, SurfaceFilter{})
+}
+
+func BrowseSurface(catalog p.Catalog, query string, expanded []p.GroupID, inventory Inventory, filter SurfaceFilter) Library {
 	query = strings.ToLower(strings.TrimSpace(query))
 	matches := func(s string) bool { return strings.Contains(strings.ToLower(s), query) }
 	hosts := map[p.RowID][]p.Host{}
@@ -108,7 +112,8 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 		entry := Entry{Row: skill.Row, Hosts: hosts[skill.RowID], BindableCopies: copies[skill.RowID], Checkouts: checkouts[skill.ID]}
 		hit := matches(skill.Name) || matches(skill.Description)
 		if path := skill.Workspace; path != "" {
-			if catalog.Projects[path].Representative == path && (hit || matches(filepath.Base(string(path)))) {
+			if (filter.Workspace == path || catalog.Projects[path].Representative == path) &&
+				(hit || matches(filepath.Base(string(path)))) && inventory.Matches(skill, filter) {
 				projects[path] = append(projects[path], entry)
 			}
 			return
@@ -118,7 +123,7 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 			accounts[owner] = map[string][]Entry{}
 		}
 		rows := accounts[owner][label]
-		if hit || matches(label) || matches(string(skill.ID.Source)) {
+		if (hit || matches(label) || matches(string(skill.ID.Source))) && inventory.Matches(skill, filter) {
 			rows = append(rows, entry)
 		}
 		accounts[owner][label] = rows

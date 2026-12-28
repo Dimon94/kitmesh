@@ -49,7 +49,7 @@ func scanSource(home, path string, local bool) p.ScanResult {
 		return sourceFailure(path, localGitReason)
 	}
 	s := scan{ctx: context.Background(), sourceRoot: dir, worktrees: make(map[string]bool)}
-	r := rootScan{scan: &s, root: p.PersonalRoot{Path: dir}, seen: make(map[p.FileID]bool)}
+	r := rootScan{scan: &s, root: p.PersonalRoot{Path: dir}, seen: make(map[p.FileID]int)}
 	r.visit(dir, os.ModeDir, "", 0)
 	if len(s.Issues) != 0 {
 		return p.ScanResult{Outcome: p.Failed, Issues: s.Issues}

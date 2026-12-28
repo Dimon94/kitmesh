@@ -105,6 +105,7 @@ func (a *App) WindowOpened() {
 
 func (a *App) WindowClosed() {
 	a.windowOpen, a.pendingOpen = false, false
+	a.CloseSurface()
 }
 
 func (a *App) checkOnOpen() {

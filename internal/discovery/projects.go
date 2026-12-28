@@ -66,7 +66,7 @@ func ScanProjectsContext(ctx context.Context, home string, manual []p.Registered
 		r := rootScan{scan: &s, workspace: workspace, projects: candidates, warnings: &result.Warnings, home: home}
 		if candidates[workspace].Manual {
 			r.root.Path = string(workspace)
-			r.seen = make(map[p.FileID]bool)
+			r.seen = make(map[p.FileID]int)
 			r.visit(r.root.Path, os.ModeDir, "", 0)
 		}
 		entryDepth := 0
@@ -87,7 +87,7 @@ func ScanProjectsContext(ctx context.Context, home string, manual []p.Registered
 				continue
 			}
 			r.root = p.PersonalRoot{Path: path, Hosts: projectFolders[folder]}
-			r.seen = make(map[p.FileID]bool)
+			r.seen = make(map[p.FileID]int)
 			r.visit(path, info.Mode(), "", entryDepth)
 		}
 	}
@@ -136,7 +136,7 @@ func (r *rootScan) enterProject(path, dir string, depth int, isLink bool) bool {
 			return path == r.root.Path
 		}
 		r.root = p.PersonalRoot{Path: path, Hosts: hosts}
-		r.seen = make(map[p.FileID]bool)
+		r.seen = make(map[p.FileID]int)
 	}
 	return true
 }

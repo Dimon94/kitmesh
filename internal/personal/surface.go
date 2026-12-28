@@ -162,6 +162,18 @@ const (
 	SessionNo      SessionResult = "no"
 )
 
+type SessionProof string
+
+const (
+	FirstRequestIncluded SessionProof = "first-request-included"
+	FirstRequestExcluded SessionProof = "first-request-excluded-with-control"
+	IndexResourceRead    SessionProof = "index-resource-read"
+	IndexCompleteMiss    SessionProof = "index-complete-miss"
+	IndexExcluded        SessionProof = "index-excluded-with-control"
+	NativeResourceRead   SessionProof = "native-resource-read"
+	NativeRejected       SessionProof = "native-rejected"
+)
+
 // 每条证据只回答一个维度。证据位置可供定位，值中不含会话正文。
 type SessionObservation struct {
 	Scope                   SurfaceScope
@@ -175,7 +187,13 @@ type SessionObservation struct {
 	Result                  SessionResult
 	Alias                   string
 	At                      time.Time
+	ValidUntil              time.Time
 	EvidencePath            string
+	TargetPath              string
 	ObservedPath            CanonicalPath
+	IndexPath               string
+	ResourcePath            string
+	ControlPath             string
+	Proof                   SessionProof
 	Reason                  string
 }

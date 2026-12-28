@@ -52,6 +52,7 @@ type Entry struct {
 	Workspace               CanonicalPath
 	Root                    string
 	AsFound                 string
+	Aliases                 []string
 	Dir                     CanonicalPath
 	DirectoryID, MarkdownID FileID
 	Hosts                   []Host

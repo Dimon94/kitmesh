@@ -227,7 +227,7 @@ func (a *App) ConfirmInstall(id PreviewID) {
 						a.model.Set(latest)
 					}
 				})
-				a.Rescan()
+				a.RefreshLoadReport()
 			}
 		}
 		if a.post == nil {

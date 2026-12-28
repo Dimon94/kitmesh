@@ -35,6 +35,7 @@ func mainWindow(a *app.App, loc p.Locations, icon *ui.Bitmap) {
 	ui.Current().SetThemes(&light, &dark)
 	settings := ui.NewSignal(false)
 	skills := func() {
+		surfaceDialog(a)
 		ui.Show(func() bool { return a.Model().Activity != nil }, func() { historyView(a) }, func() {
 			ui.Show(func() bool { return settings.Get() && a.Model().Blocked == nil }, func() {
 				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
@@ -78,6 +79,7 @@ func toolbar(a *app.App, icon *ui.Bitmap, settings func()) {
 			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 		})
 		ui.Button("↻  重新扫描").Key("scan").Label("重新扫描").Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
+		ui.Button("技能索引").Key("surface-index").Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.OpenSurface("") })
 		ui.Show(func() bool { return a.Model().Blocked == nil }, func() {
 			ui.PrimaryButton("检查更新").Key("check").Style(s.Height(34)).Disabled(func() bool {
 				m := a.Model()
@@ -98,6 +100,9 @@ func library(a *app.App) {
 		}, func() {
 			ui.Text("我的技能").Style(s.FontSize(21), s.FontWeight(s.Bold))
 			selected := ui.NewSignal(int(ui.Untrack(a.Model).ActiveScope() - app.Personal))
+			ui.Watch(func() app.Scope { return a.Model().ActiveScope() }, func(value, _ app.Scope) {
+				selected.Set(int(value - app.Personal))
+			})
 			tabs := ui.Segmented(selected, "个人", "项目")
 			tabs.Label("技能范围").OnChange(func() { a.SelectScope(app.Personal + app.Scope(selected.Peek())) })
 			tabs.Choice(0).Key("personal")
@@ -115,6 +120,7 @@ func library(a *app.App) {
 			return fmt.Sprintf("个人 · %d 个技能", m.Library.Count)
 		}).Role(ui.RoleStatus).Style(muted)
 	})
+	surfaceFilters(a)
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
 		maintenance(a)
 		currentSkill(a)
@@ -266,7 +272,10 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 		})
 		ui.For(func() []readmodel.Entry { return store.Get().Rows }, func(row readmodel.Entry) p.RowID { return row.RowID }, func(row readmodel.Entry) {
 			ui.Column().Children(func() {
-				skillRow(a, row)
+				ui.Row().Style(line).Children(func() {
+					skillRow(a, row)
+					ui.Button("使用位置").Key("surface-row:" + string(row.RowID)).OnClick(func() { a.OpenSurface(row.RowID) })
+				})
 				retainedRows(a, row)
 				mappingLocations(a, row.BindableCopies)
 				rowResults(a, row)
@@ -277,7 +286,7 @@ func sourceGroup(a *app.App, store *ui.Store[readmodel.Group]) {
 
 func skillRow(a *app.App, row readmodel.Entry) {
 	ui.Row().Role(ui.RoleListItem).Focusable().Key(string(row.RowID)).OnClick(func() { a.Read(row.RowID, "") }).
-		Style(line, s.Hover(s.Background(s.Palette.SurfaceHover)), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 16, 12, 44)).Children(func() {
+		Style(line, s.Grow(1), s.Basis(0), s.Hover(s.Background(s.Palette.SurfaceHover)), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 16, 12, 44)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 			ui.Text(row.Name).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 			ui.Text(row.Description).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.MaxLines(2))

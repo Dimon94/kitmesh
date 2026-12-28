@@ -18,7 +18,7 @@
 
 - `personal/registry.go` 定义 `Locations`、`Records`、`SkillID` 和 `Checkout`。生产入口提供用户 Home 和系统用户配置目录。Registry 读写配置目录下的 `com.dimon.kitmesh/registry.json`。项目根与个人原件分列，原件保留已有物理锚点。
 - `pathmatch/directory.go` 的 `Directory` 供 Discovery 和 Identity 读取证据时共用。记录与扫描路径仅大小写不同时，逐级核对不同拼写是否指向同一目录。链接改指和区分大小写卷上的独立目录均不匹配。
-- `personal/discovery.go` 定义 `ScanResult` 和 `Document`。只按目录打开登记原件，非目录逐项报告。同根按目录物理身份保留首个原见入口，跨根保留各安装和宿主。`Dir` 使用磁盘实际拼写，非 Git 原件沿用 `Root` 中登记的路径作为来源键。工作树另列，保留无技能的根和 origin 是否读取失败的事实。`Document.Files` 列出可选文本文件名。
+- `personal/discovery.go` 定义 `ScanResult` 和 `Document`。只按目录打开登记原件，非目录逐项报告。同根按物理身份计一次，首个原见入口另存其他别名，跨根保留各安装和宿主。`Dir` 使用磁盘实际拼写，非 Git 原件沿用 `Root` 中登记的路径作为来源键。工作树另列，保留无技能的根和 origin 是否读取失败的事实。`Document.Files` 列出可选文本文件名。
 - `personal/identity.go` 定义 `LocalEvidence` 和 `Catalog`。上游关联随行展示和搜索，不赋予 `SkillID`。登记和进度中的副本关联仅用于本轮核准且身份匹配的原件。受管标记按核准的登记根对应到实际目录，再核对技能身份和检出。无批次的副本按登记父目录判断历史匹配资格，按实际目录读取正文。接管完成后，原入口归入该副本行，保留原检出。未接管的库入口沿用自己的明确关联。安装按 `RowID` 关联展示行。
 - `personal/reader.go` 固定 `Open`、`Browse` 和 `Reader` 的参数。App 和读模型各自定义返回类型。
 - `testkit/fixture.go` 提供 `New(t)` 创建隔离目录，`Write(t, path, text)` 写入样本，`Repository(t, root, origin)` 提交本地目录，`Git(t, root, args...)` 操作样本历史。只传测试目录。用 `go test -v ./internal/testkit -run TestIsolatedCheckout` 复跑 `fixture_test.go` 的磁盘与 Git 读回。
@@ -51,7 +51,7 @@
 
 ### 个人技能索引与 Antigravity 证据
 
-- repo://internal/projection/index_health.go 的 `InspectExpectedIndex` 按本宿主登记读回实际模式、行、命令和估算。没有登记期望时用 `InspectIndex` 观察实物。`SuggestCLI` 只依据可读静态表条数。用法估算按宿主取一次 `StartupTokens`。
+- repo://internal/projection/index_health.go 的 `InspectExpectedIndex` 按本宿主登记读回实际模式、行、命令和估算。没有登记期望时用 `InspectIndex` 观察实物。`InspectIndexInventory` 同轮披露两种表的完整目标、归属问题和表错误。`SuggestCLI` 只依据可读静态表条数。用法估算按宿主取一次 `StartupTokens`。
 - repo://internal/projection/index_change.go 的 `PreviewIndex` 接收个人宿主、动作、确定的入口目标和旧登记。`IndexPlan.Change` 披露完整前后行，`RuleImpact` 披露规则位置、指引与撤销方式。先确认，再按所选动作交 `ApplyIndex` 或 `WithdrawIndex`。切换以成功提交的偏好为准。普通调和只合入核实成功的目标。明确修复才可按完整期望重建可归属损坏表。撤回用旧登记，末位先撤规则段，再撤索引。调用方据这两项结果决定能否继续撤入口并提交退出。
 - repo://internal/projection/rule.go 的 `InspectDiscoveryRule` 只核对成对规则段。首次追加等索引可用。末项撤回保留段外字节、现有文件身份和权限。repo://internal/projection/request.go 的 `InspectAntigravityRequest` 以只读方式查询所选原生记录。结果含时间、规则和普通索引线索。面板按 `RequestEvidence.For` 绑定当前选择并在关闭时释放。
 - 从隔离用户目录运行 `go test -v ./internal/projection`。S14、S15 用 `KITMESH_254_SEARCH` 指向本机已构建的 #194 查询工具。用 `KITMESH_254_EVIDENCE` 保存生成目录的查询两流、状态和正文。S20 仅生成合成 SQLite 样本。
@@ -120,6 +120,14 @@
 - repo://cmd/kitmesh/window.go 的 `sourceGroup` 按 `GroupID` 保留焦点，`skillRow` 使用 `RowID` 区分同名结果。窗口提供 `nav-skills` 和 `nav-mcp`，搜索、重扫和登记错误只在技能页显示。切回技能页沿用同一个 App 的查询、展开项和读模型。构建与窗口检查见 repo://docs/architecture/current-system-map.md 的「Go 桌面读合同」。
 - repo://internal/readmodel/reader.go 的 `Reader` 按 `RowID` 从同一份 Catalog 取原件、检出和安装位置。打开、切换和重试都由 `Discovery.ReadScannedText` 先核对已打开目录的 `DirectoryID`，再按 `ReadText` 的规则读取直接文件。repo://internal/app/app.go 的 `Read` 失败时仅沿用同一行的可选文件名，`CloseReader` 保留浏览状态。repo://internal/app/reader_test.go 核对 S10、S11。
 - repo://cmd/kitmesh/reader.go 的 `readerDialog` 用当前文件路径复制和定位。repo://script/verify_desktop.py 在隔离目录复跑 S9–S12。macOS 请求 Finder 显示文件，GitHub 托管运行器额外粘贴核对路径，避免覆盖本机剪贴板。
+
+## 主窗口调用面盘点与新会话
+
+- repo://internal/app/surface.go 用同一轮目录和登记读回个人、项目入口及两种索引。按实际工作区、宿主和原见路径核实。保留物理目录、同根别名、版本候选、读者、缺件及冲突。repo://internal/readmodel/surface.go 的 `Surface` 从未筛选库存取行详情，索引用完整文件路径关联。repo://internal/readmodel/browse.go 的 `BrowseSurface` 在原查询上应用来源、宿主、状态和实际工作区交集。具体工作区可越过浏览代表。
+- repo://internal/app/surface_evidence.go 的 `ReviewSession` 只消费当前目标范围的独立证据索引。`SelectSessionRuntime` 绑定平台、宿主版本与形态。repo://internal/readmodel/session.go 按目录及正文身份、路径、实际档位、模式、时间及轨迹判定每个维度。冲突双方保留。切换、关闭、刷新释放旧证据。Antigravity 用 `ReadAntigravityRequest` 独立读取所选请求。
+- repo://cmd/kitmesh/surface.go 在原主窗口显示盘点和会话核对。首装或操作结果用 `ReviewInstallation` 或 `OpenSurfaceReview` 打开同一个视图。只读重查用 `Rescan`。
+- repo://internal/app/usage.go 在启动及确认操作后的 `RefreshLoadReport` 中追加可核实用法，使用同一个 LoadHistory。只读重查只读取统计；受限或无登记时不追加。报表或错误通过 `Model().LoadReport`、`LoadReportError` 发布。
+- 复跑 `go test -v ./internal/app -run '^TestSurface'`。设 `KITMESH_257_S18_MANIFEST` 可连接 #256 已生成的隔离实物清单。repo://script/verify_desktop.py 的 `--surface` 从各端正式窗口检查实际范围、三格 Unknown、返回阅读与重开。
 
 ## 主窗口的历史与恢复
 

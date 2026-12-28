@@ -349,6 +349,9 @@ def exercise(stream, home, config, output, phase):
     windows = request("windows")["windows"]
     print(sys.platform, windows, flush=True)
     assert len(windows) == 1 and windows[0]["kind"] == "content" and windows[0]["visible"]
+    if phase in (15, 16):
+        import verify_surface
+        return verify_surface.exercise(phase, home, config, request, press, key, search, expect, capture)
     if phase >= 10:
         import verify_install
         return verify_install.exercise(phase, home, config, request, press, key, search, expect, capture)
@@ -733,6 +736,8 @@ def main():
         scenarios = [(10, 11, 12)]
         if os.name != "nt":
             scenarios.extend([(13,), (14,)])
+    if sys.argv[3:] == ["--surface"]:
+        scenarios = [(15, 16)]
     for phases in scenarios:
         with tempfile.TemporaryDirectory() as temp:
             for phase in phases:
@@ -745,7 +750,10 @@ def run(binary, output, home, phase):
                APPDATA=str(config), LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(config),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                LANG="zh_CN.UTF-8", TZ="Asia/Shanghai")
-    if phase >= 10:
+    if phase in (15, 16):
+        import verify_surface
+        verify_surface.prepare(phase, home, config, env, write_skill, commit)
+    elif phase >= 10:
         import verify_install
         verify_install.prepare(phase, home, config, env, write_skill, commit)
     elif phase in (8, 9):

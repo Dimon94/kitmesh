@@ -225,6 +225,8 @@ func installResults(a *app.App, result *app.InstallResult) {
 				for _, problem := range r.Issues {
 					readable(problem.Path + "　" + problem.Reason)
 				}
+				ui.Button("核对新会话").Key("surface-install:" + t.Path).
+					Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.ReviewInstallation(t) })
 				if !app.Installed(r) {
 					ui.Button("处理后重新预览原目标").Key("retry:" + t.Path).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.RetryInstall(i) })
 				}

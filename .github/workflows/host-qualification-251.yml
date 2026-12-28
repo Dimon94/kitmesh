@@ -1,0 +1,104 @@
+name: M06 原生宿主资格 S2 S22
+
+on:
+  push:
+    branches: [t3/99b3c7df]
+    paths:
+      - .github/workflows/host-qualification-251.yml
+      - .github/fixtures/host-qualification-251_test.go
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows/amd64
+          - runner: ubuntu-24.04
+            target: linux/amd64
+    env:
+      PRODUCT: 90c0fb074e1183831822955116de3fc2e3870834
+      HOST_TYPE: ${{ runner.environment }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - name: 保存验证源码并检出固定产品提交
+        shell: bash
+        run: |
+          cp .github/fixtures/host-qualification-251_test.go "$RUNNER_TEMP/host-qualification-251_test.go"
+          git -c core.autocrlf=false checkout --detach "$PRODUCT"
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: 同一原生身份验证程序、可写根与真实目录拒写
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOENV: 'off'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sample = Join-Path $env:RUNNER_TEMP 'qualification-251'
+          & {
+            "product=$(git rev-parse HEAD) validation=$env:GITHUB_SHA host=$env:HOST_TYPE image=$env:ImageOS/$env:ImageVersion"
+            $dirty = git status --porcelain
+            if ($dirty) { throw "产品工作区存在改动 $dirty" }
+            go version
+
+            $blocked = Join-Path $sample 'restricted/.codex'
+            New-Item -ItemType Directory -Path $blocked | Out-Null
+            if ($IsWindows) {
+              $platform = Get-CimInstance Win32_OperatingSystem
+              $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+              $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+              $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+              "platform=$($platform.Caption) version=$($platform.Version) build=$($platform.BuildNumber) administratorEnabled=$admin"
+              icacls.exe $blocked /deny "*$($identity.User.Value):(AD)"
+            } else {
+              Get-Content /etc/os-release | Where-Object { $_ -match '^PRETTY_NAME=' }
+              $uid = id -u
+              "kernel=$(uname -r) effectiveUid=$uid effectiveGid=$(id -g)"
+              if ($uid -eq '0') { throw '当前执行身份为 root，无法用目录模式取证' }
+              chmod 0555 $blocked
+            }
+
+            $env:KITMESH_251_SAMPLE = $sample
+            $env:HOME = Join-Path $sample 'writable'
+            $env:USERPROFILE = $env:HOME
+            $env:APPDATA = Join-Path $sample 'config'
+            $env:LOCALAPPDATA = $env:APPDATA
+            $env:XDG_CONFIG_HOME = $env:APPDATA
+            $env:TEMP = Join-Path $sample 'tmp'
+            $env:TMP = $env:TEMP
+            $env:TMPDIR = $env:TEMP
+            $env:GOCACHE = Join-Path $sample 'go-build'
+            $env:GOMODCACHE = Join-Path $sample 'go-mod'
+            New-Item -ItemType Directory -Path $env:HOME, $env:TEMP, $env:APPDATA | Out-Null
+            $overlay = Join-Path $sample 'overlay.json'
+            $testPath = Join-Path $PWD.Path 'internal/hostprofile/qualification_251_test.go'
+            $replace = @{}
+            $replace[$testPath] = Join-Path $env:RUNNER_TEMP 'host-qualification-251_test.go'
+            @{ Replace = $replace } | ConvertTo-Json -Compress | Set-Content -Path $overlay -Encoding utf8NoBOM
+            go test "-overlay=$overlay" -count=1 -v ./internal/hostprofile -run '^TestNativeQualification251$'
+          } 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'host-qualification-251.log')
+      - name: 保存平台、身份、原生错误与资格证据
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qualification-251-${{ runner.os }}-${{ env.PRODUCT }}
+          path: ${{ runner.temp }}/host-qualification-251.log
+          if-no-files-found: error

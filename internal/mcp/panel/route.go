@@ -302,7 +302,7 @@ func (v *screen) routeDialog(dialog ui.Element) {
 			ui.Show(func() bool { return message.Get() != "" }, func() {
 				ui.Text(message.Get).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.FontSize(12), s.BreakAll(true))
 			})
-			ui.Text("运行提示：App 没运行或端口被占时，已连接的宿主用不了经路由的工具。仅绑定 127.0.0.1 回环地址。").Style(muted, s.Background(insetColor()), s.Padding(7, 10), s.Radius(7), s.BreakAll(true))
+			ui.Text("运行提示：App 没运行或端口被占时，已连接的宿主用不了经路由的工具。仅绑定 127.0.0.1。").Style(muted, s.Background(insetColor()), s.Padding(7, 10), s.Radius(7), s.BreakAll(true))
 		})
 		ui.Show(func() bool { return v.current.Get().startErr != nil }, func() {
 			w := v.waitSlot(ui.NewSignal(false))

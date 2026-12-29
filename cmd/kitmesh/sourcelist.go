@@ -165,7 +165,7 @@ func renderRow(v listRow) {
 		if v.level != "" {
 			levelButton(v)
 		}
-		if len(v.agents) > 0 {
+		if v.level != "" || len(v.agents) > 0 {
 			ui.Row().Style(s.Gap(4)).Children(func() {
 				for _, agent := range v.agents {
 					agentToggle(agent)
@@ -402,7 +402,7 @@ type levelChoice struct {
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
-	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).OnClick(func() { open.Set(!open.Peek()) }).Style(
+	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).DimDisabled(false).OnClick(func() { open.Set(!open.Peek()) }).Style(
 		s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {

@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
@@ -67,6 +69,11 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", settings.Port)
 	ln, err := net.Listen("tcp4", addr)
+	// Windows 的 bind 返回 Winsock 错误码，与 syscall.EADDRINUSE 不同。
+	const wsaAddrInUse = syscall.Errno(10048)
+	if errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse) {
+		return fmt.Errorf("共享入口不可用：端口 %d 已被占用，请释放后重试。", settings.Port)
+	}
 	if err != nil {
 		return fmt.Errorf("路由端口不可用，请释放端口后重试。%w", err)
 	}
@@ -321,5 +328,8 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, string) 
 	}
 	u.last = time.Now()
 	r.arm(u)
+	if result.ErrorResult != nil {
+		return result.ErrorResult, ""
+	}
 	return result, ""
 }

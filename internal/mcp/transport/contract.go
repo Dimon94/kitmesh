@@ -11,8 +11,9 @@ type Tool struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// ToolResult 只承载本次调用的成功内容。工具错误由 CallTool 返回。
+// 路由用 ErrorResult 透传完整的 isError 结果。隔离检查仍返回 ToolError。
 type ToolResult struct {
+	ErrorResult       json.RawMessage   `json:"-"`
 	Content           []json.RawMessage `json:"content"`
 	StructuredContent json.RawMessage   `json:"structuredContent,omitempty"`
 }

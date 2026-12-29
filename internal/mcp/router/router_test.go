@@ -53,6 +53,10 @@ func TestRoutePeer(t *testing.T) {
 			}
 			out = map[string]any{"tools": tools}
 		case "tools/call":
+			if req.Params.Name == "fail" {
+				out = json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"synthetic failure"}],"_meta":{"detail":7}}`)
+				break
+			}
 			value := req.Params.Name + "-" + req.Params.Arguments.Value + "-" + os.Getenv("DO_NOT_TRACK") + "-" + os.Getenv("CODEGRAPH_TELEMETRY")
 			out = map[string]any{"content": []any{map[string]string{"type": "text", "text": value}}}
 		default:
@@ -386,10 +390,40 @@ func TestM06S10(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if f.r.Start(f.Route) == nil || f.r.Endpoint("claude") != "" {
+	err = f.r.Start(f.Route)
+	if err == nil || err.Error() != fmt.Sprintf("共享入口不可用：端口 %d 已被占用，请释放后重试。", f.Route.Port) {
+		t.Errorf("端口冲突提示不符：%v", err)
+	}
+	if f.r.Endpoint("claude") != "" {
 		t.Fatal("端口冲突后仍在服务")
 	}
 	if files, err := os.ReadDir(f.dir); err != nil || len(files) != 0 {
 		t.Fatal(files, err)
+	}
+}
+
+func TestM06SharedToolError(t *testing.T) {
+	f := setup(t)
+	f.Entries[0].Server.Link.(definition.Stdio).Env["ROUTE_TOOLS"] = "echo,fail"
+	f.start()
+	a, b := f.agent("claude"), f.agent("codex")
+	a.list("a__echo", "a__fail")
+	b.list("a__echo", "a__fail", "b__sum")
+	pid := f.starts("a")[0]
+	body := a.rpc("tools/call", "a__fail", nil, 200)
+	var res struct {
+		Result struct {
+			IsError bool
+			Content []struct{ Type, Text string }
+			Meta    struct{ Detail int } `json:"_meta"`
+		}
+		Error *problem
+	}
+	if json.Unmarshal([]byte(body), &res) != nil || res.Error != nil || !res.Result.IsError || len(res.Result.Content) != 1 || res.Result.Content[0].Text != "synthetic failure" || res.Result.Content[0].Type != "text" || res.Result.Meta.Detail != 7 {
+		t.Errorf("工具错误未原样返回：%s", body)
+	}
+	b.call("a__echo", "echo-challenge-1-0")
+	if got := f.starts("a"); !slices.Equal(got, []int{pid}) {
+		t.Fatalf("共享进程改变：%v", got)
 	}
 }

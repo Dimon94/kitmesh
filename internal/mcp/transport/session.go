@@ -34,6 +34,7 @@ type wire interface {
 }
 
 type session struct {
+	routed    bool
 	owner     context.Context
 	cancel    context.CancelFunc
 	wire      wire
@@ -146,7 +147,7 @@ func open(ctx context.Context, d definition.Definition, lookup func(string) (str
 		}
 		return nil, abandon(problem, settle(connector.close()))
 	}
-	s := &session{owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
+	s := &session{routed: !isolated, owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
 	wireResult, err := s.request(step, "initialize", map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]struct{}{},
@@ -288,6 +289,9 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 		return ToolResult{}, failure(ctx, StageCall, ProtocolError)
 	}
 	if response.IsError {
+		if s.routed {
+			return ToolResult{ErrorResult: payload}, nil
+		}
 		return ToolResult{}, failure(ctx, StageCall, ToolError)
 	}
 	if response.Content == nil && (len(response.StructuredContent) == 0 || bytes.Equal(response.StructuredContent, []byte("null"))) {

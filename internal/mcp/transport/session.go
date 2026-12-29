@@ -279,6 +279,9 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 	}
 	payload, err := s.request(ctx, "tools/call", params)
 	if err != nil {
+		if _, ok := err.(*RPCError); ok && s.routed {
+			return ToolResult{}, err
+		}
 		return ToolResult{}, failure(ctx, StageCall, err)
 	}
 	var response struct {

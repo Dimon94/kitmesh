@@ -86,3 +86,5 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 3. `router/guard.go` 检查来源地址、Host、转发头、Origin 与 Sec-Fetch-Site。单独的 Sec-Fetch-Mode 放行。**已接受的边界**：入口没有令牌，同一系统用户下的其他程序可以冒用任一宿主入口，列举和调用其获配工具，也可以抢占端口冒充路由。端口占用时 KitMesh 停止启动。
 4. `router/http.go` 按入口签发会话，未知或跨入口会话返回 HTTP 404。`mapping.go` 只公开已启用、已分配且非直连的合法唯一名称，冲突数量和原因放在列举结果的 `_meta`。`router.go` 按会话逐行核对公开名、服务器 ID 和原工具名。排序后的映射指纹只控制该入口的变更通知。所有入口按服务器 ID 共享上游，默认闲置十分钟回收，保持运行时免回收。`telemetry.go` 只改本次启动副本。
 5. `go test -race -count=1 -v ./internal/mcp/router` 运行 `router_test.go` 的 TestM06S1 至 TestM06S10。临时 HOME 中的 HTTP 客户端使用真实回环入口和合成 stdio 进程。`library/library_test.go` 的 TestM06RouteRegistration 核对关闭重开后的登记与陈旧提交拒绝。
+6. #338 的 `router/open_test.go` 从 HTTP 入口验证 D2–D6、D9。请求共享登记读锁，每台服务器串行使用自己的连接。列举失败只移除该服务器的工具，`_meta["kitmesh/failures"]` 按登记名报告阶段和类别。普通工具调用的 JSON-RPC 错误保留原错误对象与连接。传输中断不重发调用。
+7. `transport/wire.go` 在登录脚本执行后恢复定义变量，隔开启动输出与协议消息。`exit_darwin.go`、`exit_linux.go`、`exit_windows.go` 观察共享主进程退出，进程树回收仍由关闭流程负责。

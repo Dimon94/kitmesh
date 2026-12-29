@@ -40,7 +40,8 @@ type router struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	// 同一份登记负责列举、逐行授权和上游交接。事件流写入不持锁。
+	// 请求持登记读锁直到转发完成。mu 保护会话记录和工具映射，不跨上游调用。
+	routes       sync.RWMutex
 	mu           sync.Mutex
 	addr         string
 	telemetry    bool
@@ -116,6 +117,8 @@ func (r *router) Stop() error {
 	r.cancel()
 	err := r.http.Close()
 	r.http = nil
+	r.routes.Lock()
+	defer r.routes.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.addr = ""
@@ -132,6 +135,8 @@ func (r *router) Reload(s mcp.Snapshot) {
 		r.Stop()
 		return
 	}
+	r.routes.Lock()
+	defer r.routes.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.addr != "" {
@@ -171,7 +176,9 @@ func (r *router) reload(s mcp.Snapshot) {
 		}
 		for _, h := range r.streams {
 			if eligible(u.server, h) && u.tools == nil {
+				r.mu.Unlock()
 				r.prepare(r.ctx, u, false)
+				r.mu.Lock()
 				break
 			}
 		}
@@ -180,6 +187,8 @@ func (r *router) reload(s mcp.Snapshot) {
 }
 
 type upstream struct {
+	// 同一连接的列举、调用和闲置回收串行，保持请求与响应一一对应。
+	mu      sync.Mutex
 	server  mcp.LocalServer
 	session transport.Session
 	tools   []transport.Tool
@@ -220,8 +229,10 @@ func (r *router) arm(u *upstream) {
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(time.Until(u.last.Add(r.idle)), func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
+		r.routes.RLock()
+		defer r.routes.RUnlock()
+		u.mu.Lock()
+		defer u.mu.Unlock()
 		if u.timer == timer {
 			u.close()
 		}
@@ -245,7 +256,9 @@ func (r *router) prepare(ctx context.Context, u *upstream, refresh bool) error {
 		session, err := r.open(r.ctx, d, os.LookupEnv)
 		if err != nil {
 			released(err)
+			r.mu.Lock()
 			u.tools = nil
+			r.mu.Unlock()
 			return err
 		}
 		u.session = session
@@ -255,10 +268,14 @@ func (r *router) prepare(ctx context.Context, u *upstream, refresh bool) error {
 		tools, err := u.session.ListTools(ctx)
 		if err != nil {
 			u.close()
+			r.mu.Lock()
 			u.tools = nil
+			r.mu.Unlock()
 			return err
 		}
+		r.mu.Lock()
 		u.tools = tools
+		r.mu.Unlock()
 	}
 	u.last = time.Now()
 	r.arm(u)
@@ -285,20 +302,46 @@ func (r *router) notify() {
 
 const changed = "工具列表已变化，请重新列举"
 
-func (r *router) tools(ctx context.Context, c *client, m message) (any, string) {
-	defer r.notify()
+func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
+	defer func() {
+		r.mu.Lock()
+		r.notify()
+		r.mu.Unlock()
+	}()
 	if m.Method == "tools/list" {
+		failures := map[string]string{}
 		for _, s := range r.servers {
-			if eligible(s, c.host) && r.prepare(ctx, r.pool[s.ID], true) != nil {
-				return nil, "无法列举工具，请检查服务器连接。"
+			if !eligible(s, c.host) {
+				continue
+			}
+			u := r.pool[s.ID]
+			u.mu.Lock()
+			err := r.prepare(ctx, u, true)
+			u.mu.Unlock()
+			if err != nil {
+				failures[s.Name] = string(transport.ConnectionFailed)
+				var f *transport.Failure
+				if errors.As(err, &f) {
+					failures[s.Name] = string(f.Stage) + "/" + string(f.Category)
+				}
 			}
 		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		list := r.catalog(c.host)
+		if len(failures) > 0 {
+			if list.Meta == nil {
+				list.Meta = map[string]any{}
+			}
+			list.Meta["kitmesh/failures"] = failures
+		}
 		c.listed = list.rows
-		return list, ""
+		return list, nil
 	}
 	name := m.Params.Name
+	r.mu.Lock()
 	old, listed := c.listed[name]
+	r.mu.Unlock()
 	assigned, known := false, false
 	for _, s := range r.servers {
 		if !strings.HasPrefix(name, s.Name+"__") {
@@ -310,26 +353,38 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, string) 
 		}
 		assigned = true
 		// 只刷新可能产生该公开名的服务器。无关变更不影响这一行。
-		if listed && r.prepare(ctx, r.pool[s.ID], false) != nil {
-			return nil, "无法连接工具服务器，请检查连接。"
+		if listed {
+			u := r.pool[s.ID]
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if r.prepare(ctx, u, false) != nil && s.ID == old.ServerID {
+				return nil, errors.New("无法连接工具服务器，请检查连接。")
+			}
 		}
 	}
 	if known && !assigned {
-		return nil, "未获配"
+		return nil, errors.New("未获配")
 	}
-	if !listed || r.catalog(c.host).rows[name] != old {
-		return nil, changed
+	r.mu.Lock()
+	current := r.catalog(c.host).rows[name]
+	r.mu.Unlock()
+	if !listed || current != old {
+		return nil, errors.New(changed)
 	}
 	u := r.pool[old.ServerID]
 	result, err := u.session.CallTool(ctx, old.Tool, m.Params.Arguments)
-	if err != nil {
+	var rpc *transport.RPCError
+	if err != nil && !errors.As(err, &rpc) {
 		u.close()
-		return nil, "工具调用失败，请检查参数和连接。"
+		return nil, errors.New("工具调用失败，请检查参数和连接。")
 	}
 	u.last = time.Now()
 	r.arm(u)
-	if result.ErrorResult != nil {
-		return result.ErrorResult, ""
+	if rpc != nil {
+		return nil, rpc
 	}
-	return result, ""
+	if result.ErrorResult != nil {
+		return result.ErrorResult, nil
+	}
+	return result, nil
 }

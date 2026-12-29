@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,12 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 )
+
+// RPCError 只在共享工具调用时原样返回，诊断文字不含上游数据。
+type RPCError struct{ Raw json.RawMessage }
+
+func (*RPCError) Error() string { return ProtocolError.Error() }
+func (*RPCError) Unwrap() error { return ProtocolError }
 
 func response(raw []byte, id int64) (json.RawMessage, bool, error) {
 	var message struct {
@@ -28,6 +35,15 @@ func response(raw []byte, id int64) (json.RawMessage, bool, error) {
 	}
 	if message.ID != id {
 		return nil, false, nil
+	}
+	if len(message.Result) == 0 && len(message.Error) > 0 {
+		var problem struct {
+			Code    *int
+			Message *string
+		}
+		if json.Unmarshal(message.Error, &problem) == nil && problem.Code != nil && problem.Message != nil {
+			return nil, true, &RPCError{Raw: message.Error}
+		}
 	}
 	if len(message.Result) == 0 || len(message.Error) != 0 || bytes.Equal(message.Result, []byte("null")) {
 		return nil, true, ProtocolError
@@ -73,6 +89,7 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 	}
 	w := &stdioWire{cancel: cancel, exited: make(chan struct{})}
 	cmd := exec.Command(link.Command, link.Args...)
+	login := !isolated && os.Getenv("SHELL") != ""
 	if isolated {
 		box, err := newSandbox()
 		if box == nil {
@@ -84,16 +101,27 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 		}
 		cmd.Dir = box.work
 		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, box.env...)
+	} else if login {
+		// 变量名已经过定义校验。值只走环境，在登录脚本执行后恢复。
+		var script strings.Builder
+		env := os.Environ()
+		prefix := "KITMESH_" + rand.Text() + "_"
+		for key, value := range values {
+			temp := prefix + key
+			env = append(env, temp+"="+value)
+			script.WriteString("export " + key + "=\"$" + temp + "\" && unset " + temp + " && ")
+		}
+		// 空字节分隔登录脚本的输出与服务器的首条协议消息。
+		script.WriteString(`printf '\000' && exec "$@"`)
+		cmd = exec.Command(os.Getenv("SHELL"), append([]string{"-lc", script.String(), "kitmesh", link.Command}, link.Args...)...)
+		cmd.Env = env
 	} else {
 		cmd.Env = os.Environ()
-		if shell := os.Getenv("SHELL"); shell != "" {
-			// 登录 shell 负责按自己的 PATH 查找程序。命令与参数只经位置参数传入。
-			cmd = exec.Command(shell, append([]string{"-lc", `exec "$@"`, "kitmesh", link.Command}, link.Args...)...)
-			cmd.Env = os.Environ()
-		}
 	}
-	for key, value := range values {
-		cmd.Env = append(cmd.Env, key+"="+value)
+	if !login {
+		for key, value := range values {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
 	}
 	prepareTree(cmd)
 	in, err := cmd.StdinPipe()
@@ -127,11 +155,17 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 		return w, err
 	}
 	if !isolated {
-		// 共享会话在两次调用之间也要观察 EOF。仍由 stop 独占进程树回收和 Wait。
+		// 子进程可能继承管道。独立观察主进程退出，仍由 stop 独占 Wait。
+		go func() { observeExit(cmd.Process); cancel() }()
 		w.lines = make(chan []byte)
 		go func() {
 			defer close(w.lines)
 			defer cancel()
+			if login {
+				if _, err := w.output.ReadBytes(0); err != nil {
+					return
+				}
+			}
 			for {
 				line, err := w.output.ReadBytes('\n')
 				if err != nil {

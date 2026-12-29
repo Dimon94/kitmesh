@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -369,6 +368,15 @@ func TestM06S7(t *testing.T) {
 	b.list("a__echo")
 	b.call("a__echo", "echo-challenge-1-0")
 }
+func alive(t *testing.T, pid int) bool {
+	t.Helper()
+	running, err := processAlive(pid)
+	if err != nil {
+		t.Fatalf("查询进程 %d 状态失败：%v", pid, err)
+	}
+	return running
+}
+
 func TestM06S8(t *testing.T) {
 	f := setup(t)
 	f.r.idle = time.Second
@@ -380,15 +388,7 @@ func TestM06S8(t *testing.T) {
 	a.call("b__sum", "sum-challenge-1-0")
 	// 真实进程树使用系统时钟，按 S8 留一秒完成回收。
 	time.Sleep(2 * time.Second)
-	alive := func(id string) bool {
-		p, err := os.FindProcess(f.starts(id)[0])
-		if err != nil {
-			return false
-		}
-		defer p.Release()
-		return p.Signal(syscall.Signal(0)) == nil
-	}
-	if alive("a") || !alive("b") {
+	if alive(t, f.starts("a")[0]) || !alive(t, f.starts("b")[0]) {
 		t.Fatal("闲置进程状态不符")
 	}
 	a.call("a__echo", "echo-challenge-1-0")

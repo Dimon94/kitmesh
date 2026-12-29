@@ -29,6 +29,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: 测试 MCP 传输与进程树回收
+      - name: 测试 MCP 传输、进程树回收与回环路由
         shell: bash
-        run: go test -count=1 -race -v ./internal/mcp/transport ./internal/mcp/run
+        run: go test -count=1 -race -v ./internal/mcp/transport ./internal/mcp/run ./internal/mcp/router

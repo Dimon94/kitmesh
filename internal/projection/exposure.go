@@ -71,6 +71,9 @@ func (s *Projection) PreviewExposure(selection p.SelectionSet, catalog p.Catalog
 			if entry, err := x.origins.entry(o, m.CheckoutRoot, m.ID); err != nil {
 				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
 				continue
+			} else if t.Preserved, err = entrances(t, entry.Name, profile, x.scan, catalog, true); err != nil {
+				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
+				continue
 			} else {
 				s.previewIndex(&t, rowFor(t, entry), records)
 			}

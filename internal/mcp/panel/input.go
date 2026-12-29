@@ -43,10 +43,6 @@ func (e *editorInput) report(f *mcp.Failure) {
 			e.raw.SetTextSelection(at, at)
 		}
 	}
-	if target, ok := e.fields[e.target(f)]; ok {
-		target.Focus()
-		target.ScrollIntoView(ui.ScrollIntoViewOptions{})
-	}
 }
 
 func (e *editorInput) bind(key, label string, el ui.Element) {

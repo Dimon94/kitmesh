@@ -305,3 +305,22 @@ func TestSurfaceAntigravityBindingA6(t *testing.T) {
 		t.Fatalf("同一范围重查不应复用旧观察：%+v", g)
 	}
 }
+
+func TestSurfaceAntigravityDirectMode(t *testing.T) {
+	x := testkit.NewExposure(t)
+	file := filepath.Join(x.Locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, file, strings.Replace(string(data), `"host":"pi","exposureLevel":"disabled","previousLevel":"manualOnly"`, `"host":"antigravity","exposureLevel":"direct"`, 1))
+	a := surfaceOpen(t, x)
+	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
+	sample := x.Sessions[0]
+	sample.Host, sample.Level, sample.Mode, sample.Verdict = p.Antigravity, p.Direct, p.CLIIndex, p.Yes
+	a.ReviewSession(sample)
+	h := surfaceHost(t, a.Model().Inspection.Report, x.MainDir, p.Antigravity)
+	if h.Expected != p.Direct || h.Mode != p.StaticIndex || verdicts(h)[p.FirstTurn] != p.Unknown {
+		t.Fatalf("常驻自动采用了错模式样本 %+v", h)
+	}
+}

@@ -204,7 +204,7 @@ func cell(d p.Dimension, scope p.SurfaceScope, path SurfacePath, host SurfaceHos
 		switch {
 		case s.Deviation != "":
 			c.Counter = append(c.Counter, s)
-		case s.Level != host.Expected || host.Expected == p.Indexed && s.Mode != host.Mode:
+		case s.Level != host.Expected || (host.Host == p.Antigravity || host.Expected == p.Indexed) && s.Mode != host.Mode:
 			stale = true
 		case s.Evidence == "" || s.Session == "" || s.Platform == "" || s.HostVersion == "" || s.Runtime == "" || s.At.IsZero():
 			missing = true

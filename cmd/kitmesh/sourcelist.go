@@ -413,7 +413,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 	var open *ui.Signal[bool]
 	if !g.local {
 		open = window.disclosure(g.key, g.project)
-		if searching && len(g.all) > 1 {
+		if searching && (g.project || len(g.all) > 1) {
 			open = ui.NewSignal(true)
 		}
 	}

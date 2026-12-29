@@ -146,3 +146,25 @@
 - repo://internal/app/app.go 的 `refresh` 将同一取消信号传给 `ScanProjectsContext`、`ScanContext`、`ReadEvidenceContext` 和检出检查。Discovery 与 Identity 共用 `git.CommandContext`。退出时回收正在读取配置或历史的进程，停止调度下一根。
 - repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。实际退出也取消在读来源，等待本会话暂存释放，保留已落位检出。后台投递与释放不等 UI 回调。
 - repo://cmd/kitmesh/check.go 显示目录结果和恢复动作。repo://internal/app/check_test.go 核对开窗、同源多根、项目交错和副本。repo://internal/app/check_unix_test.go 读取真实传输进程。repo://script/verify_desktop.py 使用隔离的本地上游，核对搜索、检查、收起摘要、原文、关窗以及引用与文件。
+
+## 按 M06 场景定位档位、索引与用量入口
+
+#250 在 repo://internal/personal/exposure.go 定义共享值和调用签名，并为 `Impact` 增加 `Scope`、`Operation` 与 `Skipped`。Change、`PreviewID` 与报表类型由 Registry、App 和读模型各自定义，以泛型参数接入。运行 `go test -v ./internal/personal ./internal/testkit -run Exposure`，由 repo://internal/personal/exposure_test.go 核对签名与零值，由 repo://internal/testkit/exposure_test.go 经 `registry.New`、`Commit(RegisterOriginals)`、`projection.New(locations, helper)`、`PreviewInstallation`、`Install` 与 `InspectInstallation` 装入样本并读回。
+
+- 范围用 `SurfaceScope`。`Workspace == ""` 为个人，项目设置不影响个人同名技能。物理目标用 `Location`，按行、实际根、目录和文件身份区分，名称不能代选。
+- `SelectionSet.Items` 逐项授权。`Unselected` 表示本批不处理，与 `Disabled` 不同。`IndexMode` 取 `StaticIndex`（`catalog`）或 `CLIIndex`（`cliTop5`），与 `Records.IndexModes` 的字符串一致。`IndexHealth` 分列偏好 `Selected` 与盘面 `Actual`。`Count.Known` 为假时显示 Unknown。
+- `Reach` 分列实际读者 `ReachReader` 与版本候选 `ReachCandidate`，候选不授予控制。`Readback` 的入口、索引和规则三项独立。`Impact.Skipped` 与 `Withdrawal.Failed`、`NotRun` 列出可定位的排除、失败和未执行项。只有后两项都为空，撤回才算完成。
+- `SessionObservation` 只存证据位置。首轮可见、按需发现、原生点名三个维度各用独立会话，`Verdict` 零值为 Unknown。`LoadSnapshot` 存估算值，`StartupRecord` 只存宿主和时间。
+- repo://internal/testkit/exposure.go 的 `NewExposure(t)` 在登记目录 `Sources` 下建同一身份的两份工作树（`Main`、`Linked`），另建同库 `shared` 技能的共享入口 `Shared`。旧登记含 Pi 停用（原为仅手动），Codex 选静态表，Claude Code 选 CLI。`Helper` 由 `SkillSearch(t, dir)` 编译 repo://cmd/skill-search/main.go，`Sessions` 给出三维度与一份错目标样本。PATH 只含四个假宿主与 Git，不启动真实宿主。Projection 会阻断共享入口已提供的同一技能，样本因此让共享入口指向另一技能。
+
+| 场景 | 公开入口 |
+| --- | --- |
+| S1–S3 | `Open`、`Search`、`InspectSurface`、`Model`、`Available`、`PreviewExposure`、`InspectInstallation`、`Load` |
+| S4–S6 | `ConfirmExposure`、`SetExposure` 经 `Commit`、`Reconcile`、`InspectInstallation`、两宿主索引与入口 |
+| S7–S9 | 退出预览、`Withdraw`、`FinishExit` 经 `Commit`、`Load`、原件、规则、索引与重开 |
+| S10–S12 | `Support`、`SetProjectExposure` 经 `Commit`、`ApplyProject`、项目配置与 `git status --porcelain` |
+| S13–S15 | `InspectIndex`、`SetIndexMode` 经 `Commit`、`Reconcile`、索引目录 `./search` 的两流与退出码 |
+| S16 | 同一 `Commit`、`Load`、旧版解码与宿主目录 |
+| S17–S20 | `Surface`、`ReviewSession`、`Model`，S18、S19 另由真实宿主新会话提交 `SessionObservation` |
+| S21–S22 | `Available`、`Reconcile`、`InspectInstallation`、正式窗口脚本与 Git |
+| S23–S28 | `RefreshLoadReport`、`MakeLoadReport`、`Startups`、`StartupTokens`、`LoadHistory.Load`、`Append` 与 `Model` |

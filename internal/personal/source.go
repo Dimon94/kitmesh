@@ -44,8 +44,12 @@ type BlockedHost struct {
 	Issue
 }
 
+// Scope 与 Operation 由 M06 档位预览填写，Skipped 列出披露时已排除且不可写入的项。
 type Impact struct {
-	Targets []InstallTarget
+	Scope     SurfaceScope
+	Operation Operation
+	Targets   []InstallTarget
+	Skipped   []Skip
 }
 
 // 每个目标只对应一个宿主主张。Preserved 中的入口不授予写入权。

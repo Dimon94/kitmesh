@@ -24,10 +24,6 @@ func main() {
 	if err != nil {
 		log.Fatal("无法定位用户配置目录。请检查用户环境后重启 KitMesh。", err)
 	}
-	icon, err := ui.DecodeBitmap(iconPNG)
-	if err != nil {
-		log.Fatal(err)
-	}
 	mygo.App.SetName("KitMesh")
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
@@ -35,10 +31,11 @@ func main() {
 		a := app.Open(loc)
 		var window *mygo.Window
 		window = mygo.NewWindow(mygo.WindowOptions{
-			Title: "KitMesh", Width: 940, Height: 720, MinWidth: 540, MinHeight: 360,
+			Title: "KitMesh", Width: 860, Height: 640, MinWidth: 860, MinHeight: 560,
+			TitleBarStyle: mygo.TitleBarHiddenInset,
 			Content: ui.View(func() {
 				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
-				mainWindow(a, loc, icon)
+				mainWindow(a)
 			}),
 		})
 		window.OnShow(a.WindowOpened)

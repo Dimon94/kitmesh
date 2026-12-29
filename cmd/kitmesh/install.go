@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动"}
+var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动", p.Disabled: "停用"}
 
 func installChoices(a *app.App, v *app.SourcePreview) {
 	for _, blocked := range v.BlockedHosts {
@@ -136,7 +136,11 @@ func installImpact(plan *app.InstallReview) {
 			ui.Text(hostNames([]p.Host{target.Claim.Host}) + "　·　" + levelNames[target.Claim.Level]).Style(s.FontWeight(s.Semibold))
 			readable("安装位置　" + target.Path)
 			for _, path := range target.Work.EntryFiles {
-				readable("待写入入口或资源　" + path)
+				if target.Claim.Level == p.Disabled {
+					readable("待撤下入口或资源　" + path)
+				} else {
+					readable("待写入入口或资源　" + path)
+				}
 			}
 			if target.Claim.Level == p.Indexed {
 				readable("按需索引　" + indexFile(target))

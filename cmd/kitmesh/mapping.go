@@ -13,22 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func applicationMenu(a *app.App) {
-	open := ui.NewSignal(false)
-	ui.PopoverMenuButton("KitMesh", func(menu *ui.Menu) {
-		menu.Item("来源映射…").Disabled(a.Model().Blocked != nil).OnClick(func() { open.Set(true) })
-		menu.Submenu("帮助", func(help *ui.Menu) {
-			help.Item("操作记录…").OnClick(a.OpenHistory)
-		})
-	}).Key("app-menu").Label("KitMesh 应用菜单").Style(s.FontWeight(s.Bold), s.FontSize(16)).Disabled(func() bool {
-		m := a.Model()
-		return m.Loading || m.ConfirmReset
-	})
-	mappingPanel(a, open, "来源映射", 560, func(finish func(error)) {
-		mappingRecords(a, ui.Untrack(a.Model), finish)
-	})
-}
-
 func mappingPanel(a *app.App, open *ui.Signal[bool], title string, width int, content func(finish func(error))) {
 	ui.Dialog(open, func(panel ui.Element) {
 		failure := ui.NewSignal("")
@@ -51,30 +35,6 @@ func mappingPanel(a *app.App, open *ui.Signal[bool], title string, width int, co
 				open.Set(false)
 			})
 		})
-	})
-}
-
-func mappingLocations(a *app.App, copies []p.Installation) {
-	if len(copies) == 0 {
-		return
-	}
-	ui.Column().Style(s.Padding(0, 16, 14, 44), s.Gap(9)).Children(func() {
-		label := "来源不明"
-		if len(copies) > 1 {
-			label += " · 这些安装的目录内容相同。可以分别设置来源。"
-		}
-		ui.Text(label).Style(muted)
-		for _, copy := range copies {
-			open := ui.NewSignal(false)
-			ui.Row().Style(line).Children(func() {
-				ui.Text(hostNames(copy.Hosts)).Style(s.FontWeight(s.Semibold), s.MaxWidth(s.Percent(32)))
-				ui.Text(copy.AsFound).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-				ui.Button("设置来源绑定…").Key("bind:" + string(copy.Dir)).Label("设置来源绑定　" + copy.AsFound).OnClick(func() { open.Set(true) })
-			})
-			mappingPanel(a, open, "设置来源绑定", 520, func(finish func(error)) {
-				mappingChooser(a, copy, finish)
-			})
-		}
 	})
 }
 

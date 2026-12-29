@@ -1,0 +1,389 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type action struct {
+	title string
+	run   func()
+}
+
+type agentButton struct {
+	name, label string
+	on, mixed   bool
+	toggle      func()
+}
+
+type listRow struct {
+	key, title, detail, badge, level string
+	menu, levels                     []action
+	agents                           []agentButton
+	update                           bool
+	read                             func()
+	open                             *ui.Signal[bool]
+}
+
+type listCard struct {
+	header listRow
+	body   func()
+	footer string
+}
+
+func sourceCard(v listCard) {
+	ui.Column().Style(card).Children(func() {
+		renderRow(v.header)
+		inlineExpansion(v.header.open, func() {
+			v.body()
+			if v.footer != "" {
+				hairline()
+				ui.Text(v.footer).Style(muted, s.Height(30), s.Padding(6, 10, 6, 47), s.MaxLines(1))
+			}
+		})
+	})
+}
+
+func inlineExpansion(open *ui.Signal[bool], body func()) {
+	if open == nil {
+		body()
+		return
+	}
+	ui.Show(open, body)
+}
+
+func rowMenu(items []action) func(*ui.Menu) {
+	return func(m *ui.Menu) {
+		for _, item := range items {
+			option := m.Item(item.title)
+			if item.run == nil {
+				option.Disabled(true)
+			} else {
+				option.OnClick(item.run)
+			}
+		}
+	}
+}
+
+func agentToggle(v agentButton) {
+	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(false).Style(s.Width(30), s.Height(30), s.Radius(8),
+		s.When(v.on || v.mixed, s.Background(pop()), s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
+		s.When(v.mixed, s.BorderColor(s.Palette.TextMuted)), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	if v.toggle != nil {
+		b.OnClick(v.toggle)
+	}
+	b.Children(func() {
+		c := ui.Current()
+		scale := c.Scale()
+		ui.Image(func() ui.ImageSource {
+			name := v.name
+			if scale.Get() > 1 {
+				name += "@2x"
+			}
+			return logo(name, !v.on && !v.mixed, c.Theme().Dark && v.name == "pi")
+		}).Style(s.Width(18), s.Height(18), s.When(!v.on && !v.mixed, s.Opacity(0.3)), s.When(v.mixed, s.Opacity(0.7)))
+	})
+}
+
+func rowTitle(title, detail, badge string) {
+	if badge != "" {
+		ui.Box().Style(
+			s.Width(28), s.Height(28), s.Radius(7), s.Background(inset()), s.Align(s.Center), s.Justify(s.Center)).
+			Children(func() { ui.Text(badge).Style(s.TextColor(s.Palette.TextMuted), s.FontWeight(s.Semibold)) })
+	}
+	ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+		ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Height(16), s.MaxLines(1))
+		if detail != "" {
+			ui.Text(detail).Style(muted, s.Height(15), s.MaxLines(1))
+		}
+	})
+}
+
+func renderRow(v listRow) {
+	left, height := 47, 46
+	if v.badge != "" {
+		left, height = 9, 50
+	}
+	toggle := func() { v.open.Set(!v.open.Peek()) }
+	row := ui.Row().Group().Style(line, s.MinHeight(height), s.Padding(6, 9, 6, float32(left)))
+	if len(v.menu) > 0 {
+		row.ContextMenu(rowMenu(v.menu))
+	}
+	row.Children(func() {
+		title := ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Basis(0))
+		if v.open != nil || v.read != nil {
+			title.Role(ui.RoleButton).Focusable().Key(v.key).Label(v.title + "　" + v.detail)
+			if v.open != nil {
+				title.Expanded(v.open).OnClick(toggle)
+			} else {
+				title.OnClick(v.read)
+			}
+			title.OnKey(func(k ui.KeyEvent) bool {
+				if k.Key != ui.KeyEnter {
+					return false
+				}
+				if v.read != nil {
+					v.read()
+				} else {
+					toggle()
+				}
+				return true
+			})
+		}
+		title.Children(func() { rowTitle(v.title, v.detail, v.badge) })
+		if len(v.menu) > 0 {
+			ui.ButtonBase().Label("更多 "+v.title).PopoverMenuButton(rowMenu(v.menu)).Style(
+				s.Width(24), s.Height(26), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Focused(s.Opacity(1))).
+				Children(func() { symbol("ellipsis", 16) })
+		}
+		if v.update {
+			pill("更新", false).Disabled(true)
+		}
+		if v.level != "" {
+			levelButton(v)
+		}
+		if len(v.agents) > 0 {
+			ui.Row().Style(s.Gap(4)).Children(func() {
+				for _, agent := range v.agents {
+					agentToggle(agent)
+				}
+			})
+		}
+		if v.open != nil {
+			ui.ButtonBase().Label(func() string {
+				if v.open.Get() {
+					return "收起 " + v.title
+				}
+				return "展开 " + v.title
+			}).Style(s.Width(22), s.Height(28)).OnClick(toggle).Children(func() {
+				ui.Show(v.open, func() { symbol("chevron-down", 16) }, func() { symbol("chevron-right", 16) })
+			})
+		}
+	})
+}
+
+type member struct {
+	readmodel.Entry
+	id       p.SkillID
+	original *p.Original
+	claims   map[p.Host]p.Claim
+}
+
+type group struct {
+	key, title             string
+	local, project, update bool
+	all, visible           []member
+}
+
+// 只重排展示。搜索沿用 App 给出的行身份，聚合操作始终针对完整来源。
+func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
+	matched := map[p.RowID]bool{}
+	for _, g := range m.Library.Groups {
+		for _, r := range g.Rows {
+			matched[r.RowID] = true
+		}
+	}
+	hosts := map[p.RowID][]p.Host{}
+	for _, i := range m.Catalog.Installations {
+		hosts[i.RowID] = append(hosts[i.RowID], i.Hosts...)
+	}
+	copies := map[p.RowID][]p.Installation{}
+	for _, i := range m.Catalog.BindableCopies {
+		copies[i.RowID] = append(copies[i.RowID], i)
+	}
+	candidates := map[p.SkillID]bool{}
+	for _, c := range m.Candidates() {
+		for _, id := range c.Skills {
+			candidates[id] = true
+		}
+	}
+	byKey := map[string]*group{}
+	var out []*group
+	add := func(k p.Skill) {
+		project := k.Workspace != ""
+		if m.Query == "" && (project != (scope.Kind == app.Projects) || scope.Project != "" && scope.Project != k.Workspace) {
+			return
+		}
+		key, title := "repo:"+string(k.ID.Source), filepath.Base(string(k.ID.Source))
+		local := !project && k.ID.Source == ""
+		if project {
+			if m.Catalog.Projects[k.Workspace].Representative != k.Workspace {
+				return
+			}
+			key, title = "workspace:"+string(k.Workspace), filepath.Base(string(k.Workspace))
+		} else if local {
+			title = "本机个人技能"
+		} else if k.Upstream != nil {
+			title = filepath.Base(k.Upstream.Repository)
+		}
+		g := byKey[key]
+		if g == nil {
+			g = &group{key: key, title: title, local: local, project: project}
+			byKey[key] = g
+			out = append(out, g)
+		}
+		r := member{Entry: readmodel.Entry{Row: k.Row, Hosts: hosts[k.RowID], BindableCopies: copies[k.RowID], Checkouts: k.Checkouts}, id: k.ID}
+		if !project && !local {
+			r.bind(m.Records)
+		}
+		g.all = append(g.all, r)
+		g.update = g.update || candidates[k.ID]
+		if m.Query == "" || matched[k.RowID] {
+			g.visible = append(g.visible, r)
+		}
+	}
+	for _, k := range m.Catalog.Skills {
+		add(k)
+	}
+	for _, r := range m.Catalog.Unattributed {
+		add(p.Skill{Row: r})
+	}
+	out = slices.DeleteFunc(out, func(g *group) bool { return len(g.visible) == 0 || updates && !g.update })
+	slices.SortStableFunc(out, func(a, b *group) int {
+		if a.project != b.project {
+			if a.project {
+				return 1
+			}
+			return -1
+		}
+		if a.local != b.local {
+			if a.local {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.title, b.title)
+	})
+	return out
+}
+
+func sourceList(a *app.App, window *windowState, edit editExposure) {
+	expanded := window.expanded
+	state := func(key string, initial bool) *ui.Signal[bool] {
+		if expanded[key] == nil {
+			expanded[key] = ui.NewSignal(initial)
+		}
+		return expanded[key]
+	}
+	ui.Dynamic(func() {
+		m := a.Model()
+		updates := window.filter.Get() == 1
+		list := groups(m, window.current(m), updates)
+		if len(list) == 0 {
+			switch {
+			case updates || m.Query != "":
+				message := "当前没有可更新的技能。"
+				if m.Query != "" {
+					message = "没有找到“" + m.Query + "”。"
+				}
+				ui.Row().Style(line, s.Gap(8), s.Padding(4, 0)).Children(func() {
+					ui.Text(message).Style(s.TextColor(s.Palette.TextMuted))
+					pill("清除筛选", false).OnClick(func() { window.query.Set(""); window.filter.Set(0) })
+				})
+			case m.ActiveScope() == app.Projects:
+				ui.Column().Style(card, s.Padding(10), s.Gap(6)).Children(func() {
+					ui.Text("还没有找到项目技能").Style(s.FontSize(15), s.FontWeight(s.Semibold))
+					ui.Text("用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。").Style(muted)
+				})
+			case m.Outcome == p.Complete:
+				welcome(a)
+			}
+		}
+		for i, g := range list {
+			if g.project && (i == 0 || !list[i-1].project) {
+				ui.Text("项目技能，只在各自的项目里用").Style(muted)
+			} else if i == 0 && !g.project && m.Query != "" {
+				ui.Text("个人技能，所有项目都能用").Style(muted, s.Height(15))
+			}
+			slices.SortStableFunc(g.visible, func(a, b member) int { return cmp.Compare(a.Name, b.Name) })
+			single := len(g.all) == 1 && !g.local && !g.project
+			first, _ := utf8.DecodeRuneInString(g.title)
+			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all)), update: g.update}
+			footer := ""
+			if g.local {
+				header.badge = "我"
+			} else {
+				header.open = state(g.key, g.project)
+				if m.Query != "" && !single {
+					header.open = ui.NewSignal(true)
+				}
+				header.controls(g.all, edit)
+				if !g.project {
+					footer = header.detail + "来自 " + g.title
+				}
+				if single {
+					header.detail = g.all[0].Description
+					header.actions(a, g.all[0])
+				}
+			}
+			sourceCard(listCard{header: header, footer: footer, body: func() {
+				for _, r := range g.visible {
+					if !single {
+						hairline()
+						child := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
+						child.actions(a, r)
+						child.controls([]member{r}, edit)
+						if g.local {
+							child.level = ""
+							renderRow(child)
+							continue
+						}
+						child.open = state(child.key, false)
+						renderRow(child)
+						inlineExpansion(child.open, func() { hostRows(a, r, 64, edit) })
+					} else {
+						hostRows(a, r, 48, edit)
+					}
+				}
+			}})
+		}
+	})
+}
+
+func (v *listRow) actions(a *app.App, r member) {
+	v.read = func() { a.Read(r.RowID, "") }
+	v.menu = []action{{"查看内容", v.read}, {"使用位置", nil}}
+	if r.original != nil {
+		v.menu = append(v.menu, action{title: "移除"})
+	}
+	for _, copy := range r.BindableCopies {
+		open := ui.NewSignal(false)
+		label := "设置来源绑定…"
+		if len(r.BindableCopies) > 1 {
+			label += " " + copy.AsFound
+		}
+		v.menu = append(v.menu, action{label, func() { open.Set(true) }})
+		mappingPanel(a, open, "设置来源绑定", 520, func(finish func(error)) { mappingChooser(a, copy, finish) })
+	}
+}
+
+func welcome(a *app.App) {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(480), s.AlignSelf(s.Center), s.Padding(96, 0, 0)).Children(func() {
+		ui.Text("还没有找到技能").Style(s.FontSize(20), s.Height(24), s.FontWeight(s.Bold))
+		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(s.Palette.TextMuted), s.Height(16), s.Margin(4, 0, 16))
+		ui.Row().Style(card, line, s.Gap(12), s.MinHeight(52), s.Padding(6, 9)).Children(func() {
+			rowTitle("添加技能", "链接或本机文件夹", "+")
+			addSourceButton(a, "添加", "empty-source")
+		})
+	})
+}
+
+func levelButton(v listRow) {
+	ui.ButtonBase().Label(v.title+" 档位 "+v.level).Disabled(len(v.levels) == 0).DimDisabled(false).PopoverMenuButton(rowMenu(v.levels)).Style(
+		s.Width(96), s.Height(28), s.Padding(0, 7),
+		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Children(func() {
+			ui.Text(v.level).Style(s.Grow(1), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
+			symbol("chevron-down", 13)
+		})
+}

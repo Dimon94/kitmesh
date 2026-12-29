@@ -47,27 +47,47 @@ func checkMessage(m app.SkillReadModel) string {
 	return ""
 }
 
-func checkStatus(a *app.App) {
-	ui.Show(func() bool { return checkMessage(a.Model()) != "" }, func() {
-		ui.Row().Style(line).Children(func() {
-			ui.Text(func() string { return checkMessage(a.Model()) }).Role(ui.RoleStatus).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true))
-			ui.Show(func() bool { return a.Model().Summary != nil }, func() { ui.Button("收起摘要").Key("dismiss").OnClick(a.DismissCheckSummary) })
-		})
-	})
-	ui.Show(func() bool { return len(a.Model().ByRoot) > 0 }, func() {
-		open := ui.NewSignal(false)
-		ui.ButtonBase().Style(disclosure).Key("results").Expanded(open).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
-			ui.Text(func() string { return arrow(open.Get()) })
-			ui.Text("全部目录结果")
-			ui.Text(func() string { return fmt.Sprintf("%d 个目录", len(a.Model().ByRoot)) }).Style(muted)
-		})
-		ui.Show(open, func() {
-			ui.Column().Style(card).Children(func() {
-				for _, checkout := range ui.Untrack(a.Model).Catalog.Checkouts {
-					checkoutResult(a, checkout.Root)
+type banner struct {
+	message, icon string
+	color         s.Color
+	dismiss       func()
+}
+
+func resultBanner(b banner) {
+	ui.Column().Style(s.Padding(8, 10, 7), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Row().Style(
+			s.Align(s.Center), s.Gap(8), s.Height(40), s.Padding(0, 9),
+			s.Radius(9), s.Background(b.color.Alpha(0.12)), s.BorderWidth(1), s.BorderColor(b.color.Alpha(0.3))).
+			Children(func() {
+				symbol(b.icon, 15).Style(s.TextColor(b.color))
+				ui.Text(b.message).Role(ui.RoleStatus).Style(s.Grow(1), s.FontSize(12))
+				if b.dismiss != nil {
+					ui.ButtonBase().Key("dismiss").Label("关闭").Style(s.Width(20), s.Height(24)).OnClick(b.dismiss).Children(func() { symbol("x", 16).Style(s.TextColor(s.Palette.Text)) })
 				}
 			})
-		})
+	})
+}
+
+func checkStatus(a *app.App) {
+	ui.Dynamic(func() {
+		m := a.Model()
+		if m.CheckBlocked != "" {
+			resultBanner(banner{m.CheckBlocked, "circle-x", s.Hex("#ff3b30"), nil})
+			return
+		}
+		if v := m.Summary; v != nil {
+			title, icon, color := "检查完成", "circle-check", s.Hex("#34c759")
+			if v.Outcome == p.RunFailed {
+				title, icon, color = "检查失败", "circle-x", s.Hex("#ff3b30")
+			} else if v.Outcome == p.RunPartial {
+				title, icon, color = "检查部分完成", "triangle-alert", s.Hex("#ff9500")
+			}
+			message := fmt.Sprintf("%s：成功 %d · 失败 %d · 不适用 %d", title, v.Succeeded, v.Failed, v.Skipped)
+			if m.HistoryError != nil {
+				message += " · 操作记录未保存"
+			}
+			resultBanner(banner{message, icon, color, a.DismissCheckSummary})
+		}
 	})
 }
 

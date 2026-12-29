@@ -1,0 +1,68 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestRowExposure(t *testing.T) {
+	for _, tc := range []struct {
+		host        p.Host
+		label, root string
+	}{
+		{p.Codex, "Codex", ".codex/skills"},
+		{p.Claude, "Claude Code", ".claude/skills"},
+		{p.Pi, "Pi", ".pi/agent/skills"},
+		{p.Antigravity, "Antigravity", ".gemini/config/skills"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(tc.host))
+			dir := filepath.Join(l.Home, "alpha")
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 整理素材\n---\n# 原件")
+			a := app.Open(l)
+			a.PreviewSource(dir)
+			a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{tc.host: p.Direct})
+			a.ConfirmInstall(a.Model().Preview.Review.ID)
+			a.CancelPreview()
+			view := ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+			defer view.Close()
+			click := func(label string) {
+				t.Helper()
+				if err := view.Click(label); err != nil {
+					t.Fatal(err, view.Texts())
+				}
+				view.Frame()
+			}
+			verify := func(level p.ExposureLevel) {
+				t.Helper()
+				records, err := registry.New(l).Load()
+				if err != nil || len(records.Claims) != 1 || records.Claims[0].Host != tc.host || records.Claims[0].Level != level {
+					t.Fatal(err, records.Claims, view.Texts())
+				}
+				_, err = os.Stat(filepath.Join(l.Home, tc.root, "alpha/SKILL.md"))
+				if level == p.Disabled && !os.IsNotExist(err) || level != p.Disabled && err != nil {
+					t.Fatal(level, err)
+				}
+			}
+			click("alpha 档位 常驻自动")
+			click("仅手动")
+			verify(p.Direct)
+			click("确认更改")
+			verify(p.ManualOnly)
+			click("alpha · " + tc.label)
+			click("确认更改")
+			verify(p.Disabled)
+			click("alpha · " + tc.label)
+			click("确认更改")
+			verify(p.ManualOnly)
+		})
+	}
+}

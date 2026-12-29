@@ -60,7 +60,8 @@ def exercise(process, stream, home, registry, scenario):
         key("CmdOrCtrl+A")
         request("input", events=[dict(type="text", text=query)])
         status = f"找到 {count} 个技能"
-        assert expect(status).count("release") == count
+        rows = {"release　整理提交记录", "book　撰写公告"}
+        assert len(rows.intersection(expect(status))) == count
         menu(status)
         assert lookup() == query
 
@@ -128,13 +129,12 @@ def exercise(process, stream, home, registry, scenario):
     menu(total, "打开 KitMesh")
     window(True)
     menu(total)
-    press("owner:Demo")
-    press("repo:Demo/one")
-    expect("review")
+    press("repo:github.com/Demo/one")
+    expect("review　检查改动")
     search("ReLeAsE", 2)
     search("无匹配词", 0)
     key("Escape")
-    expect(total, "review")
+    expect(total, "review　检查改动")
     menu(total)
 
     search("ReLeAsE", 2)
@@ -163,24 +163,24 @@ def exercise(process, stream, home, registry, scenario):
         if action == "minimize":
             capture("restored-reader")
     press("close")
-    assert expect("找到 2 个技能").count("release") == 2
+    expect("找到 2 个技能", "release　整理提交记录", "book　撰写公告")
     assert lookup() == "ReLeAsE"
     key("CmdOrCtrl+F")
     key("Escape")
-    expect(total, "review")
+    expect(total, "review　检查改动")
     assert trace.read_bytes() == before, "操作菜单或恢复窗口后出现额外 Git 调用"
     print("S1/S3/S6/S8 查询、展开、正文保留，Git 调用记录未增加", before.decode())
 
     registry.write_text("{")
-    press("scan")
+    key("CmdOrCtrl+R")
     expect("登记已损坏，请修复文件后重新扫描。文件位置为 " + str(registry))
     menu("登记受限，请打开 KitMesh 查看详情")
     assert registry.read_text() == "{"
     registry.unlink()
     broken = root / "broken"
     broken.symlink_to("missing")
-    press("scan")
-    expect(total, "扫描不完整。请检查目录情况，修复后重新扫描。")
+    key("CmdOrCtrl+R")
+    expect(total + " · 扫描不完整", "扫描不完整。请检查目录情况，修复后重新扫描。")
     menu(total + " · 扫描不完整")
     broken.unlink()
     root.rename(home / "outside")
@@ -189,16 +189,16 @@ def exercise(process, stream, home, registry, scenario):
     for item in roots:
         item.parent.mkdir(parents=True, exist_ok=True)
         item.write_text("not a directory")
-    press("scan")
+    key("CmdOrCtrl+R")
     expect("扫描失败。请检查目录和读取权限后重新扫描。")
     menu("扫描失败，请打开 KitMesh 查看详情")
     for item in roots:
         item.unlink()
-    press("scan")
-    expect("还没有个人技能。添加技能后重新扫描。", "个人 · 0 个技能")
+    key("CmdOrCtrl+R")
+    expect("还没有找到技能", "添加技能", "链接或本机文件夹", "个人 · 0 个技能")
     menu("个人 · 0 个技能")
     (home / "outside").rename(root)
-    press("scan")
+    key("CmdOrCtrl+R")
     expect(total)
     menu(total)
     assert path.read_bytes() == body

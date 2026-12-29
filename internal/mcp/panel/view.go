@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
@@ -62,6 +64,7 @@ func controlTextColor() func() s.Color {
 
 type result struct {
 	mcp.Snapshot
+	auth      map[string]authReading
 	problem   *mcp.Failure
 	endpoints map[mcp.AgentHost]string
 	startErr  *mcp.Failure
@@ -69,6 +72,9 @@ type result struct {
 
 type screen struct {
 	api           mcp.Panel
+	authLib       mcp.OAuthLibrary
+	logins        map[string]context.CancelFunc
+	authNotes     *ui.Signal[map[string]string]
 	run           *run.Run
 	discovery     mcp.Discovery
 	sourceLib     mcp.SourceLibrary
@@ -81,6 +87,7 @@ type screen struct {
 	reloading     *ui.Signal[bool]
 	busyKeys      *ui.Signal[map[string]bool]
 	generation    uint64
+	authSequence  atomic.Uint64
 	disposed      atomic.Bool
 	refresh       *waitSlot
 	after         uimotion.AfterFunc
@@ -133,6 +140,7 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 
 	v := &screen{
 		api:       panel{library: lib},
+		authLib:   lib.(mcp.OAuthLibrary),
 		run:       runner,
 		discovery: disc,
 		sourceLib: srcLib,
@@ -144,6 +152,8 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 
 func (v *screen) mount(standalone bool) {
 	ctrl := v.ctrl
+	v.logins = map[string]context.CancelFunc{}
+	v.authNotes = ui.NewSignalFunc(map[string]string{}, nil)
 	v.current = ui.NewSignal[*result](nil)
 	v.reloading = ui.NewSignal(true)
 	v.refresh = v.waitSlot(ctrl.Reloading)
@@ -155,6 +165,7 @@ func (v *screen) mount(standalone bool) {
 	v.runRows = map[string]run.Row{}
 	stop := func() {
 		v.disposed.Store(true)
+		v.cancelLogins()
 		v.stopPolling()
 		if v.run != nil {
 			v.run.Cancel()
@@ -191,6 +202,7 @@ func (v *screen) mount(standalone bool) {
 	}
 
 	v.notices()
+	v.authNotice("")
 	ui.ScrollView().Style(s.Grow(1), s.Gap(8), s.Padding(2, 2, 24)).Children(func() {
 		// 首次读完后只替换一次骨架。后续刷新保留滚动容器与行身份。
 		loaded := false
@@ -236,7 +248,15 @@ func (v *screen) syncCount(r *result) {
 }
 
 func (v *screen) show(r *result) {
-	if previous := v.current.Peek(); previous != nil && r.Route.On && r.address() == "" && r.startErr == nil {
+	previous := v.current.Peek()
+	if previous != nil {
+		for id, reading := range r.auth {
+			if last := previous.auth[id]; last.newerThan(reading) {
+				r.auth[id] = last
+			}
+		}
+	}
+	if previous != nil && r.Route.On && r.address() == "" && r.startErr == nil {
 		r.startErr = previous.startErr
 	}
 	if r.problem == nil && v.run != nil {
@@ -255,6 +275,7 @@ func (v *screen) openCreate() {
 }
 
 func (v *screen) leave() {
+	v.cancelLogins()
 	if v.run != nil {
 		done := v.run.Done()
 		v.run.Cancel()
@@ -656,6 +677,9 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 								s.Height(16),
 								s.MaxLines(1),
 							)
+							if server.OAuth.Enabled {
+								authBadge(v.current.Get().auth[server.ID].status)
+							}
 							if server.Direct {
 								directBadge()
 							}
@@ -663,6 +687,9 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
 							ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
 							if hint := v.current.Get().routeSubtitle(e); hint != "" {
+								if hint == "经共享路由" && server.OAuth.Enabled && v.current.Get().auth[server.ID].status == oauth.SignedIn {
+									hint += " · 共用授权"
+								}
 								ui.Text("· "+hint).Style(muted, s.MaxLines(1))
 							}
 							if statusText != "" {
@@ -678,12 +705,16 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 				})
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				ui.Show(func() bool { return item.Get().Server.OAuth.Enabled }, func() {
+					v.authButton(func() mcp.LocalServer { return item.Get().Server }, nil, func() { e := item.Peek(); v.editing.Set(&e) })
+				})
 				for _, h := range hosts {
 					v.hostButton(item, h)
 				}
 			})
 			ui.ButtonBase().Label(func() string { return "编辑 " + item.Get().Server.Name }).Key("mcp-edit-" + item.Peek().Server.ID).Disabled(func() bool {
-				return v.current.Get().Pending != nil || hasHostIssue(item.Get())
+				id := item.Get().Server.ID
+				return v.current.Get().Pending != nil || hasHostIssue(item.Get()) || (v.busyKeys.Get()[id] && v.logins[id] != nil)
 			}).Style(chevronButton).OnClick(func() {
 				copyEntry := item.Peek()
 				v.editing.Set(&copyEntry)
@@ -691,6 +722,7 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 				ui.Icon(chevronRightIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
 			})
 		})
+		v.authNotice(item.Peek().Server.ID)
 		ui.Dynamic(func() {
 			e := item.Get()
 			server := e.Server

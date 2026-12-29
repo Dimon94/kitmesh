@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -150,6 +151,46 @@ func (r *router) Stop() error {
 	return err
 }
 
+// Logout 与重载串行交接目标。只锁当前服务器，凭据清除到旧连接释放之间不允许打开新连接。
+func (r *router) Logout(ctx context.Context, server mcp.LocalServer) (oauth.LogoutResult, error) {
+	lib, ok := r.library.(mcp.OAuthLibrary)
+	if !ok {
+		return oauth.LogoutResult{}, oauth.ErrStore
+	}
+	r.routes.Lock()
+	defer r.routes.Unlock()
+	r.mu.Lock()
+	u := r.pool[server.ID]
+	r.mu.Unlock()
+	session := lib.OAuthSession(server)
+	if session == nil {
+		return oauth.LogoutResult{}, oauth.ErrLogin
+	}
+	if u == nil || u.server.OAuth != server.OAuth || u.server.Link.(definition.HTTP).URL != server.Link.(definition.HTTP).URL {
+		return session.Logout(ctx)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	result, err := session.Logout(ctx)
+	if err != nil {
+		return result, err
+	}
+	r.mu.Lock()
+	u.tools = nil
+	r.notify()
+	r.mu.Unlock()
+	u.stopTimer()
+	if u.session != nil {
+		// Close 返回后同时核对会话终态。清理异常不得把旧连接留给下一次授权。
+		err = u.session.Close()
+		if err == nil && !u.exited() {
+			err = errors.New("无法确认上游连接已关闭")
+		}
+		u.session = nil
+	}
+	return result, err
+}
+
 func (r *router) Reload(s mcp.Snapshot) {
 	if !s.Route.On {
 		r.Stop()
@@ -255,11 +296,15 @@ func released(err error) error {
 	return err
 }
 
-func (u *upstream) close() error {
+func (u *upstream) stopTimer() {
 	if u.timer != nil {
 		u.timer.Stop()
 		u.timer = nil
 	}
+}
+
+func (u *upstream) close() error {
+	u.stopTimer()
 	if u.session == nil {
 		return nil
 	}
@@ -269,10 +314,7 @@ func (u *upstream) close() error {
 }
 
 func (r *router) arm(u *upstream) {
-	if u.timer != nil {
-		u.timer.Stop()
-		u.timer = nil
-	}
+	u.stopTimer()
 	r.mu.Lock()
 	keep := u.server.KeepAlive
 	r.mu.Unlock()

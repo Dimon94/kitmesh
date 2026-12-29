@@ -127,3 +127,8 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 - `library/library.go` 把核对结果放入 `library.go` 的 `Snapshot.RouteHosts`，不写进登记。连接集合只表示意图。`router/router.go` 与核对逻辑共用 `RoutePrefix`。面板用 Controller 管理实际监听，读取和保存分别接入 `library.New` 与 `library.NewWithRouter`。
 - `library.go` 的 `Change.ConfirmedDisconnect` 只适用于用户确认断开的一个已连接宿主。`library/route.go` 仅为本次交付传递确认。`projection/route.go` 与 `projection/projection.go` 仍核对回执、原件和受管入口，以当前文件为替换基线，保留无关字段。普通写入、刷新与恢复原件仍要求整份文件匹配。
 - `router.NewWithContext` 由 Controller 持有取消权。退出先取消预加载和在途请求，排队交付仍能取得监听地址，最后由 Stop 释放端口。仅端口占用返回 `PortInUse`。
+
+## HTTP OAuth 退出
+
+- `library.go` 的 `Router.Logout(ctx, server)` 按服务器 ID、HTTP 地址和 Client ID 匹配授权目标。未挂载或已改源时只退出原授权。返回值 `LocalCleared` 表示本机凭据是否已清除，错误单独表示退出或连接清理失败。
+- `router/router.go` 与重载串行交接。匹配的上游在自身锁内退出、清空工具、停止空闲计时、关闭连接并检查 `Done`。重登后的请求重新建连，其他服务器及监听不变。`router/oauth_test.go` 的 `TestOAuthSharedRoute` 和 `TestLogoutHandoff` 验证退出、重载、重登交错与未确认释放。

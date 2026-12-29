@@ -17,3 +17,8 @@
 - `keychain_darwin.go` 通过 Security.framework 在指定钥匙串按授权目标读写通用密码。Replace 原子更新 JSON，零值删除。禁止弹窗，锁定或拒绝返回 ErrStore。`keychain_darwin_test.go` 用 SecKeychainCreate 创建临时钥匙串，显式限定读写范围，结束时删除。
 - `keychain_stub.go` 用于非 macOS 或关闭 cgo 的构建。读写均包装 ErrStore，不落明文。`keychain_stub_test.go` 可在临时 HOME 下用 `CGO_ENABLED=0 go test ./internal/mcp/oauth -run TestUnavailableStore` 运行。
 - `session.go` 的 RevokeAndClear 在同一把刷新锁内先尝试远端撤销，再删除全部凭据。删服和改源使用此入口。Logout 仍保留自有客户端。`discovery.go` 的超限错误可通过 errors.Is 匹配 ErrProtocol。
+
+## 本机登录状态
+
+- `session.go` 的 `Session.LocalStatus` 只加载一次本地原子记录。返回未登录、已退出并保留自有客户端、本地已登录或本地令牌已过期。读取失败返回零值和 `ErrStore`。不返回配置或凭据，不联网、不续期、不写入。远端是否接受授权由实际请求判断。
+- `login_test.go` 的 `TestLocalStatus` 用合成凭据、请求计数和写入计数验证本地读回、两类退出与存储错误。

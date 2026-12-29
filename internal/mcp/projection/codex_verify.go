@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -101,8 +102,21 @@ func queryCodex(key string, link definition.Stdio) string {
 	return ""
 }
 
-// matches 逐项比较名称、启用、禁用原因、传输、命令、参数与同名引用。
-// 省略参数等同空数组；保留顺序、空格和空串。其他字段必须为空。
+// 两次读回共用必需字段。未启用的环境映射和禁用原因也必须显式为 null。
+type codexStatus struct {
+	Name           string  `json:"name"`
+	Enabled        bool    `json:"enabled"`
+	DisabledReason *string `json:"disabled_reason"`
+}
+
+type codexTransport struct {
+	Type    string            `json:"type"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+	EnvVars []string          `json:"env_vars"`
+}
+
 func matches(row map[string]json.RawMessage, key string, link definition.Stdio) bool {
 	var transport map[string]json.RawMessage
 	if json.Unmarshal(row["transport"], &transport) != nil {
@@ -113,36 +127,29 @@ func matches(row map[string]json.RawMessage, key string, link definition.Stdio) 
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	want := map[string]any{"name": key, "enabled": true, "type": "stdio", "command": link.Command, "args": append([]string{}, link.Args...), "env_vars": names}
-	for field, value := range want {
-		raw := row[field]
-		if field == "type" || field == "command" || field == "args" || field == "env_vars" {
-			raw = transport[field]
-		}
-		if field == "env_vars" && len(names) == 0 && isNull(raw) {
-			raw = []byte("[]")
-		}
-		var have any
-		if json.Unmarshal(raw, &have) != nil {
+	if len(names) == 0 && isNull(transport["env_vars"]) {
+		transport["env_vars"] = json.RawMessage("[]")
+	}
+	delete(row, "transport")
+	delete(row, "auth_status")
+	return matchesFields(row, codexStatus{Name: key, Enabled: true}) &&
+		matchesFields(transport, codexTransport{Type: "stdio", Command: link.Command, Args: append([]string{}, link.Args...), EnvVars: names})
+}
+
+// 按类型逐字段核对。未支持的行为字段只允许空值。
+func matchesFields(fields map[string]json.RawMessage, want any) bool {
+	expected := reflect.ValueOf(want)
+	for i := 0; i < expected.NumField(); i++ {
+		name := expected.Type().Field(i).Tag.Get("json")
+		raw, ok := fields[name]
+		var value any
+		if !ok || json.Unmarshal(raw, &value) != nil || !equalJSON(value, expected.Field(i).Interface()) {
 			return false
 		}
-		expected, _ := json.Marshal(value)
-		var normalized any
-		json.Unmarshal(expected, &normalized)
-		if !equalJSON(have, normalized) {
-			return false
-		}
+		delete(fields, name)
 	}
-	if _, ok := row["disabled_reason"]; !ok || !isNull(row["disabled_reason"]) {
-		return false
-	}
-	for field, value := range row {
-		if !slices.Contains([]string{"name", "enabled", "transport", "auth_status"}, field) && !isNull(value) {
-			return false
-		}
-	}
-	for field, value := range transport {
-		if !slices.Contains([]string{"type", "command", "args", "env_vars"}, field) && !isNull(value) {
+	for _, value := range fields {
+		if !isNull(value) {
 			return false
 		}
 	}

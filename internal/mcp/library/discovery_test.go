@@ -37,7 +37,7 @@ func newScan(t *testing.T) *scan {
 	must(t, err)
 	root := t.TempDir()
 	s := &scan{loc: personal.Locations{Home: filepath.Join(root, "home"), ConfigDir: filepath.Join(root, "app")}, root: root, files: map[string][]byte{}}
-	s.sentinel = filepath.Join(root, "echo server.sh")
+	s.sentinel = filepath.Join(root, "echo server")
 	bin := filepath.Join(root, "bin")
 	for _, dir := range []string{s.loc.Home, s.loc.ConfigDir, bin} {
 		must(t, os.MkdirAll(dir, 0o700))
@@ -45,18 +45,21 @@ func newScan(t *testing.T) *scan {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-agent"))
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	s.write(t, s.sentinel, "#!/bin/sh\ntouch "+filepath.Join(root, "started")+"\n")
-	must(t, os.Chmod(s.sentinel, 0o700))
 	// 沙箱只放行 Codex 本体，脚本解释器会被拒绝，假 Codex 编译成独立二进制。
 	src := filepath.Join(root, "fake", "main.go")
 	s.write(t, src, fmt.Sprintf(`package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) != "codex" {
+		os.WriteFile(filepath.Join(filepath.Dir(os.Args[0]), "started"), nil, 0600)
+		return
+	}
 	call := strings.Join(os.Args[1:], " ")
 	log, _ := os.OpenFile(%q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	log.WriteString(call + "\n")
@@ -74,6 +77,7 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("构建假 Codex 失败: %v\n%s", err, out)
 	}
+	must(t, os.Link(filepath.Join(bin, "codex"), s.sentinel))
 	s.codex(t, "codex-cli 0.180.0", `["--mode",""]`)
 	return s
 }

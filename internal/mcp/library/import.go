@@ -93,6 +93,14 @@ func (l *library) Import(g mcp.ConfirmedGroup) (mcp.ImportResult, error) {
 	if f := l.store(db); f != nil {
 		return rejected(f)
 	}
+	// 锁内读回整条登记，新增字段也必须原样落盘。
+	stored, f := l.load()
+	if f != nil {
+		return rejected(f)
+	}
+	if !reflect.DeepEqual(stored.find(rec.Server.ID), rec) {
+		return rejected(&mcp.Failure{Code: mcp.ReadFailed, Reason: "写入后的登记与确认内容不一致。", Remedy: "请重新加载资源库并核对登记。"})
+	}
 	return mcp.ImportResult{Status: mcp.Created, ServerID: rec.Server.ID}, nil
 }
 

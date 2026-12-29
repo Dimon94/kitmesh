@@ -7,10 +7,14 @@ package projection
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/macho"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -104,7 +108,7 @@ func (p *projection) digest(key string, content []byte) string {
 // tomlEntry 只接受 command、args、env_vars 与 enabled。其他字段影响行为或无法往返，整行只读。
 func (p *projection) tomlEntry(key string, server *tomlServer) mcp.PersonalEntry {
 	content := server.fields.canonical()
-	entry := mcp.PersonalEntry{Key: key, Enabled: true, Origin: mcp.DirectPersonal, Digest: p.digest(key, content)}
+	entry := mcp.PersonalEntry{Key: key, Enabled: true, Origin: mcp.UnknownSource, Digest: p.digest(key, content)}
 	if !server.table {
 		entry.Problem = unverifiedSource(p.location(key), "入口不是独立的服务器表。")
 		return entry
@@ -151,7 +155,7 @@ func (p *projection) tomlEntry(key string, server *tomlServer) mcp.PersonalEntry
 
 // jsonEntry 把原对象交给 definition.Parse 还原。启停字段不属于定义，单独读取。
 func (p *projection) jsonEntry(key string, raw json.RawMessage) mcp.PersonalEntry {
-	entry := mcp.PersonalEntry{Key: key, Enabled: true, Origin: mcp.DirectPersonal, Digest: p.digest(key, raw)}
+	entry := mcp.PersonalEntry{Key: key, Enabled: true, Origin: mcp.UnknownSource, Digest: p.digest(key, raw)}
 	fields, ok := parseObject(raw)
 	if !ok {
 		entry.Problem = unverifiedSource(p.location(key), "入口不是 JSON 对象。")
@@ -199,11 +203,14 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 	if entry.Origin == mcp.PluginSource && entry.Problem == nil {
 		entry.Problem = unverifiedSource(p.location(entry.Key), "入口依赖插件运行时，声明由插件维护。")
 	}
-	if entry.Origin != mcp.DirectPersonal && entry.Problem == nil {
+	if entry.Origin == mcp.RoutedSource && entry.Problem == nil {
 		entry.Problem = unverifiedSource(p.location(entry.Key), "入口经代理或外部管理器加载，来源待核对。")
 	}
 	if reason := unsafeText(def); reason != "" && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: reason, Remedy: "请在宿主中改用受支持的 ${VAR} 引用后重新扫描。"}
+	}
+	if entry.Origin == mcp.UnknownSource && entry.Problem == nil {
+		entry.Problem = unverifiedSource(p.location(entry.Key), "无法核实直接启动的程序，来源待核对。")
 	}
 	if !entry.Enabled && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: "已停用，保留在原处。", Remedy: "在宿主中启用后重新扫描。"}
@@ -211,8 +218,8 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 }
 
 // 已知代理启动器转发到别处，插件目录变量依赖插件运行时。两者都不能当作个人直连。
-var router = regexp.MustCompile(`(^|[^[:alnum:]_-])(mcp-remote|supergateway|mcp-proxy)($|[^[:alnum:]_-])`)
-var shells = []string{"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"}
+var router = regexp.MustCompile(`(^|[^[:alnum:]_-])(mcp[-_]remote|supergateway|mcp[-_]proxy)($|[^[:alnum:]_-])`)
+var mode = regexp.MustCompile(`^[a-z]?$`)
 var pluginVariables = []string{"${CLAUDE_PLUGIN_ROOT}", "${extensionPath}"}
 
 func origin(def definition.Definition) mcp.SourceOrigin {
@@ -231,20 +238,39 @@ func origin(def definition.Definition) mcp.SourceOrigin {
 			return mcp.RoutedSource
 		}
 	}
-	// 包装器可在运行时拼接命令，列举结果无法证明最终入口。
-	if slices.Contains(shells, strings.ToLower(filepath.Base(link.Command))) {
+	// 只认明确的本地绝对路径和不携带其他启动目标的参数。裸命令依赖 PATH。
+	if !directArgs(link.Args) || !nativeCommand(link.Command) {
 		return mcp.UnknownSource
 	}
 	return mcp.DirectPersonal
 }
 
-// 凭据形状的参数词与已知令牌前缀。命中即无法证明安全，只读。
-var secretWords = []string{"token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "bearer", "credential"}
-var secretPrefixes = []string{"sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-"}
+// 只读本地可执行文件的 Mach-O 头，不启动它。脚本即使没有扩展名也不能证明最终程序。
+func nativeCommand(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "$%?#") {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	var header [16]byte
+	_, err = io.ReadFull(file, header[:])
+	return err == nil && binary.LittleEndian.Uint32(header[:]) == macho.Magic64 &&
+		macho.Type(binary.LittleEndian.Uint32(header[12:])) == macho.TypeExec
+}
 
-// unsafeText 判定定义中无法证明不含凭据的文本，返回只读原因，不返回原值。
-// 环境变量与请求头只接受完整 ${VAR} 引用（请求头另允许认证方案前缀）。
-// 参数不经宿主展开，任何模板写法或凭据形状都只读。地址带用户信息或查询串只读。
+// 仅保留无参数或已核实的模式参数。模式值可为空或单个小写字母，不能承载自由文本。
+func directArgs(args []string) bool {
+	return len(args) == 0 || len(args) == 2 && args[0] == "--mode" && mode.MatchString(args[1])
+}
+
+// unsafeText 只返回固定的只读原因，不返回原值。
 func unsafeText(def definition.Definition) string {
 	switch link := def.Link.(type) {
 	case definition.Stdio:
@@ -253,18 +279,13 @@ func unsafeText(def definition.Definition) string {
 				return "环境变量含明文值，无法证明不含凭据。"
 			}
 		}
-		for _, arg := range append([]string{link.Command}, link.Args...) {
-			if strings.Contains(arg, "://") && strings.ContainsAny(arg, "@?#") {
-				return "启动内容中的地址可能含凭据。"
-			}
-			lower := strings.ToLower(arg)
-			if strings.Contains(arg, "$") || strings.Contains(arg, "{{") || strings.Count(arg, "%") >= 2 {
+		for _, arg := range link.Args {
+			if strings.ContainsAny(arg, "${}%") {
 				return "命令参数含宿主不展开的模板，无法保全。"
 			}
-			if slices.ContainsFunc(secretWords, func(w string) bool { return strings.Contains(lower, w) }) ||
-				slices.ContainsFunc(secretPrefixes, func(p string) bool { return strings.HasPrefix(lower, p) }) {
-				return "命令参数可能含凭据。"
-			}
+		}
+		if !directArgs(link.Args) {
+			return "命令参数可能含凭据。"
 		}
 	case definition.HTTP:
 		return remoteUnsafe(link.URL, link.Headers)

@@ -745,7 +745,7 @@ func TestImportBindsScan(t *testing.T) {
 		s.codexTable(t, `["--mode",""]`, "")
 		first, _ := s.discovery()
 		id := rows(first.Sources(allHosts))["local-echo"].Selection
-		args := `["changed",""]`
+		args := `["--mode","x"]`
 		s.codexTable(t, args, "")
 		s.codex(t, "codex-cli 0.180.0", args)
 		d, lib := s.discovery()
@@ -793,4 +793,93 @@ func TestImportIsolatesUnrelatedDrift(t *testing.T) {
 		t.Fatal("无关组未登记")
 	}
 	s.untouched(t, s.registry(t))
+}
+
+func checkRejectedSource(t *testing.T, s *scan) mcp.SourceRow {
+	t.Helper()
+	d, lib := s.discovery()
+	r := rows(d.Sources(allHosts))["local-echo"]
+	res, err := confirmAndImport(d, lib, r.Selection)
+	if r.Capability != mcp.ReadOnlySource || r.Selection != "" || reason(r).Code != mcp.SourceUnverified ||
+		err == nil || res.Status != mcp.Rejected || res.ServerID != "" {
+		t.Fatalf("缺证入口未拒绝：%s，提交结果 %s", r.Capability, res.Status)
+	}
+	s.untouched(t, nil)
+	return r
+}
+
+func TestDiscoveryRejectsUnprovenArguments(t *testing.T) {
+	for name, args := range map[string]string{
+		"分离值":   `["--key","synthetic"]`,
+		"内联值":   `["--custom=synthetic"]`,
+		"认证头":   `["--header","Authorization: Basic synthetic"]`,
+		"无协议地址": `["example.invalid/mcp?key=synthetic"]`,
+		"路径":    `["https://example.invalid/s/synthetic/mcp"]`,
+		"模板":    `["{env:ROOT}/synthetic"]`,
+		"位置参数":  `["synthetic"]`,
+		"未知模式值": `["--mode","synthetic"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScan(t)
+			s.codexTable(t, args, "")
+			s.codex(t, "codex-cli 0.180.0", args)
+			r := checkRejectedSource(t, s)
+			if len(s.calls(t)) != 0 || !strings.Contains(reason(r).Remedy, "${VAR}") {
+				t.Fatal("未在查询前拒绝并提示使用引用")
+			}
+		})
+	}
+}
+
+func TestDiscoveryClassifiesIndirectLaunch(t *testing.T) {
+	for _, c := range []struct {
+		command, args string
+		origin        mcp.SourceOrigin
+	}{
+		{"env", `["sh","-c","run-service"]`, mcp.UnknownSource},
+		{"/usr/bin/env", `["bash","-lc","run-service"]`, mcp.UnknownSource},
+		{"tcsh", `["-c","run-service"]`, mcp.UnknownSource},
+		{"npx", `["-c","run-service"]`, mcp.UnknownSource},
+		{"node", `["-e","run()"]`, mcp.UnknownSource},
+		{"python3", `["-m","mcp_proxy"]`, mcp.RoutedSource},
+		{"unknown-runner", `["--mode",""]`, mcp.UnknownSource},
+	} {
+		t.Run(filepath.Base(c.command), func(t *testing.T) {
+			s := newScan(t)
+			s.sentinel = c.command
+			s.codexTable(t, c.args, "")
+			s.codex(t, "codex-cli 0.180.0", c.args)
+			r := checkRejectedSource(t, s)
+			if len(s.calls(t)) != 0 || r.Sources[0].Origin != c.origin {
+				t.Fatal("间接启动来源误判或进入查询")
+			}
+		})
+	}
+}
+
+func TestDiscoveryRequiresExplicitNullEnv(t *testing.T) {
+	for _, file := range []string{"list.json", "get.json"} {
+		t.Run(file, func(t *testing.T) {
+			s := newScan(t)
+			s.codexTable(t, `["--mode",""]`, "")
+			path := filepath.Join(s.root, file)
+			raw, err := os.ReadFile(path)
+			must(t, err)
+			s.write(t, path, strings.Replace(string(raw), `"env":null,`, "", 1))
+			checkRejectedSource(t, s)
+		})
+	}
+}
+
+func TestDiscoveryRejectsWrapperScript(t *testing.T) {
+	s := newScan(t)
+	s.sentinel = filepath.Join(s.root, "launcher")
+	s.write(t, s.sentinel, "#!/bin/sh\nexec other-server\n")
+	must(t, os.Chmod(s.sentinel, 0700))
+	s.codexTable(t, `["--mode",""]`, "")
+	s.codex(t, "codex-cli 0.180.0", `["--mode",""]`)
+	r := checkRejectedSource(t, s)
+	if r.Sources[0].Origin != mcp.UnknownSource || len(s.calls(t)) != 0 {
+		t.Fatal("包装脚本被当作直连或进入查询")
+	}
 }

@@ -60,7 +60,7 @@ func resultBanner(b banner) {
 			s.Radius(9), s.Background(b.color.Alpha(0.12)), s.BorderWidth(1), s.BorderColor(b.color.Alpha(0.3))).
 			Children(func() {
 				symbol(b.icon, 15).Style(s.TextColor(b.color))
-				ui.Text(b.message).Role(ui.RoleStatus).Style(s.Grow(1), s.FontSize(12))
+				ui.Text(b.message).Role(ui.RoleStatus).Style(s.Grow(1), s.FontSize(12), s.LetterSpacing(0.1))
 				if b.dismiss != nil {
 					ui.ButtonBase().Key("dismiss").Label("关闭").Style(s.Width(20), s.Height(24)).OnClick(b.dismiss).Children(func() { symbol("x", 16).Style(s.TextColor(s.Palette.Text)) })
 				}

@@ -167,10 +167,13 @@ func segmented(v segments) {
 						if active.Get() {
 							bg, fg = t.Accent, t.AccentText
 						} else {
-							bg = t.Text.Alpha(0.16)
+							bg = t.Text.Alpha(0.17)
+							if t.Dark {
+								bg = t.Text.Alpha(0.14)
+							}
 						}
 					}
-					return s.Of(s.Background(bg), s.TextColor(fg), s.FontWeight(s.Semibold))
+					return s.Of(s.Background(bg), s.TextColor(fg), s.FontWeight(s.Medium), s.When(v.accent, s.FontWeight(s.Regular)))
 				})).Children(func() { ui.Text(label).Style(s.When(v.accent, s.FontSize(13))) })
 		}
 	})

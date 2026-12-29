@@ -17,15 +17,16 @@ var assets embed.FS
 func setTheme() {
 	light, dark := *ui.LightTheme(), *ui.DarkTheme()
 	light.Background, light.Surface, light.SurfaceHover = s.Hex("#ffffff"), s.Hex("#fafafa"), s.RGBA(0, 0, 0, 20.0/255)
-	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1b1b1d"), s.Hex("#222225"), s.RGBA(255, 255, 255, 30.0/255)
-	light.Text, light.TextMuted, light.Border = s.Hex("#161616"), s.Hex("#777777"), s.RGBA(0, 0, 0, 31.0/255)
+	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1a1a1b"), s.Hex("#1f1f21"), s.RGBA(255, 255, 255, 30.0/255)
+	light.Text, light.TextMuted, light.Border = s.Hex("#272727"), s.Hex("#777777"), s.RGBA(0, 0, 0, 31.0/255)
 	dark.Text, dark.TextMuted, dark.Border = s.Hex("#f2f2f2"), s.Hex("#aaaaac"), s.RGBA(255, 255, 255, 33.0/255)
-	light.AccentText, dark.AccentText = light.Background, light.Text
+	light.AccentText, dark.AccentText = light.Background, s.Hex("#161616")
 	for _, t := range []*ui.Theme{&light, &dark} {
 		t.Accent, t.Focus = t.Text, t.Text
 		t.FontSize = 13
-		t.Font = "PingFang SC, Microsoft YaHei, Noto Sans CJK SC"
+		t.Font = "Helvetica Neue, PingFang SC, Microsoft YaHei, Noto Sans CJK SC"
 	}
+	light.Accent = s.Hex("#161616")
 	ui.Current().SetThemes(&light, &dark)
 }
 
@@ -40,7 +41,7 @@ func tone(light, dark s.Color) func() s.Color {
 }
 
 func inset() func() s.Color { return tone(s.RGBA(0, 0, 0, 13.0/255), s.RGBA(255, 255, 255, 20.0/255)) }
-func pop() func() s.Color   { return tone(s.Hex("#ffffff"), s.Hex("#2c2c30")) }
+func pop() func() s.Color   { return tone(s.Hex("#ffffff"), s.Hex("#27272a")) }
 func hairline() {
 	scale := ui.Current().Scale()
 	ui.Box().Style(s.Height(func() float32 { return 1 / scale.Get() }), s.Background(s.Palette.Border), s.NoShrink(true))
@@ -49,7 +50,7 @@ func hairline() {
 func pill(label string, primary bool) ui.Element {
 	return ui.ButtonBase().Style(
 		s.Height(26), s.Padding(0, 11),
-		s.Radius(7), s.Background(inset()), s.FontWeight(s.Medium), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(primary, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))).
+		s.Radius(7), s.Background(inset()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(primary, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))).
 		Children(func() { ui.Text(label) })
 }
 
@@ -90,12 +91,12 @@ func logo(name string, off, negative bool) *ui.Bitmap {
 		for y := 0; y < dst.Bounds().Dy(); y++ {
 			for x := 0; x < dst.Bounds().Dx(); x++ {
 				pixel := src.At(x, y)
-				v := color.GrayModel.Convert(pixel).(color.Gray).Y
+				rgb := color.NRGBAModel.Convert(pixel).(color.NRGBA)
+				v := uint8((2126*int(rgb.R) + 7152*int(rgb.G) + 722*int(rgb.B)) / 10000)
 				if negative {
-					v = 235
+					v = 255
 				}
-				_, _, _, a := pixel.RGBA()
-				dst.SetNRGBA(x, y, color.NRGBA{v, v, v, uint8(a >> 8)})
+				dst.SetNRGBA(x, y, color.NRGBA{v, v, v, rgb.A})
 			}
 		}
 		src = dst

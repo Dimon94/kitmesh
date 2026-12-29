@@ -84,14 +84,22 @@ func (v *listRow) controls(rows []member, edit editExposure) {
 	if len(active) > 1 {
 		v.level = "各不相同"
 	}
-	if writable {
-		v.levels = levels(rows, "", edit)
-	}
+	v.levels = levels(rows, "", edit)
 }
 
-func levels(rows []member, host p.Host, edit editExposure) []action {
-	var choices []action
-	for _, l := range []p.ExposureLevel{p.Indexed, p.Direct, p.ManualOnly, p.Disabled} {
+var levelUsage = map[p.ExposureLevel]string{
+	p.Indexed:    "用到时 AI 自己找，平时几乎不占 token。适合大多数技能",
+	p.Direct:     "AI 每次启动都会看到。适合每次都要守的规矩",
+	p.ManualOnly: "只有你点名才用。适合要你来决定时机的事",
+	p.Disabled:   "不给 AI 用，随时可以恢复",
+}
+
+func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
+	var choices []levelChoice
+	if slices.ContainsFunc(rows, func(r member) bool { return r.original == nil }) {
+		rows = nil
+	}
+	for _, l := range []p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly, p.Disabled} {
 		var items []p.Selection
 		for _, r := range rows {
 			allOff := !slices.ContainsFunc(agents, func(h p.Host) bool { return r.level(h) != p.Disabled })
@@ -102,7 +110,7 @@ func levels(rows []member, host p.Host, edit editExposure) []action {
 				items = append(items, r.selection(h, l))
 			}
 		}
-		choice := action{title: levelNames[l]}
+		choice := levelChoice{title: levelNames[l], summary: levelUsage[l]}
 		if len(items) > 0 {
 			choice.run = func() { edit(items) }
 		}
@@ -121,9 +129,7 @@ func hostRows(a *app.App, r member, indent float32, edit editExposure) {
 				name := hostNames([]p.Host{h})
 				ui.Text(name).Style(s.Grow(1))
 				row := listRow{title: r.Name + " · " + name, level: levelNames[r.level(h)]}
-				if r.original != nil {
-					row.levels = levels([]member{r}, h, edit)
-				}
+				row.levels = levels([]member{r}, h, edit)
 				levelButton(row)
 			})
 		}

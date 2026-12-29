@@ -52,6 +52,24 @@ func TestRowExposure(t *testing.T) {
 					t.Fatal(level, err)
 				}
 			}
+			if tc.host == p.Codex {
+				click("更多 alpha")
+				for _, label := range []string{"移除", "使用位置"} {
+					item, ok := view.AccessNamed(label)
+					if !ok || !item.Disabled || item.Bounds.W == 0 {
+						t.Fatalf("%s 不可见或未禁用：%+v", label, item)
+					}
+					view.ClickAt(item.Bounds.Center())
+					view.Frame()
+					if _, ok := view.AccessNamed("查看内容"); !ok || a.Model().Reader != nil {
+						t.Fatalf("点击 %s 改变菜单或打开内容", label)
+					}
+					verify(p.Direct)
+					t.Logf("实点 %s，disabled=%v，菜单仍打开，登记与入口保留", label, item.Disabled)
+				}
+				view.Key(0, ui.KeyEscape)
+				view.Frame()
+			}
 			click("alpha 档位 常驻自动")
 			click("仅手动")
 			verify(p.Direct)

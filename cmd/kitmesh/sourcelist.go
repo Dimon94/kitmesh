@@ -28,7 +28,8 @@ type agentButton struct {
 
 type listRow struct {
 	key, title, detail, badge, level string
-	menu, levels                     []action
+	menu                             []action
+	levels                           []levelChoice
 	agents                           []agentButton
 	update                           bool
 	read                             func()
@@ -45,6 +46,7 @@ func sourceCard(v listCard) {
 	ui.Column().Style(card).Children(func() {
 		renderRow(v.header)
 		inlineExpansion(v.header.open, func() {
+			ui.Box().Style(s.Height(1))
 			v.body()
 			if v.footer != "" {
 				hairline()
@@ -77,8 +79,11 @@ func rowMenu(items []action) func(*ui.Menu) {
 
 func agentToggle(v agentButton) {
 	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(false).Style(s.Width(30), s.Height(30), s.Radius(8),
-		s.When(v.on || v.mixed, s.Background(pop()), s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
-		s.When(v.mixed, s.BorderColor(s.Palette.TextMuted)), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
+		s.Hover(s.Background(s.Palette.SurfaceHover)))
+	if v.mixed {
+		b.DrawOver(func(p *ui.Painter, r ui.Rect) { p.StrokeDashed(r, s.Palette.TextMuted, 8, 1) })
+	}
 	if v.toggle != nil {
 		b.OnClick(v.toggle)
 	}
@@ -99,18 +104,21 @@ func rowTitle(title, detail, badge string) {
 	if badge != "" {
 		ui.Box().Style(
 			s.Width(28), s.Height(28), s.Radius(7), s.Background(inset()), s.Align(s.Center), s.Justify(s.Center)).
-			Children(func() { ui.Text(badge).Style(s.TextColor(s.Palette.TextMuted), s.FontWeight(s.Semibold)) })
+			Children(func() { ui.Text(badge).Style(s.TextColor(s.Palette.TextMuted), s.FontWeight(s.Medium)) })
 	}
 	ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-		ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Height(16), s.MaxLines(1))
+		ui.Text(title).Style(s.FontSize(13), s.When(utf8.RuneCountInString(title) == len(title), s.LetterSpacing(0.44)), s.Translate(0, -0.5), s.FontWeight(s.Medium), s.Height(16), s.MaxLines(1))
 		if detail != "" {
-			ui.Text(detail).Style(muted, s.Height(15), s.MaxLines(1))
+			ui.Text(detail).Style(muted, s.Translate(0, -1), s.Height(15), s.MaxLines(1))
 		}
 	})
 }
 
 func renderRow(v listRow) {
 	left, height := 47, 46
+	if v.badge == "" && v.open == nil {
+		height = 45
+	}
 	if v.badge != "" {
 		left, height = 9, 50
 	}
@@ -292,7 +300,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 				})
 			case m.ActiveScope() == app.Projects:
 				ui.Column().Style(card, s.Padding(10), s.Gap(6)).Children(func() {
-					ui.Text("还没有找到项目技能").Style(s.FontSize(15), s.FontWeight(s.Semibold))
+					ui.Text("还没有找到项目技能").Style(s.FontSize(15), s.FontWeight(s.Medium))
 					ui.Text("用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。").Style(muted)
 				})
 			case m.Outcome == p.Complete:
@@ -369,8 +377,8 @@ func (v *listRow) actions(a *app.App, r member) {
 
 func welcome(a *app.App) {
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(480), s.AlignSelf(s.Center), s.Padding(96, 0, 0)).Children(func() {
-		ui.Text("还没有找到技能").Style(s.FontSize(20), s.Height(24), s.FontWeight(s.Bold))
-		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(s.Palette.TextMuted), s.Height(16), s.Margin(4, 0, 16))
+		ui.Text("还没有找到技能").Style(s.FontSize(20), s.Height(24), s.FontWeight(s.Semibold), s.LetterSpacing(-1), s.Translate(0, -2))
+		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(s.Palette.TextMuted), s.Height(16), s.LetterSpacing(-0.12), s.Margin(4, 0, 16))
 		ui.Row().Style(card, line, s.Gap(12), s.MinHeight(52), s.Padding(6, 9)).Children(func() {
 			rowTitle("添加技能", "链接或本机文件夹", "+")
 			addSourceButton(a, "添加", "empty-source")
@@ -378,12 +386,37 @@ func welcome(a *app.App) {
 	})
 }
 
+type levelChoice struct {
+	title, summary string
+	run            func()
+}
+
 func levelButton(v listRow) {
-	ui.ButtonBase().Label(v.title+" 档位 "+v.level).Disabled(len(v.levels) == 0).DimDisabled(false).PopoverMenuButton(rowMenu(v.levels)).Style(
+	open := ui.NewSignal(false)
+	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).OnClick(func() { open.Set(!open.Peek()) }).Style(
 		s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
 			ui.Text(v.level).Style(s.Grow(1), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
 			symbol("chevron-down", 13)
 		})
+
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#303030"))))
+		for _, choice := range v.levels {
+			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			if choice.run != nil {
+				b.OnClick(func() { open.Set(false); choice.run() })
+			}
+			b.Children(func() {
+				symbol("check", 14).Style(s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					ui.Text(choice.title).Style(s.FontWeight(s.Medium), s.Height(16))
+					ui.Text(choice.summary).Style(muted, s.LineHeight(1.15), s.LetterSpacing(0.1))
+				})
+			})
+		}
+		hairline()
+		ui.ButtonBase().Disabled(true).DimDisabled(false).Style(s.Padding(10, 8, 7, 28), s.Justify(s.Start)).Children(func() { ui.Text("四种用法怎么选？").Style(s.TextColor(s.Palette.TextMuted)) })
+	}, ui.Placement{Align: s.Center, Offset: 13})
 }

@@ -54,14 +54,19 @@ def exercise(process, stream, home, registry, scenario):
     def press(name):
         request("act", key=name, action="press")
 
+    def expect_search(count):
+        shown = expect(f"找到 {count} 个技能")
+        rows = [label for label in shown if label and "　" in label]
+        expected = ["book　撰写公告", "one　2 个技能", "release　整理提交记录"] if count else []
+        assert sorted(rows) == sorted(expected), rows
+
     def search(query, count):
         key("CmdOrCtrl+F")
         request("idle")
         key("CmdOrCtrl+A")
         request("input", events=[dict(type="text", text=query)])
         status = f"找到 {count} 个技能"
-        rows = {"release　整理提交记录", "book　撰写公告"}
-        assert len(rows.intersection(expect(status))) == count
+        expect_search(count)
         menu(status)
         assert lookup() == query
 
@@ -163,7 +168,7 @@ def exercise(process, stream, home, registry, scenario):
         if action == "minimize":
             capture("restored-reader")
     press("close")
-    expect("找到 2 个技能", "release　整理提交记录", "book　撰写公告")
+    expect_search(2)
     assert lookup() == "ReLeAsE"
     key("CmdOrCtrl+F")
     key("Escape")

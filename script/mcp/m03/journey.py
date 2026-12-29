@@ -162,10 +162,12 @@ def multiple(t, scene):
         ui.press("mcp-show-json")
         ui.fill(json=json.dumps(dict(name="demo", command="demo", args=[BLUE, ""], extra=extra)))
     ui.press("mcp-save")
-    ui.screen("两端已分配", "编辑 demo", "已分配给 2 个宿主")
+    controls = ui.screen("两端已分配", "编辑 demo")
     initial = state()
     require(set(initial["targets"]) == {"claude", "codex"}, "未写入两端个人入口")
     ident = initial["rows"][0]["ID"]
+    require(controls["mcp-assign-"+ident+"-claude"]["checked"] and controls["mcp-assign-"+ident+"-codex"]["checked"],
+            "两端分配状态未同步")
     ui.press("mcp-edit-"+ident)
     if scene == "S6":
         ui.fill(notes="只改备注")
@@ -175,7 +177,7 @@ def multiple(t, scene):
         row, = changed["rows"]
         require(changed["files"] == initial["files"] and row["Notes"] == "只改备注"
                 and row["Extra"] == {"extra": extra}, "备注触发写入或扩展丢失精度")
-        ui.press("mcp-enable-"+ident)
+        ui.toggle_enable(ident)
         paused = state()
         require(not paused["targets"], "暂停后仍有个人入口")
         ui.press("mcp-edit-"+ident)
@@ -226,7 +228,9 @@ def multiple(t, scene):
     ui.fill(url="http://127.0.0.1/mcp")
     ui.press("mcp-save")
     ui.reopen()
-    ui.screen("远程仅入库", "仅在资源库", "HTTP")
+    controls = ui.screen("远程仅入库", "远程地址 · HTTP")
+    require(not any(controls["mcp-assign-"+ident+"-"+h]["checked"] for h in ("claude", "codex", "pi", "antigravity")),
+            "远程仅入库不应选中任何宿主")
     after = state()
     row, = after["rows"]
     require(row["ID"] == ident and not row["Assignments"] and row["Type"] == "http"
@@ -271,7 +275,8 @@ def remote(t, scene):
                 ui.press("mcp-save")
                 ui.reopen()
                 ident = remote_state(t, ident)
-                ui.screen("重开-"+case, "编辑 echo", "已写入")
+                controls = ui.screen("重开-"+case, "编辑 echo")
+                require(controls["mcp-assign-"+ident+"-claude"]["checked"], "重开后未保持分配")
 
                 def verify():
                     require(len(endpoint.events()) == 1, "保存或重开提前连接了工具")

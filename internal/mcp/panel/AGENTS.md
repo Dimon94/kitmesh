@@ -8,8 +8,8 @@
 - `panel.go` 的 `New` 接收 Library。`Submit` 仅接受一项变更或处理动作，`Reload` 只读。
 - `view.go` 按 B1 紧凑卡片渲染每台服务器：首字母图标、名称、单行副标题（`本机命令` / `远程地址 · HTTP` / `远程地址 · SSE`，异常/暂停/待办紧跟 ` · <状态>`）、右侧 4 个宿主图标切换按钮（`mcp-assign-<id>-<host>`）与详情箭头（`mcp-edit-<id>`）。待办、行级冲突与上次写入恢复条仅在需要时展示。按稳定 ID 保留行，增删使用行过渡，搜索直接切换可见性。
 - `hosts.go` 按 Claude Code、Codex、Pi、Antigravity 顺序展示图标与配置读回。`icons/` 的宿主 PNG 按名称、灰度和反色组合只解码一次。四个 SVG 取自 repo://KitMesh/Assets.xcassets/ 的宿主标志。
-- `editor.go` 承载服务器详情与编辑：顶部提供暂停/启用开关（`mcp-enable-<id>`），内嵌按需连接测试与只读工具清单区块（复用 `run.Run`），新建态提供「从已有配置导入」入口（`import.go`，复用 `library.NewDiscovery` 与 `SourceLibrary.Import`）。保存编辑与确认移除都提交原登记。
-- `input.go` 用原生分段控件切换本地命令、HTTP 与旧版 SSE。表单内暂存两组字段，HTTP 与 SSE 共用地址和请求头。切换编辑方式交给 `definition.Convert`，只保留当前分支。校验失败将焦点移到原字段或 JSON 中的出错位置。
+- `editor.go` 承载服务器详情与编辑：顶部提供暂停/启用开关（`mcp-enable-<id>`），内嵌按需连接测试与只读工具清单区块（复用 `run.Run`），新建态提供「从已有配置导入」入口（`import.go`，复用 `library.NewDiscovery` 与 `SourceLibrary.Import`）。保存编辑与确认移除都提交原登记。校验失败时，表单恢复可用后将焦点移到出错字段一次。
+- `input.go` 用原生分段控件切换本地命令、HTTP 与旧版 SSE。表单内暂存两组字段，HTTP 与 SSE 共用地址和请求头。切换编辑方式交给 `definition.Convert`，只保留当前分支。校验失败时定位出错字段或 JSON 中的出错位置。
 - `lifecycle_test.go` 验证退出时排队写入落盘、拒绝新写入、等待期间的键盘焦点与读屏播报。
 - `motion_test.go` 用虚拟时间检查防闪烁、读屏状态、固定尺寸、切页提示、卸载回收及减少动态效果。
 - `async_test.go` 用受控时钟与隔离资源库验证写入顺序、切页、过期结果、输入保留及并发图标解码。

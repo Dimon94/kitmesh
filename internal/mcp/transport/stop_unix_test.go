@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +17,12 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 )
+
+// relayRounds 是 macOS 接力用例的重复轮数。旧实现只发一次 SIGKILL，
+// 可能漏掉 fork 间隙里的接力进程，单轮实测 20 次失败 5 次。
+// 重复 40 轮后实测（macOS arm64）：旧实现 b89691f 连跑 20/20 次失败，
+// 当前实现 20/20 次通过；单次 go test 约 10–16 秒。其他平台保持 1 轮。
+const relayRounds = 40
 
 const stopPeer = `
 import json, os, signal, subprocess, sys, time
@@ -55,46 +62,52 @@ func TestStdioShutdown(t *testing.T) {
 	}
 	for _, mode := range []string{"normal", "ignore", "pipe", "relay"} {
 		t.Run(mode, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "events")
-			d := definition.Definition{Name: mode, Link: definition.Stdio{Command: py, Args: []string{"-I", "-B", "-c", stopPeer, mode, path}}}
-			s, err := transport.Open(t.Context(), d, nil)
-			if err != nil {
-				t.Fatal(err)
+			rounds := 1
+			if runtime.GOOS == "darwin" && mode == "relay" {
+				rounds = relayRounds
 			}
-			result := make(chan error, 1)
-			go func() { result <- s.Close() }()
-			select {
-			case err := <-result:
+			for round := 1; round <= rounds; round++ {
+				path := filepath.Join(t.TempDir(), "events")
+				d := definition.Definition{Name: mode, Link: definition.Stdio{Command: py, Args: []string{"-I", "-B", "-c", stopPeer, mode, path}}}
+				s, err := transport.Open(t.Context(), d, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("关闭超时")
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "eof\n"
-			if mode == "ignore" {
-				want += "term\n"
-			}
-			if mode == "pipe" || mode == "relay" {
-				pid, err := strconv.Atoi(strings.Split(string(data), "\n")[0])
-				if err != nil || pid <= 1 {
+				result := make(chan error, 1)
+				go func() { result <- s.Close() }()
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatalf("第 %d 轮：%v", round, err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatalf("第 %d 轮：关闭超时", round)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if mode == "relay" && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
-					t.Fatal("接力派生的同组进程仍存活")
+				want := "eof\n"
+				if mode == "ignore" {
+					want += "term\n"
 				}
-				if mode == "pipe" && alive(pid) {
-					syscall.Kill(pid, syscall.SIGKILL)
-					t.Fatal("同组持管道进程仍存活")
+				if mode == "pipe" || mode == "relay" {
+					pid, err := strconv.Atoi(strings.Split(string(data), "\n")[0])
+					if err != nil || pid <= 1 {
+						t.Fatal(err)
+					}
+					if mode == "relay" && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+						t.Fatalf("第 %d 轮：接力派生的同组进程仍存活", round)
+					}
+					if mode == "pipe" && alive(pid) {
+						syscall.Kill(pid, syscall.SIGKILL)
+						t.Fatal("同组持管道进程仍存活")
+					}
+					want = strconv.Itoa(pid) + "\n" + want
 				}
-				want = strconv.Itoa(pid) + "\n" + want
-			}
-			if string(data) != want {
-				t.Fatalf("关闭事件 %q，期望 %q", data, want)
+				if string(data) != want {
+					t.Fatalf("第 %d 轮：关闭事件 %q，期望 %q", round, data, want)
+				}
 			}
 		})
 	}

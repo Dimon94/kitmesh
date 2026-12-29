@@ -23,6 +23,10 @@ func NewRoute(loc personal.Locations) mcp.RouteProjection { return New(loc).(pro
 func (hosts projections) SyncRoutes(s mcp.Snapshot, r mcp.Router) map[mcp.AgentHost]mcp.RouteGroup {
 	out := make(map[mcp.AgentHost]mcp.RouteGroup)
 	for h, p := range hosts {
+		if s.Route.Name == "" {
+			out[h] = mcp.RouteGroup{State: mcp.RouteUncertain, Problem: &mcp.Failure{Code: mcp.InvalidField, Field: "route", Reason: "共享路由名称为空。", Remedy: "填写路由名称后重试。"}}
+			continue
+		}
 		_, connect := s.Route.Connected[h]
 		endpoint := ""
 		if s.Route.On && connect {
@@ -70,6 +74,7 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string) (mcp.RouteState,
 			if endpoint == "" {
 				return mcp.RouteDisconnected, nil
 			}
+			active = false
 			target.Name = s.Route.Name
 		}
 	} else {

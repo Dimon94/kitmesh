@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 )
@@ -50,17 +52,19 @@ func awaitResponse(next func() ([]byte, error), id int64) (json.RawMessage, erro
 }
 
 type stdioWire struct {
-	cancel  context.CancelFunc
-	process *exec.Cmd
-	tree    *tree
-	box     *sandbox
-	input   io.WriteCloser
-	output  *bufio.Reader
-	exited  chan struct{}
-	ended   bool
+	cancel    context.CancelFunc
+	stop      func()
+	streamErr error
+	waited    bool
+	tree      *tree
+	box       *sandbox
+	input     io.WriteCloser
+	output    *bufio.Reader
+	exited    chan struct{}
+	ended     bool
 }
 
-// dialStdio 在独占目录中启动进程树。只继承执行路径、定义变量和隔离目录，不改动本进程环境。
+// dialStdio 在独占目录中启动会话。只继承执行路径、定义变量和隔离目录，不改动本进程环境。
 // 失败时返回已取得的资源，由 Open 统一回收。
 func dialStdio(step, owner context.Context, cancel context.CancelFunc, link definition.Stdio, values map[string]string) (*stdioWire, error) {
 	if err := step.Err(); err != nil {
@@ -80,11 +84,6 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 	for key, value := range values {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
-	// 在对端启动前绑定工作目录身份，回收时不再解析对端可改动的路径。
-	work, err := os.Stat(cmd.Dir)
-	if err != nil {
-		return w, err
-	}
 	prepareTree(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -98,13 +97,25 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 	if err := cmd.Start(); err != nil {
 		return w, err
 	}
-	w.process, w.input, w.output = cmd, in, bufio.NewReader(out)
-	w.tree, err = attachTree(cmd, work)
+	w.input, w.output = in, bufio.NewReader(out)
+	w.tree, err = attachTree(cmd)
+	w.stop = sync.OnceFunc(func() {
+		w.streamErr = errors.Join(in.Close(), out.Close())
+		go func() {
+			if w.tree != nil {
+				time.Sleep(stopGrace)
+				w.tree.stop()
+			}
+			_ = cmd.Wait()
+			w.waited = cmd.ProcessState != nil
+			close(w.exited)
+		}()
+	})
 	if err != nil {
 		_ = cmd.Process.Kill()
 		return w, err
 	}
-	context.AfterFunc(owner, w.tree.kill)
+	context.AfterFunc(owner, w.stop)
 	return w, nil
 }
 
@@ -123,40 +134,28 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	return awaitResponse(func() ([]byte, error) { return w.output.ReadBytes('\n') }, req.ID)
 }
 
-// 在关闭标准输入前捕获后代，避免对端收到 EOF 退出后丢失父子关系。
+// EOF 和 Unix 的 SIGTERM 各留一个宽限期，均计入 settleWindow。
+const stopGrace = 100 * time.Millisecond
+
+// 取消、超时和主动关闭共用一次管道关闭与后台回收。
 func (w *stdioWire) close() []release {
 	var releases []release
-	if w.process != nil {
-		if w.tree != nil {
-			w.tree.kill()
-		}
-		go func() {
-			// 退出码只说明直接子进程结束，进程树是否归零由 tree.gone 判定。
-			_ = w.process.Wait()
-			close(w.exited)
-		}()
-		releases = append(releases,
-			release{ResourceStream, func() bool {
-				err := w.input.Close()
-				return err == nil || errors.Is(err, os.ErrClosed)
-			}},
-			release{ResourceProcessTree, w.reap})
+	if w.stop != nil {
+		w.stop()
+		releases = append(releases, release{ResourceStream, func() bool { return w.streamErr == nil }}, release{ResourceProcessTree, w.reap})
 	} else {
 		w.ended = true
 	}
-	return append(releases, release{ResourceDirectory, func() bool {
-		return w.ended && os.RemoveAll(w.box.root) == nil
-	}})
+	return append(releases, release{ResourceDirectory, func() bool { return w.ended && os.RemoveAll(w.box.root) == nil }})
 }
 
-// reap 终止并确认进程树。直接子进程 Wait 返回且后代全部退出后才算释放。
 func (w *stdioWire) reap() bool {
-	if w.tree != nil {
-		w.tree.kill()
-	}
 	select {
 	case <-w.exited:
 	default:
+		return false
+	}
+	if !w.waited {
 		return false
 	}
 	if w.tree != nil {

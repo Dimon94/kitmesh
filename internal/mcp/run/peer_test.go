@@ -132,7 +132,7 @@ func TestM05RunPeerList(t *testing.T) {
 			if err := r.Start(run.Selection{Targets: []run.Target{target}}); err != nil {
 				t.Fatal(err)
 			}
-			<-r.Done()
+			done(t, r)
 			row := r.Rows()[0]
 			v := p.verdict(t)
 			if row.Phase != c.phase || len(row.Tools) != c.tools {
@@ -142,8 +142,11 @@ func TestM05RunPeerList(t *testing.T) {
 				t.Fatalf("对端记录到调用：%v", v.Readback)
 			}
 			// judge_list 依次核对握手、逐页游标与工具全集，最后才看释放事件；停在 release 说明列举完整一致。
-			// 当前传输关闭时不发 HTTP DELETE，stdio 进程树先于 EOF 通知被回收，端点因此记不到释放事件，
+			// HTTP 关闭时不发 DELETE，端点可能记不到释放事件，
 			// 释放改由 Run 的 Done 与传输清理凭据保证。
+			if c.sample == "stdio-round-1" && !v.Matched {
+				t.Fatalf("未收到标准输入关闭通知：%v", v.Events)
+			}
 			if c.phase == run.Passed && (v.Stage != "release" || !(v.Matched || *v.Failure == "incomplete")) {
 				t.Fatalf("对端未确认完整列举：%s %v", v.Stage, v.Events)
 			}

@@ -2,11 +2,7 @@
 
 package transport_test
 
-import (
-	"os/exec"
-
-	"golang.org/x/sys/windows"
-)
+import "golang.org/x/sys/windows"
 
 // alive 打开进程句柄并核对是否仍在运行。
 func alive(pid int) bool {
@@ -18,5 +14,3 @@ func alive(pid int) bool {
 	event, _ := windows.WaitForSingleObject(h, 0)
 	return event == uint32(windows.WAIT_TIMEOUT)
 }
-
-func detach(*exec.Cmd) {}

@@ -2,6 +2,8 @@
 
 M05-S1 至 S12 来自 #304 Testing Decisions。本表只冻结编号、Go 落点与对端夹具；业务断言归后续票，同号 MyGo 主窗旅程在 #305 共享接入后补齐。
 
+stdio 关闭先关标准输入，给服务端留出退出时间。Unix 只终止本次启动的进程组，Windows 只终止本次 Job Object。确认直接子进程已回收、组内无存活进程、管道和回收协程已结束后，才报告连接已关闭。超时保留清理凭据。已知限制：主动脱组或守护化的进程可能继续运行，KitMesh 不追踪或终止它们。
+
 复跑：
 
 - 签名与拒绝桩：`go test -v -run M05 ./internal/mcp/transport/ ./internal/mcp/run/ ./internal/app/`

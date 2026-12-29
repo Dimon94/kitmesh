@@ -3,14 +3,13 @@
 package transport
 
 import (
-	"os"
 	"os/exec"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// tree 以 Job Object 跟踪 stdio 会话的全部后代。句柄关闭时系统终止仍在作业内的进程。
+// tree 以 Job Object 管理 stdio 会话内的进程。句柄关闭时系统终止仍在作业内的进程。
 type tree struct{ job windows.Handle }
 
 // accounting 对应 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION。
@@ -23,7 +22,7 @@ type accounting struct {
 
 func prepareTree(*exec.Cmd) {}
 
-func attachTree(cmd *exec.Cmd, _ os.FileInfo) (*tree, error) {
+func attachTree(cmd *exec.Cmd) (*tree, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -47,7 +46,7 @@ func attachTree(cmd *exec.Cmd, _ os.FileInfo) (*tree, error) {
 	return &tree{job: job}, nil
 }
 
-func (t *tree) kill() {
+func (t *tree) stop() {
 	_ = windows.TerminateJobObject(t.job, 1)
 }
 

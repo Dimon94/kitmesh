@@ -1,7 +1,7 @@
 """M05 屏障对端：一个受控 stdio 目标，三类资源各由一个独立后代持有、各等一道屏障。
 
 用法：`barrier_peer.py peer <端口> <工作目录> <ID> <pass|fail>`。
-对端进程建独立目录，再派生三个脱离会话的后代：
+对端进程建独立目录，再派生三个同组后代：
 `stream` 向观察端开一条流，`dir` 负责删目录，`child` 只是延迟退出的后代。
 握手与分页各等一道屏障；收到停止（标准输入关闭）后对端立即退出，
 三个后代分别等 `stream`、`dir`、`child` 屏障才放手，模拟延迟后代、迟关的流和迟删的目录。
@@ -63,7 +63,7 @@ def peer(port, work, item, outcome):
     (work / "dirs" / item).mkdir()
     for role in ("child", "stream", "dir"):
         subprocess.Popen([sys.executable, "-I", "-B", __file__, role, str(port), str(work), item],
-                         stdin=subprocess.DEVNULL, start_new_session=True)
+                         stdin=subprocess.DEVNULL)
     while not ((work / "children" / item).exists() and (work / "streams" / item).exists()):
         time.sleep(0.005)
     stop = Event()

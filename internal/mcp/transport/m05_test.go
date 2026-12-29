@@ -46,9 +46,6 @@ func TestM05Child(t *testing.T) {
 	out, toolName := args[len(args)-2], args[len(args)-1]
 	grandchild := exec.Command(os.Args[0], "-test.run=^TestM05Child$")
 	grandchild.Env = append(os.Environ(), "M05_MODE=sleep")
-	if mode == "detach" {
-		detach(grandchild)
-	}
 	if err := grandchild.Start(); err != nil {
 		os.Exit(5)
 	}
@@ -63,7 +60,6 @@ func TestM05Child(t *testing.T) {
 		r.Locked = filepath.Join(dir, "locked")
 		_ = os.Mkdir(r.Locked, 0o700)
 		_ = os.WriteFile(filepath.Join(r.Locked, "held"), []byte("x"), 0o600)
-		_ = os.Chmod(filepath.Join(r.Locked, "held"), 0o400)
 		_ = os.Chmod(r.Locked, 0o500)
 	}
 	raw, _ := json.Marshal(r)
@@ -86,7 +82,7 @@ func TestM05Child(t *testing.T) {
 			fmt.Println(reply(req.ID, `{"tools":[]}`))
 		}
 	}
-	// 标准输入关闭后仍不退出，证明释放靠进程树终止而非对端自愿退出。
+	// 标准输入关闭后仍不退出，证明释放靠进程组终止而非对端自愿退出。
 	time.Sleep(time.Hour)
 }
 
@@ -120,7 +116,7 @@ func readReport(t *testing.T, out string) report {
 	}
 }
 
-// assertReleased 核对进程树和隔离目录均已归零，且未发生工具调用。
+// assertReleased 核对进程组和隔离目录均已归零，且未发生工具调用。
 func assertReleased(t *testing.T, r report, out string) {
 	t.Helper()
 	for _, pid := range []int{r.PID, r.Grandchild} {
@@ -229,9 +225,6 @@ func TestM05S6CancelStdio(t *testing.T) {
 func unlock(t *testing.T, r report) {
 	t.Helper()
 	if err := os.Chmod(r.Locked, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Join(r.Locked, "held"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

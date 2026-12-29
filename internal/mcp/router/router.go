@@ -22,7 +22,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
-const prefix = "/mcp/kitmesh/route/"
+const prefix = mcp.RoutePrefix
 
 var hosts = []mcp.AgentHost{personal.Claude, personal.Codex, personal.Pi, personal.Antigravity}
 var _ mcp.NewRouter = New
@@ -33,11 +33,13 @@ type client struct {
 }
 
 type router struct {
+	owner     context.Context
 	library   mcp.Library
 	open      transport.Opener
 	idle      time.Duration
 	lifecycle sync.Mutex
 	http      *http.Server
+	serveDone chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
 
@@ -54,7 +56,12 @@ type router struct {
 }
 
 func New(l mcp.Library, open transport.Opener) mcp.Router {
-	return &router{library: l, open: open, idle: 10 * time.Minute}
+	return NewWithContext(context.Background(), l, open)
+}
+
+// NewWithContext 允许退出时先取消预加载和上游请求，保留监听地址直到排队交付完成。
+func NewWithContext(owner context.Context, l mcp.Library, open transport.Opener) mcp.Router {
+	return &router{owner: owner, library: l, open: open, idle: 10 * time.Minute}
 }
 
 func (r *router) Start(settings mcp.RouteSettings) error {
@@ -74,7 +81,7 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	// Windows 的 bind 返回 Winsock 错误码，与 syscall.EADDRINUSE 不同。
 	const wsaAddrInUse = syscall.Errno(10048)
 	if errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse) {
-		return fmt.Errorf("共享入口不可用：端口 %d 已被占用，请释放后重试。", settings.Port)
+		return &mcp.Failure{Code: mcp.PortInUse, Reason: fmt.Sprintf("共享入口不可用：端口 %d 已被占用，请释放后重试。", settings.Port)}
 	}
 	if err != nil {
 		return fmt.Errorf("路由端口不可用，请释放端口后重试。%w", err)
@@ -88,7 +95,7 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	defer r.routes.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.ctx, r.cancel = context.WithCancel(r.owner)
 	r.addr = addr
 	r.pool = make(map[string]*upstream)
 	r.clients = make(map[string]*client)
@@ -98,7 +105,11 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	r.reload(snap)
 	owner := r.ctx
 	r.http = &http.Server{Handler: Guard(http.HandlerFunc(r.serve)), BaseContext: func(net.Listener) context.Context { return owner }}
-	go r.http.Serve(ln)
+	r.serveDone = make(chan struct{})
+	go func() {
+		defer close(r.serveDone)
+		r.http.Serve(ln)
+	}()
 	return nil
 }
 
@@ -119,6 +130,8 @@ func (r *router) Stop() error {
 	}
 	r.cancel()
 	err := r.http.Close()
+	// 立即退出时 Close 可能先于 Serve 登记监听器。等 Serve 交还端口后才完成停止。
+	<-r.serveDone
 	r.http = nil
 	r.routes.Lock()
 	defer r.routes.Unlock()

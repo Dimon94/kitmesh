@@ -43,9 +43,11 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	input := ui.NewSignalFunc(initial, nil)
 	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
 	enabledSig := ui.NewSignal(server.Enabled)
+	directSig := ui.NewSignal(server.Direct)
 
 	saveWait := v.waitSlot(ui.NewSignal(false))
 	pauseWait := v.waitSlot(ui.NewSignal(false))
+	directWait := v.waitSlot(ui.NewSignal(false))
 	closeAfterSave := false
 	ui.Watch(saveWait.visible.Get, func(on, _ bool) {
 		if !on && closeAfterSave && v.editing.Peek() == entry {
@@ -53,13 +55,15 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		}
 	})
 	submit := func(change mcp.Change) {
-		if pauseWait.visible.Peek() || saveWait.visible.Peek() {
+		if pauseWait.visible.Peek() || saveWait.visible.Peek() || directWait.visible.Peek() {
 			return
 		}
 		var wait *waitSlot
 		switch change.Kind {
 		case mcp.Pause, mcp.Resume:
 			wait = pauseWait
+		case mcp.SetServerRoute:
+			wait = directWait
 		case mcp.Add, mcp.Edit:
 			wait = saveWait
 		}
@@ -70,20 +74,23 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			if v.editing.Peek() != entry {
 				return
 			}
-			if r.problem != nil {
+			// 仅本次交付产生的待办转到列表。持锁失败和陈旧提交保留草稿。
+			if r.problem != nil && (r.Pending == nil || r.problem.Code == mcp.RegistrationChanged) {
 				message := *r.problem
 				if editing && message.Code == mcp.RegistrationChanged {
 					message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
 				}
-				for _, updated := range r.Entries {
+				for _, updated := range v.current.Peek().Entries {
 					if updated.Server.ID == server.ID {
 						enabledSig.Set(updated.Server.Enabled)
+						directSig.Set(updated.Server.Direct)
 					}
 				}
 				editor.report(&message)
 				return
 			}
-			if change.Kind != mcp.Pause && change.Kind != mcp.Resume || r.Pending != nil {
+			inPlace := change.Kind == mcp.Pause || change.Kind == mcp.Resume || change.Kind == mcp.SetServerRoute
+			if !inPlace || r.Pending != nil {
 				if saveWait.visible.Peek() {
 					closeAfterSave = true
 					return
@@ -96,13 +103,16 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 				if updated.Server.ID == server.ID {
 					currentEntry.Set(&updated)
 					enabledSig.Set(updated.Server.Enabled)
+					directSig.Set(updated.Server.Direct)
 					break
 				}
 			}
 		})
 	}
 
-	saving := func() bool { return v.busyKeys.Get()[server.ID] || saveWait.visible.Get() || pauseWait.visible.Get() }
+	saving := func() bool {
+		return v.busyKeys.Get()[server.ID] || saveWait.visible.Get() || pauseWait.visible.Get() || directWait.visible.Get()
+	}
 	dialog.Style(transition(uimotion.Detail), s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
 	ui.Row().Disabled(saving).Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
@@ -117,7 +127,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	editor.switchMode(mode, input, editing)
 
 	if editing {
-		v.editorStatusStrip(currentEntry, enabledSig, pauseWait, submit)
+		v.editorStatusStrip(currentEntry, enabledSig, directSig, pauseWait, directWait, submit)
 	}
 
 	ui.ScrollView().Disabled(saving).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
@@ -164,6 +174,15 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		alert := ui.Text(where+f.Reason+f.Remedy).Key("mcp-error").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true), s.NoShrink(true))
 		if field, ok := editor.fields[editor.target(f)]; ok {
 			field.ErrorMessage(alert)
+			// 异步回执可能早于表单解禁。每条错误只定位一次。
+			focused := false
+			ui.Watch(saving, func(busy, _ bool) {
+				if !busy && !focused {
+					field.Focus()
+					field.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					focused = true
+				}
+			})
 		}
 	})
 
@@ -219,7 +238,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 }
 
-func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], pauseWait *waitSlot, submit func(mcp.Change)) {
+func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig, directSig *ui.Signal[bool], pauseWait, directWait *waitSlot, submit func(mcp.Change)) {
 	entry := currentEntry.Peek()
 	server := entry.Server
 	testErr := ui.NewSignal("")
@@ -285,6 +304,24 @@ func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledS
 					submit(mcp.Change{Kind: kind, ServerID: cur.Server.ID})
 				})
 			}, func() { uimotion.SpinnerIcon(16, "正在更新启用状态") })
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(6, 0, 0, 0)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+				ui.Text("单项直连").Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				ui.Text("直连时仅该服务器直接写入宿主配置").Style(muted)
+			})
+			directWait.overlay(func() {
+				ui.Switch(directSig, "").Style(s.When(directWait.visible.Get, s.Opacity(0))).Key("mcp-direct-" + server.ID).Label("单项直连 " + server.Name).AccessDisabled(v.blocked(server.ID)).Disabled(v.reloading.Get).OnChange(func() {
+					cur := currentEntry.Peek()
+					directSig.Set(cur.Server.Direct)
+					submit(mcp.Change{
+						Kind:      mcp.SetServerRoute,
+						ServerID:  cur.Server.ID,
+						Direct:    !cur.Server.Direct,
+						KeepAlive: cur.Server.KeepAlive,
+					})
+				})
+			}, func() { uimotion.SpinnerIcon(16, "正在更新单项直连") })
 		})
 		ui.DynamicOn(testErr.Get, func(msg string) {
 			if msg != "" {

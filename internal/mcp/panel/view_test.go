@@ -153,6 +153,20 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	if field, ok := view.AccessByRole(ui.RoleTextField, "命令"); !ok || field.Value != line {
 		t.Error("编辑回填改变了命令或参数的写法")
 	}
+	const badCommand = `echo "`
+	click("命令")
+	view.Key(ui.Cmd, ui.KeyA)
+	view.Type(badCommand)
+	click("保存")
+	const message = "命令为空或引号未闭合。请填写命令并补齐引号。"
+	waitEditorIdle(t, view, message)
+	field, ok := view.AccessByRole(ui.RoleTextField, "命令")
+	if !ok || field.Value != badCommand || !field.Invalid || !slices.Equal(field.ErrorMessage, []string{message}) || !field.Focused {
+		t.Fatalf("保存被拒后命令框 value=%q invalid=%t error=%q focused=%t", field.Value, field.Invalid, field.ErrorMessage, field.Focused)
+	}
+	view.Key(ui.Cmd, ui.KeyA)
+	view.SetClipboard(line)
+	view.Key(ui.Cmd, ui.KeyV)
 	click("名称")
 	view.Key(ui.Cmd, ui.KeyA)
 	view.Type("green")
@@ -701,5 +715,64 @@ func TestViewWithNoSignalWriteDuringBuild(t *testing.T) {
 	view.Frame()
 	if ctrl.Count.Peek() != 1 {
 		t.Fatalf("构建后 Count 应同步为 1，得到 %d", ctrl.Count.Peek())
+	}
+}
+
+func TestHostNameConflictExposesPendingActions(t *testing.T) {
+	loc := testkit.New(t)
+	t.Setenv("HOME", loc.Home)
+	path := filepath.Join(loc.Home, ".claude.json")
+	testkit.Write(t, path, `{"mcpServers":{"taken":{"command":"echo","args":["hi"]}}}`)
+	lib := library.New(loc, projection.New(loc))
+	_, err := lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{
+		Input:    definition.FormInput{Name: "demo", CommandLine: "echo hi"},
+		Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
+	}, 860, 620)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitEditReady(t, view, "编辑 demo")
+	click("添加服务器")
+	click("命令")
+	view.Type("echo hi")
+	click("名称")
+	view.Type("demo")
+	click("添加")
+	waitEditorIdle(t, view, "资源库中已有同名服务器。请换一个名称。")
+	if field, ok := view.AccessByRole(ui.RoleTextField, "名称"); !ok || field.Value != "demo" {
+		t.Fatal("库内重名未保留草稿")
+	}
+	for _, submit := range []string{"添加", "保存"} {
+		if submit == "保存" {
+			click("编辑 demo")
+		}
+		click("名称")
+		view.Key(ui.Cmd, ui.KeyA)
+		view.Type("taken")
+		click(submit)
+		waitFor(t, view, func() bool {
+			_, editing := view.AccessByRole(ui.RoleTextField, "名称")
+			return !editing && panel.EditReady(view, "取消操作") && panel.EditReady(view, "重试 · Claude Code")
+		})
+		waitText(t, view, "个人配置已有同名入口。换用空闲名称，或先在宿主中处理冲突。")
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+			t.Fatal("宿主同名冲突覆盖了个人配置")
+		}
+		click("取消操作")
+		waitEditReady(t, view, "编辑 demo")
 	}
 }

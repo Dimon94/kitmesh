@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +20,44 @@ type routeWrite struct {
 }
 
 func NewRoute(loc personal.Locations) mcp.RouteProjection { return New(loc).(projections) }
+
+// InspectRoutes 只核对分组、原件、回执和当前入口。刷新不能重放交付或清除待办。
+func (hosts projections) InspectRoutes(route mcp.RouteSettings) map[mcp.AgentHost]mcp.RouteGroup {
+	out := make(map[mcp.AgentHost]mcp.RouteGroup, len(hosts))
+	for h, p := range hosts {
+		out[h] = p.inspectRoute(route)
+	}
+	return out
+}
+
+func (p *projection) inspectRoute(route mcp.RouteSettings) mcp.RouteGroup {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, connected := route.Connected[p.host]
+	var old routeWrite
+	err := p.load("route", &old)
+	if os.IsNotExist(err) && !(route.On && connected) {
+		return mcp.RouteGroup{State: mcp.RouteDisconnected}
+	}
+	uncertain := mcp.RouteGroup{State: mcp.RouteUncertain, Problem: &mcp.Failure{Code: mcp.ReceiptFailed, Field: string(p.host), Reason: "上次写入结果尚未确认。", Remedy: "请重新检查宿主配置。"}}
+	if err != nil || !route.On || !connected {
+		return uncertain
+	}
+	last, err := p.receipt()
+	if err != nil || last.Request != old.Request || last.Result.Name != route.Name || last.Result.Ownership == "" {
+		return uncertain
+	}
+	doc, _, _, err := p.restoreSource(last)
+	if err != nil {
+		return uncertain
+	}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d%s%s", route.Port, mcp.RoutePrefix, p.host)
+	_, expected, err := p.routeEntry(doc.raw, last.Result, route.Name, endpoint)
+	if err != nil || expected != last.Result {
+		return uncertain
+	}
+	return mcp.RouteGroup{State: mcp.RouteVerified}
+}
 
 func (hosts projections) SyncRoutes(s mcp.Snapshot, r mcp.Router) map[mcp.AgentHost]mcp.RouteGroup {
 	out := make(map[mcp.AgentHost]mcp.RouteGroup)
@@ -67,7 +106,8 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string, direct map[strin
 			return mcp.RouteUncertain, err
 		}
 		// 必须在同一把锁内使用核对过的文件。重新读入会把并发外改误当成新的写入基线。
-		doc, _, _, err = p.restoreSource(last)
+		confirmed := s.ConfirmedDisconnect == p.host && endpoint == "" && last.Result.Ownership != "" && last.Result.Name == s.Route.Name
+		doc, _, _, err = p.checkedSource(last, confirmed)
 		target = last.Result
 		if err == nil && target.Ownership == "" {
 			// 断开已提交，但进程在清除待办前退出。读回成功后不再重放恢复。
@@ -95,6 +135,9 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string, direct map[strin
 	target.Operation = mcp.OperationID{ID: rand.Text()}
 	next := routeWrite{Request: target, Direct: direct}
 	raw, result, err := p.routeEntry(doc.raw, target, s.Route.Name, endpoint)
+	if f, ok := err.(*mcp.Failure); ok && f.Code == mcp.NameConflict {
+		f.Field = string(p.host)
+	}
 	if err != nil {
 		return mcp.RouteUncertain, err
 	}
@@ -184,6 +227,13 @@ func (p profile) directEntries(raw []byte, entries []mcp.Entry, previous, next m
 		}
 	}
 	return raw, nil
+}
+
+// RouteConfig 用宿主交付时的编码生成独立配置片段，不读取个人文件。
+func RouteConfig(host mcp.AgentHost, name, endpoint string) (string, error) {
+	p := profile{host: host}
+	raw, _, err := p.routeEntry(nil, mcp.PersonalTarget{Host: host, Name: name}, name, endpoint)
+	return string(raw), err
 }
 
 // 路由只写 Router.Endpoint 提供的固定入口，不扩展普通服务器的 HTTP 字段合同。

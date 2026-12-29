@@ -52,7 +52,7 @@ def rename(t):
     shown = ui.screen("转回表单", "保存")
     require(shown["mcp-name"]["value"] == "green" and shown["mcp-timeout"]["value"] == "15000"
             and shown["mcp-notes"]["value"] == doc["notes"], "回填丢失名称、超时或备注")
-    ui.press("mcp-save")
+    ui.press("mcp-save", expect_list=True)
     ui.reopen()
     ui.screen("重开改名", "编辑 green")
     row, = t.panel("read")["Entries"]
@@ -66,7 +66,7 @@ def rename(t):
 
 def rejected(ui, title, field, value):
     ui.press("mcp-save")
-    controls = ui.screen(title, "保存")
+    controls = ui.screen(title, "保存", invalid_key="mcp-"+field)
     item = controls["mcp-"+field]
     require(item["focused"] and item["invalid"] and controls["mcp-error"]["label"]
             and item["digest"] == digest(value.encode()), "未定位错误、保留原文或展示修正动作")
@@ -118,14 +118,14 @@ def conflicts(t, saved):
     ui = t.ui
     ui.form(draft())
     ui.press("mcp-save")
-    duplicate = ui.screen("重名", "资源库中已有同名服务器。请换一个名称。")
+    duplicate = ui.screen("重名", "资源库中已有同名服务器。请换一个名称。", invalid_key="mcp-name")
     require(duplicate["mcp-name"]["focused"] and t.disk() == saved, "重名未回到名称或已写盘")
     ui.press("mcp-dismiss")
     ui.press("mcp-edit-"+t.identity)
     ui.fill(name="green")
     drift = t.change("drift")
     ui.press("mcp-save")
-    ui.screen("入口漂移", "重试 · Claude Code")
+    ui.screen("入口漂移", "重试 · Claude Code", wait_list=True)
     require(t.panel("read")["Actions"] == ["retry"] and t.disk()["host"] == drift["host"], "漂移仍写入或允许取消")
     t.change("repair")
     ui.press("mcp-reload")
@@ -162,7 +162,7 @@ def multiple(t, scene):
         ui.press("mcp-show-json")
         ui.fill(json=json.dumps(dict(name="demo", command="demo", args=[BLUE, ""], extra=extra)))
     ui.press("mcp-save")
-    controls = ui.screen("两端已分配", "编辑 demo")
+    controls = ui.screen("两端已分配", "编辑 demo", wait_list=True)
     initial = state()
     require(set(initial["targets"]) == {"claude", "codex"}, "未写入两端个人入口")
     ident = initial["rows"][0]["ID"]
@@ -171,7 +171,7 @@ def multiple(t, scene):
     ui.press("mcp-edit-"+ident)
     if scene == "S6":
         ui.fill(notes="只改备注")
-        ui.press("mcp-save")
+        ui.press("mcp-save", expect_list=True)
         ui.reopen()
         changed = state()
         row, = changed["rows"]
@@ -182,7 +182,7 @@ def multiple(t, scene):
         require(not paused["targets"], "暂停后仍有个人入口")
         ui.press("mcp-edit-"+ident)
         ui.fill(command='paused "blue sky" ""')
-        ui.press("mcp-save")
+        ui.press("mcp-save", expect_list=True)
         ui.reopen()
         updated = state()
         row, = updated["rows"]
@@ -197,7 +197,7 @@ def multiple(t, scene):
         try:
             other.start()
             other.press("mcp-assign-"+ident+"-codex")
-            other.screen("另窗撤回", "编辑 demo")
+            other.screen("另窗撤回", "编辑 demo", checked={"mcp-assign-"+ident+"-codex": False})
         finally:
             other.close()
         current = state()
@@ -214,7 +214,7 @@ def multiple(t, scene):
     require(state() == initial, "不兼容变更改写了原件")
     ui.press("mcp-stdio")
     ui.fill(command='demo "corrected arg" ""')
-    ui.press("mcp-save")
+    ui.press("mcp-save", expect_list=True)
     ui.reopen()
     updated = state()
     require(updated["rows"][0]["ID"] == ident and set(updated["targets"]) == {"claude", "codex"}
@@ -226,9 +226,10 @@ def multiple(t, scene):
     ui.press("mcp-edit-"+ident)
     ui.press("mcp-http")
     ui.fill(url="http://127.0.0.1/mcp")
-    ui.press("mcp-save")
+    ui.press("mcp-save", expect_list=True)
     ui.reopen()
-    controls = ui.screen("远程仅入库", "远程地址 · HTTP")
+    controls = ui.screen("远程仅入库", "远程地址 · HTTP",
+                         checked={"mcp-assign-"+ident+"-"+h: False for h in ("claude", "codex", "pi", "antigravity")})
     require(not any(controls["mcp-assign-"+ident+"-"+h]["checked"] for h in ("claude", "codex", "pi", "antigravity")),
             "远程仅入库不应选中任何宿主")
     after = state()
@@ -250,7 +251,7 @@ def remote(t, scene):
                     ui.press("mcp-http")
                     ui.fill(name="echo", url="http://127.0.0.1/old", headers="Authorization: Bearer ${TEST_MCP_VALUE}",
                             timeout="15000", notes="只读\n文档")
-                    ui.press("mcp-save")
+                    ui.press("mcp-save", expect_list=True)
                     ui.reopen()
                     ident = remote_state(t, ident)
                     ui.press("mcp-edit-"+ident)
@@ -272,10 +273,10 @@ def remote(t, scene):
                                 "HTTP 表单回填不符")
                         ui.press("mcp-show-json")
                     ui.screen("直接保存-"+case, "单台服务器配置")
-                ui.press("mcp-save")
+                ui.press("mcp-save", expect_list=True)
                 ui.reopen()
                 ident = remote_state(t, ident)
-                controls = ui.screen("重开-"+case, "编辑 echo")
+                controls = ui.screen("重开-"+case, "编辑 echo", checked={"mcp-assign-"+ident+"-claude": True})
                 require(controls["mcp-assign-"+ident+"-claude"]["checked"], "重开后未保持分配")
 
                 def verify():

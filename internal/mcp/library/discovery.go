@@ -6,8 +6,10 @@ package library
 // 复核组只存于进程内，每次 Sources 清空上一轮选择。不写登记，不写宿主。
 
 import (
-	"fmt"
+	"crypto/rand"
 	"maps"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,11 +21,19 @@ import (
 
 var _ mcp.NewDiscovery = NewDiscovery
 
+// 同一确认可跨窗口并发提交。只在进程内保留绑定，重扫与导入共用登记操作锁。
+var confirmations = map[mcp.SelectionID][]mcp.SourceBinding{}
+
+func forgetConfirmation(id mcp.SelectionID) {
+	operations.Lock()
+	defer operations.Unlock()
+	delete(confirmations, id)
+}
+
 type discovery struct {
 	source mcp.SourceProjection
 	lib    mcp.Library
 	mu     sync.Mutex
-	round  uint64
 	groups map[mcp.SelectionID]mcp.ConfirmedGroup
 }
 
@@ -40,13 +50,17 @@ type sighting struct {
 func (d *discovery) Sources(scope mcp.PersonalScope) mcp.Report {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.round++
+	for id := range d.groups {
+		forgetConfirmation(id)
+	}
 	d.groups = map[mcp.SelectionID]mcp.ConfirmedGroup{}
 	var report mcp.Report
 	seen := map[string][]sighting{}
-	for _, host := range scope.Hosts {
+	for _, host := range hostOrder {
 		read, _ := d.source.Enumerate(host)
-		report.Hosts = append(report.Hosts, mcp.HostRead{Host: host, State: read.State, Problem: read.Problem})
+		if slices.Contains(scope.Hosts, host) {
+			report.Hosts = append(report.Hosts, mcp.HostRead{Host: host, State: read.State, Problem: read.Problem})
+		}
 		for _, e := range read.Entries {
 			seen[e.Key] = append(seen[e.Key], sighting{host, read.Path, e})
 		}
@@ -54,7 +68,10 @@ func (d *discovery) Sources(scope mcp.PersonalScope) mcp.Report {
 	snap, err := d.lib.Read()
 	names := slicesSortedKeys(seen)
 	for _, name := range names {
-		report.Rows = append(report.Rows, d.row(scope, name, seen[name], names, snap, err))
+		group := seen[name]
+		if slices.ContainsFunc(group, func(s sighting) bool { return slices.Contains(scope.Hosts, s.host) }) {
+			report.Rows = append(report.Rows, d.row(name, group, names, snap, err))
+		}
 	}
 	return report
 }
@@ -65,6 +82,13 @@ func (d *discovery) Confirm(id mcp.SelectionID) (mcp.ConfirmedGroup, error) {
 	group, ok := d.groups[id]
 	if !ok {
 		return mcp.ConfirmedGroup{}, &mcp.Failure{Code: mcp.SourceChanged, Reason: "该选择已失效。", Remedy: "请重新扫描后再选择。"}
+	}
+	operations.Lock()
+	defer operations.Unlock()
+	if _, active := confirmations[id]; !active {
+		confirmations[id] = slices.Clone(group.Sources)
+		// 窗口关闭且最后一份确认释放后，清掉未被重扫撤销的绑定。
+		runtime.AddCleanup(&group.Sources[0], forgetConfirmation, id)
 	}
 	return group, nil
 }
@@ -78,9 +102,11 @@ func slicesSortedKeys(m map[string][]sighting) []string {
 	return keys
 }
 
+var displayName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 // row 汇总一组同名来源。整组冲突先于逐项原因报告，避免只读来源掩盖差异。
 // names 是本轮完整扫描的全部键，用于在筛选前检查 Pi 等价名。
-func (d *discovery) row(scope mcp.PersonalScope, name string, group []sighting, names []string, snap mcp.Snapshot, readErr error) mcp.SourceRow {
+func (d *discovery) row(name string, group []sighting, names []string, snap mcp.Snapshot, readErr error) mcp.SourceRow {
 	row := mcp.SourceRow{Name: name, Capability: mcp.ReadOnlySource}
 	stored, exact := storedEntry(snap, name)
 	var def *definition.Definition
@@ -121,7 +147,12 @@ func (d *discovery) row(scope mcp.PersonalScope, name string, group []sighting, 
 		summarize(&row, *def)
 	}
 	switch {
-	case readErr != nil:
+	case !displayName.MatchString(name):
+		row.Name = "无效名称"
+		row.Reason = &mcp.Failure{Code: mcp.SourceUnverified, Reason: "入口名称含不支持的字符。", Remedy: "请在宿主中改名后重新扫描。"}
+		return row
+	// Read 加载登记失败时返回空快照。已有登记的 Inspect 错误保留在对应 Hosts 中。
+	case readErr != nil && len(snap.Entries) == 0:
 		row.Reason = &mcp.Failure{Code: mcp.ReadFailed, Reason: "资源库读取失败，无法核对。", Remedy: "修复资源库后重新扫描。"}
 		return row
 	case pendingTouches(snap.Pending, name):
@@ -135,6 +166,9 @@ func (d *discovery) row(scope mcp.PersonalScope, name string, group []sighting, 
 		return row
 	case stored != nil && !exact:
 		row.Reason = &mcp.Failure{Code: mcp.NameConflict, Field: name, Reason: "资源库已有按 Pi 规则视为同名的登记。", Remedy: "可在资源库中查看或改名后重新扫描。"}
+		return row
+	case stored != nil && !stored.Server.Enabled:
+		row.Reason = &mcp.Failure{Code: mcp.NameConflict, Field: "enabled", Reason: "资源库中的同名登记已暂停。", Remedy: "请先在资源库中核对开关，再重新扫描。"}
 		return row
 	case stored != nil:
 		fields := map[string]bool{}
@@ -160,8 +194,8 @@ func (d *discovery) row(scope mcp.PersonalScope, name string, group []sighting, 
 		return row
 	}
 	row.Capability = mcp.Importable
-	row.Selection = mcp.SelectionID(fmt.Sprintf("scan-%d/%s", d.round, name))
-	confirmed := mcp.ConfirmedGroup{Selection: row.Selection, Scope: mcp.PersonalScope{Hosts: slices.Clone(scope.Hosts)}, Definition: *def}
+	row.Selection = mcp.SelectionID(rand.Text())
+	confirmed := mcp.ConfirmedGroup{Selection: row.Selection, Scope: mcp.PersonalScope{Hosts: slices.Clone(hostOrder[:])}, Definition: *def}
 	for _, s := range group {
 		confirmed.Sources = append(confirmed.Sources, mcp.SourceBinding{Host: s.host, Path: s.path, Key: s.entry.Key, Origin: s.entry.Origin, Digest: s.entry.Digest})
 	}

@@ -80,7 +80,7 @@ func queryCodex(key string, link definition.Stdio) string {
 	}
 	listed, ok := run("mcp", "list", "--json")
 	var rows []map[string]json.RawMessage
-	if !ok || json.Unmarshal(listed, &rows) != nil {
+	if !ok || !validJSON(listed) || json.Unmarshal(listed, &rows) != nil {
 		return "Codex 列举失败，无法核实当前个人直连。"
 	}
 	var same []map[string]json.RawMessage
@@ -95,7 +95,7 @@ func queryCodex(key string, link definition.Stdio) string {
 	}
 	got, ok := run("mcp", "get", key, "--json")
 	var single map[string]json.RawMessage
-	if !ok || json.Unmarshal(got, &single) != nil || !matches(single, key, link) {
+	if !ok || !validJSON(got) || json.Unmarshal(got, &single) != nil || !matches(single, key, link) {
 		return "Codex 单项查询与个人配置不一致。"
 	}
 	return ""
@@ -119,7 +119,7 @@ func matches(row map[string]json.RawMessage, key string, link definition.Stdio) 
 		if field == "type" || field == "command" || field == "args" || field == "env_vars" {
 			raw = transport[field]
 		}
-		if field == "env_vars" && len(names) == 0 && (raw == nil || bytes.Equal(raw, []byte("null"))) {
+		if field == "env_vars" && len(names) == 0 && isNull(raw) {
 			raw = []byte("[]")
 		}
 		var have any

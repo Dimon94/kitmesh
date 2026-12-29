@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动"}
+var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动", p.Disabled: "停用"}
 
 func installChoices(a *app.App, v *app.SourcePreview) {
 	for _, blocked := range v.BlockedHosts {
@@ -136,7 +136,11 @@ func installImpact(plan *app.InstallReview) {
 			ui.Text(hostNames([]p.Host{target.Claim.Host}) + "　·　" + levelNames[target.Claim.Level]).Style(s.FontWeight(s.Semibold))
 			readable("安装位置　" + target.Path)
 			for _, path := range target.Work.EntryFiles {
-				readable("待写入入口或资源　" + path)
+				if target.Claim.Level == p.Disabled {
+					readable("待撤下入口或资源　" + path)
+				} else {
+					readable("待写入入口或资源　" + path)
+				}
 			}
 			if target.Claim.Level == p.Indexed {
 				readable("按需索引　" + indexFile(target))
@@ -206,21 +210,21 @@ func installResults(a *app.App, result *app.InstallResult) {
 					state = "已安装"
 				}
 				ui.Text(hostNames([]p.Host{t.Claim.Host}) + "　" + state + "　·　" + levelNames[t.Claim.Level]).Style(s.FontWeight(s.Semibold))
-				part := func(label, path string, status p.Verification) {
+				part := func(label, verified, path string, status p.Verification) {
 					if status == p.NotApplicable {
 						return
 					}
 					if status == p.Verified {
-						label += "已核实"
+						label = verified
 					} else {
 						label += "未核实"
 					}
 					readable(label + "　" + path)
 				}
-				part("入口", t.Path, r.Entry)
-				part("索引", indexFile(t), r.Index)
+				part("入口", "已核对档位和本次写入的内容", t.Path, r.Entry)
+				part("索引", "索引已核实", indexFile(t), r.Index)
 				if t.RulePath != "" {
-					part("个人规则", t.RulePath, r.Rule)
+					part("个人规则", "个人规则已核实", t.RulePath, r.Rule)
 				}
 				for _, problem := range r.Issues {
 					readable(problem.Path + "　" + problem.Reason)

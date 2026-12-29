@@ -13,7 +13,7 @@ import (
 )
 
 func addSourceButton(a *app.App, title, key string) {
-	ui.Button(title).Key(key).Style(s.Height(34)).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.EditSource("") })
+	pill(title, false).Key(key).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.EditSource("") })
 }
 
 func retainedRows(a *app.App, row readmodel.Entry) {

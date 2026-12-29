@@ -41,10 +41,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11
+      - name: 预取主窗口、面板和测试依赖
+        shell: bash
+        env:
+          GOENV: 'off'
+          CGO_ENABLED: '0'
+        run: |
+          set -eo pipefail
+          go mod download
+          packages=(./cmd/kitmesh ./script/mcp ./script/mcp/m03/probe)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            packages+=(./script/mcp/echo)
+          fi
+          go list -mod=readonly -deps -test -tags=mygo_nowebview,kitmesh_automation "${packages[@]}" > /dev/null
       - name: 操作 MCP 面板并回查窗口和配置，宿主调用保留 Unknown
         shell: bash
         env:
           PYTHONUTF8: '1'
+          GOENV: 'off'
+          GOPROXY: 'off'
         run: |
           set -eo pipefail
           output="$RUNNER_TEMP/mcp-panel"

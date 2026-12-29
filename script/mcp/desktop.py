@@ -3,6 +3,7 @@ import base64
 from contextlib import ExitStack
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -72,9 +73,20 @@ class Desktop:
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             sock = self.connections.enter_context(connect(self.process, address))
             self.stream = self.connections.enter_context(sock.makefile("rwb", buffering=0))
-        self.screen("技能", "搜索个人和项目技能")
-        self.press("nav-mcp")
-        self.screen("资源库", "资源库中", "重新核对")
+        for visit in range(2):
+            skills = self.screen("技能", "SKILL", "MCP", "可更新")
+            require("tab-skill" in skills and "tab-mcp" in skills, "技能页缺少顶栏切换入口")
+            require(skills.get("scope-picker", {}).get("visible"), "技能页未显示范围选择按钮")
+            require("lookup" in skills and re.fullmatch(r"搜索 [0-9]+ 个技能", skills["lookup"]["label"]),
+                    "技能页缺少显示技能数量的搜索框")
+            self.press("tab-mcp")
+            panel = self.screen("资源库")
+            require("mcp-reload" in panel and "mcp-create" in panel and "lookup" in panel
+                    and "个服务器" in panel["lookup"]["label"], "MCP 顶栏控件或计数占位不符")
+            require(not panel.get("scope-picker", {}).get("visible"), "MCP 面板仍显示技能范围选择按钮")
+            if visit == 0:
+                require("tab-skill" in panel, "MCP 面板缺少技能入口")
+                self.press("tab-skill")
 
     def close(self):
         if self.process:
@@ -99,6 +111,7 @@ class Desktop:
             if all(label in shown for label in labels) or time.monotonic() >= deadline:
                 break
         controls = {n["key"]: dict(label=n.get("label", ""), value=n.get("value", ""),
+                                    visible="offscreen" not in n.get("states", []),
                                     checked="checked" in n.get("states", []), focused=tree.get("focus") == n["id"],
                                     invalid="invalid" in n.get("states", [])) for n in nodes if n.get("key")}
         windows = self.request("windows")["windows"]
@@ -165,19 +178,38 @@ class Desktop:
         if not edit:
             require(controls["mcp-assigned-claude"]["checked"] == data["Assigned"], "分配选择不符")
 
+    def expect_count(self, title, count, *labels):
+        controls = self.screen(title, *labels)
+        require("lookup" in controls and f"搜索 {count} 个服务器" in controls["lookup"]["label"],
+                f"{title} 顶栏服务器计数不符")
+        return controls
+
+    def toggle_enable(self, server_id, close_after=True):
+        self.press("mcp-edit-" + server_id)
+        controls = self.screen("详情")
+        require("mcp-enable-" + server_id in controls, "详情内缺少暂停/启用开关")
+        self.press("mcp-enable-" + server_id)
+        if close_after:
+            self.press("mcp-dismiss")
+
     def submit(self, kind, **params):
         if kind in ("add", "edit"):
             before = self.t.disk()
             self.form(params["Draft"], kind == "edit")
             require(self.t.disk() == before, "提交前已启动或写入")
             self.press("mcp-save")
+        elif kind in ("pause", "resume"):
+            self.toggle_enable(self.t.identity)
         else:
-            control = "enable" if kind in ("pause", "resume") else "assign"
-            self.press("mcp-" + control + "-" + self.t.identity + ("-claude" if control == "assign" else ""))
-        self.screen("提交", "资源库中", "添加服务器")
+            self.press("mcp-assign-" + self.t.identity + "-claude")
+        controls = self.screen("提交")
+        require("mcp-reload" in controls and "mcp-create" in controls, "提交后未回到 MCP 列表")
 
     def row(self, name, assigned, enabled):
-        label = "已暂停" if not enabled else "已写入" if assigned else "仅在资源库"
-        controls = self.screen("列表", label, "编辑 " + name, "分配给 Claude Code · " + name, "启用 " + name)
-        require(controls["mcp-assign-" + self.t.identity + "-claude"]["checked"] == assigned and
-                controls["mcp-enable-" + self.t.identity]["checked"] == enabled, "行内开关或分配不符")
+        labels = ("编辑 " + name, "分配给 Claude Code · " + name, "已暂停" if not enabled else "本机命令")
+        controls = self.screen("列表", *labels)
+        require(controls["mcp-assign-" + self.t.identity + "-claude"]["checked"] == assigned, "行内分配不符")
+        self.press("mcp-edit-" + self.t.identity)
+        detail = self.screen("状态核对", "启用 " + name)
+        require(detail["mcp-enable-" + self.t.identity]["checked"] == enabled, "详情内启停开关状态不符")
+        self.press("mcp-dismiss")

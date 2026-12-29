@@ -81,18 +81,19 @@ def check_files(home, env):
 def check_window(home, config, request, press, key, search, expect, capture):
     first, local = (home / ".agents/skills" / name for name in ("demo", "local"))
     gate = home / "proceed"
-    summary = "检查完成 · 成功 1 · 失败 0 · 可更新 1 · 跳过 1"
-    expect("检查中 0/1", "检查更新")
+    summary = "检查全部完成：成功 1 · 失败 0 · 不适用 1"
+    row = "one　核对上游版本"
+    assert "检查更新" not in expect("检查中 0/1")
     gate.touch()
-    expect(summary)
+    expect(summary, "检查更新", "全部更新")
     press("repo:example.invalid/Demo/one")
-    search("release", 1, ["release"])
+    search("release", 1, [row])
     gate.unlink()
     press("check")
     expect("检查中 0/1", "检查中 · 可更新", "找到 1 个技能")
     capture("check-running")
     gate.touch()
-    shown = expect(summary, "收起摘要", "可更新", str(first), "找到 1 个技能")
+    shown = expect(summary, "关闭", "全部更新", "可更新", str(first), "找到 1 个技能")
     assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "release"
     assert any(s.startswith("上次检查于 ") for s in shown)
     details = next(n for n in request("tree")["nodes"] if n.get("label") == "› 查看分支和版本")
@@ -103,23 +104,26 @@ def check_window(home, config, request, press, key, search, expect, capture):
     print("S13 成员与版本", version, flush=True)
     capture("check-versions")
     request("act", id=details["id"], action="press")
-    press("results")
-    expect(str(first), str(local), "仅本地来源", "此仓库没有可用的远程来源。配置 origin 后重新扫描。")
+    key("CmdOrCtrl+F")
+    key("Escape")
+    expect("个人 · 2 个技能", row, "local　保留本机笔记", str(first))
+    press("repo:" + str(local))
+    expect(str(local), "仅本地来源", "此仓库没有可用的远程来源。配置 origin 后重新扫描。")
     capture("check-paths")
-    press("results")
+    press("repo:" + str(local))
+    search("release", 1, [row])
     press("dismiss")
     shown = expect("可更新", str(first), "找到 1 个技能")
     assert summary not in shown and any(s.startswith("上次检查于 ") for s in shown)
     key("CmdOrCtrl+F")
     key("Escape")
-    expect("个人 · 2 个技能", "release", "可更新")
+    expect("个人 · 2 个技能", row, "可更新")
     capture("check-dismissed")
-    row = next(n for n in request("tree")["nodes"] if n["role"] == "listItem" and "release" in n["label"])
-    request("act", id=row["id"], action="press")
+    open_row(request, key, row)
     expect("关闭", str(first / "SKILL.md"), "核对上游版本")
     capture("check-reader")
     press("close")
-    expect("可更新", "release")
+    expect("可更新", row)
     assert len((home / "transfers").read_text().splitlines()) == 2
     registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
     slots = registry["checkoutObservations"]
@@ -222,8 +226,17 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
         assert next(n for n in tree["nodes"] if n["id"] == tree["focus"])["key"] == name
         key("Enter")
 
+    def bindings(*labels):
+        more, = (n for n in request("tree")["nodes"] if n.get("label") == "更多 release")
+        request("act", id=more["id"], action="press")
+        shown = expect(*labels)
+        assert sorted(s for s in shown if s.startswith("设置来源绑定…")) == sorted(labels), shown
+
     def choose(path, host):
-        enter("bind:" + str(path))
+        bindings("设置来源绑定… " + str(first), "设置来源绑定… " + str(second))
+        label = "设置来源绑定… " + str(path)
+        item, = (n for n in request("tree")["nodes"] if n.get("label") == label)
+        request("act", id=item["id"], action="press")
         expect("设置来源绑定", str(path), host, "github.com/Demo/one", "github.com/North/book",
                "review　·　review", "release　·　release", "保存映射")
         nodes = request("tree")["nodes"]
@@ -231,9 +244,7 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
         assert "disabled" in next(n for n in nodes if n.get("key") == "save-mapping")["states"]
 
     def records(state):
-        enter("app-menu")
-        expect("来源映射…")
-        key("Enter")
+        request("menu", path=["KitMesh", "来源映射…"])
         expect("来源映射", state, str(second), "github.com/North/book　·　release")
 
     def readback(outcomes):
@@ -245,10 +256,18 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
                    and r["installationCanonicalPath"] == str(second) for r in records)
         print("S12 登记与操作记录", doc, records, flush=True)
 
-    expect("我的技能")
+    def locations(*rows):
+        open_row(request, key, LOCAL)
+        expect("关闭", "› 安装位置与来源")
+        request("act", key="locations", action="press")
+        expect(*rows)
+        request("act", key="close", action="press")
+        expect("找到 1 个技能", LOCAL)
+
+    expect("个人 · 5 个技能", "本机个人技能", LOCAL)
     if phase == 4:
-        search("本地编辑", 1, ["release"])
-        expect(str(first), "Claude Code", str(second), "Codex")
+        search("本地编辑", 1, [LOCAL])
+        locations("Claude Code　" + str(first), "Codex　" + str(second))
         capture("mapping-locations")
         choose(second, "Codex")
         enter("target:github.com/Demo/one:release")
@@ -271,15 +290,18 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
         capture("mapping-refused")
         moved.rename(second)
         enter("reload-mapping")
-        expect("找到 1 个技能", str(second))
+        expect("找到 1 个技能", LOCAL)
+        locations("Codex　" + str(second))
         assert not registry.exists() and not history.exists()
         choose(second, "Codex")
         enter("target:github.com/North/book:release")
         expect("github.com/North/book　·　release")
         capture("mapping-choose")
         enter("save-mapping")
-        expect("来源映射已保存，已核实", "找到 1 个技能", str(first))
-        assert not any(n.get("key") == "bind:" + str(second) for n in request("tree")["nodes"])
+        expect("来源映射已保存，已核实", "找到 1 个技能", LOCAL)
+        locations("Claude Code　" + str(first))
+        bindings("设置来源绑定…")
+        key("Escape")
         capture("mapping-saved")
         readback(["created"])
     else:
@@ -290,21 +312,39 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
         moved = home / "moved"
         second.rename(moved)
         enter("rescan-mapping")
-        expect("我的技能", "个人 · 5 个技能")
+        expect("本机个人技能", LOCAL, "个人 · 5 个技能")
         records("安装已移除或不再是复制目录。请核对安装路径。")
         capture("mapping-missing")
         moved.rename(second)
         enter("rescan-mapping")
-        expect("我的技能", "个人 · 5 个技能")
+        expect("本机个人技能", LOCAL, "个人 · 5 个技能")
         records("已核实")
         readback(["created"])
         enter("unmap:" + str(second))
         expect("映射已移除，技能文件已保留。")
         readback(["created", "deleted"])
-        search("本地编辑", 1, ["release"])
-        expect(str(first), str(second), "Claude Code", "Codex")
+        search("本地编辑", 1, [LOCAL])
+        locations("Claude Code　" + str(first), "Codex　" + str(second))
         capture("mapping-removed")
     key("CmdOrCtrl+W")
+
+
+RELEASE = "release　整理提交记录"
+REVIEW = "review　检查改动"
+OUTLINE = "two　提取文章提纲"
+BOOK = "book　撰写公告"
+ATLAS = "release　核对桌面签名"
+DRAFT = "release　为文档站整理版本说明"
+LOCAL = "release　本地编辑"
+
+
+def open_row(request, key, label):
+    row, = (n for n in request("tree")["nodes"] if n["role"] == "button" and n.get("label") == label)
+    request("act", id=row["id"], action="focus")
+    request("idle")
+    assert request("tree")["focus"] == row["id"], row
+    key("Enter")
+    return row
 
 
 def exercise(stream, home, config, output, phase):
@@ -342,7 +382,9 @@ def exercise(stream, home, config, output, phase):
         key("CmdOrCtrl+A")
         request("input", events=[dict(type="text", text=query)])
         shown = expect(f"找到 {count} 个技能", *rows)
-        assert sorted(s for s in shown if s in {"release", "review", "outline", "alpha", "beta"}) == sorted(rows), shown
+        skills = {RELEASE, REVIEW, OUTLINE, BOOK, ATLAS, DRAFT, LOCAL,
+                  "one　核对上游版本", "alpha　整理素材", "beta　生成摘要"}
+        assert len(rows) == count and sorted(s for s in shown if s in skills) == sorted(rows), shown
         field = next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")
         assert field["value"] == query, field
 
@@ -366,23 +408,19 @@ def exercise(stream, home, config, output, phase):
         projects(phase, home, config, request, press, key, search, expect, capture)
         return
     total = "个人 · 4 个技能"
-    owner = "Demo　2 个仓库 · 3 个技能"
-    repo = "Demo/one　2 个技能"
-    start = expect(total, owner, "North/book　1 个技能", "目录情况　1 个目录可用 · 4 个尚未创建")
-    assert repo not in start and "release" not in start
-    request("act", key="owner:Demo", action="focus")
-    key("Enter")
-    expect(repo, "Demo/two　1 个技能")
-    press("repo:Demo/one")
-    expect("release", "review", "Codex · Pi · Antigravity")
+    repo = "one　2 个技能"
+    start = expect(total, repo, OUTLINE, BOOK, "搜索 4 个技能")
+    assert RELEASE not in start and REVIEW not in start
+    open_row(request, key, repo)
+    expect(RELEASE, REVIEW, "2 个技能来自 one")
     capture("groups")
-    press("owner:Demo")
-    assert "review" not in expect(owner)
-    press("owner:Demo")
-    expect("review")
-    search("demo", 3, ["release", "review", "outline"])
-    search("one", 2, ["release", "review"])
-    search("ReLeAsE", 2, ["release", "release"])
+    press("repo:github.com/Demo/one")
+    assert REVIEW not in expect(repo, "展开 one")
+    press("repo:github.com/Demo/one")
+    expect(REVIEW)
+    search("demo", 3, [RELEASE, REVIEW, OUTLINE])
+    search("one", 2, [RELEASE, REVIEW])
+    search("ReLeAsE", 2, [RELEASE, BOOK])
     capture("lookup")
     hosted = os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
     demo = home / ".agents/skills/Demo/one/release"
@@ -401,14 +439,9 @@ def exercise(stream, home, config, output, phase):
             if directory == demo:
                 f.write("\n分段阅读。\n" * 40 + "\n## 文末核对\n")
         before = original.read_bytes()
-        for _ in range(6 if directory == demo else 1):
-            key("Tab")
-        request("idle")
-        tree = request("tree")
-        focused = next(n for n in tree["nodes"] if n["id"] == tree["focus"])
-        assert "release" in focused["label"] and summary in focused["label"], focused
+        focused = open_row(request, key, RELEASE if directory == demo else BOOK)
+        assert focused["key"] == ("skill:github.com%2FDemo%2Fone:release" if directory == demo else "repo:github.com/North/book")
         print("同名行", focused["key"], focused["label"], flush=True)
-        key("Enter")
         shown = expect("关闭", str(original), body, "复制路径", "显示位置",
                        f"name: release\ndescription: {summary}", f"{repo_name}　·　{summary}")
         assert "文末核对" not in shown
@@ -452,19 +485,20 @@ def exercise(stream, home, config, output, phase):
             capture("reader-recovered")
             print("S11 重试仍失败，恢复后重试读到新正文", readme, flush=True)
         key("Escape")
-        shown = expect("找到 2 个技能", "release")
-        assert "关闭" not in shown and shown.count("release") == 2
+        shown = expect("找到 2 个技能", RELEASE, BOOK)
+        assert "关闭" not in shown and shown.count(RELEASE) == shown.count(BOOK) == 1
         field = next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")
         assert field["value"] == "ReLeAsE" and original.read_bytes() == before
         print("S9/S12 关闭", field["value"], "两条同名行，原件未变", flush=True)
         if directory == demo:
             original.unlink()
-            press(focused["key"])
+            open_row(request, key, RELEASE)
             unavailable(expect, original, body)
             capture("reader-missing")
             press("close")
             original.write_bytes(before)
-            assert expect("找到 2 个技能", "release").count("release") == 2
+            restored = expect("找到 2 个技能", RELEASE, BOOK)
+            assert restored.count(RELEASE) == restored.count(BOOK) == 1
             print("S11 原文缺失，关闭后仍有两条结果", flush=True)
     capture("reader-closed")
     if hosted:
@@ -475,24 +509,28 @@ def exercise(stream, home, config, output, phase):
         field = next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")
         assert field["value"] == str(guide), field
         print("S10 粘贴读回", field["value"], flush=True)
-    search("提纲", 1, ["outline"])
+    search("提纲", 1, [OUTLINE])
     search("找不到", 0, [])
-    expect("没有匹配的技能。试试其他名称或简介。")
+    expect("没有找到“找不到”。", "清除筛选")
     key("Escape")
-    restored = expect(total, "review", "release")
-    assert "outline" not in restored
-    press("roots")
-    expect(str(home / ".claude/skills") + " 尚未创建。创建后重新扫描即可。")
-    capture("roots")
-    press("roots")
+    restored = expect(total, REVIEW, RELEASE, OUTLINE, BOOK)
+    assert "清除筛选" not in restored
+    assert not (home / ".claude/skills").exists()
     bad = home / ".agents/skills/bad"
     bad.mkdir()
     (bad / "SKILL.md").write_text("invalid")
-    press("scan")
-    expect("扫描不完整。请检查目录情况，修复后重新扫描。", total)
+    key("CmdOrCtrl+R")
+    expect("扫描不完整。请检查目录情况，修复后重新扫描。", total + " · 扫描不完整",
+           "目录情况　1 个目录可用 · 4 个尚未创建 · 1 个问题")
+    issue = str(bad / "SKILL.md") + "　SKILL.md 不可解析。请检查文件头和 description 后重新扫描。"
+    press("roots")
+    assert issue not in expect("目录情况　1 个目录可用 · 4 个尚未创建 · 1 个问题")
+    press("roots")
+    expect(issue)
+    capture("roots")
     write_skill(bad, "fixed", "修复后重扫")
-    press("scan")
-    expect("个人 · 5 个技能", "本机　1 个技能")
+    key("CmdOrCtrl+R")
+    expect("个人 · 5 个技能", "本机个人技能", "1 个技能", "fixed　修复后重扫")
     registry = config / "com.dimon.kitmesh/registry.json"
     registry.parent.mkdir(parents=True, exist_ok=True)
     for data, reason in [
@@ -500,9 +538,9 @@ def exercise(stream, home, config, output, phase):
         ('{"schemaVersion":4}', "登记版本过高，请升级 KitMesh 后重新扫描。"),
     ]:
         registry.write_text(data)
-        press("scan")
+        key("CmdOrCtrl+R")
         blocked = expect(reason + "文件位置为 " + str(registry))
-        assert "我的技能" not in blocked and registry.read_text() == data
+        assert repo not in blocked and "个人 · 5 个技能" not in blocked and registry.read_text() == data
     with ExitStack() as cleanup:
         if os.name == "nt":
             import _winapi
@@ -532,26 +570,31 @@ def exercise(stream, home, config, output, phase):
         else:
             registry.chmod(0)
             cleanup.callback(registry.chmod, 0o600)
-        press("scan")
+        key("CmdOrCtrl+R")
         expect("无法读取登记，请检查文件和读取权限后重新扫描。文件位置为 " + str(registry))
     if os.name == "nt":
         assert registry.read_bytes() == original_registry, registry
         print("S3 解锁后读回登记，原件未变", registry, flush=True)
     registry.write_text('{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}')
-    press("scan")
-    expect("个人 · 5 个技能", owner)
+    key("CmdOrCtrl+R")
+    expect("个人 · 5 个技能", repo, OUTLINE, BOOK)
     root = home / ".agents/skills"
     root.rename(home / "outside")
-    press("scan")
-    expect("还没有个人技能。", "个人 · 0 个技能")
+    key("CmdOrCtrl+R")
+    expect("还没有找到技能", "个人 · 0 个技能")
+    press("scope-picker")
     press("projects")
-    expect("0 个项目 · 0 个技能", "没有找到项目？在设置里添加项目文件夹。",
-           str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
+    expect("0 个项目 · 0 个技能", "还没有找到项目技能", "用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。")
     capture("project-empty")
+    request("menu", path=["KitMesh", "设置…"])
+    expect("项目文件夹", str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
+    press("done")
+    expect("还没有找到项目技能")
+    press("scope-picker")
     press("personal")
     root.write_text("not a directory")
-    press("scan")
-    expect("扫描失败。请检查目录和读取权限后重新扫描。", "个人 · 0 个技能")
+    key("CmdOrCtrl+R")
+    expect("扫描失败。请检查目录和读取权限后重新扫描。", "搜索 0 个技能", "扫描失败，请打开 KitMesh 查看详情")
 
 
 def projects(phase, home, config, request, press, key, search, expect, capture):
@@ -559,33 +602,56 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
     manual, auto = home / "Handbook", home / "Atlas"
 
     def selected(name):
-        tabs = [n["key"] for n in request("tree")["nodes"] if n["role"] == "radio" and "checked" in n["states"]]
-        assert tabs == [name], tabs
+        nodes = request("tree")["nodes"]
+        tabs = [n for n in nodes if n.get("key") in ("tab-skill", "tab-mcp")]
+        assert [(n["key"], n["role"], n["label"]) for n in tabs] == [
+            ("tab-skill", "button", "SKILL"), ("tab-mcp", "button", "MCP")]
+        assert [n["key"] for n in tabs if "selected" in n.get("states", [])] == ["tab-skill"], tabs
+        picker = next(n for n in nodes if n.get("key") == "scope-picker")
+        assert picker["label"] == {"personal": "范围：个人", "projects": "范围：全部项目"}[name], picker
+        press("scope-picker")
+        expect("管理项目文件夹…")
+        choices = [n for n in request("tree")["nodes"] if n.get("key") in ("personal", "projects")
+                   or n.get("key", "").startswith("scope:")]
+        assert [(n["key"], n["role"]) for n in choices[:2]] == [("personal", "button"), ("projects", "button")]
+        assert [n["key"] for n in choices if "selected" in n.get("states", [])] == [name], choices
+        key("Escape")
+        request("idle")
+        tree = request("tree")
+        picker = next(n for n in tree["nodes"] if n.get("key") == "scope-picker")
+        assert "expanded" not in picker.get("states", []) and not any(
+            n.get("key") == "manage-projects" for n in tree["nodes"]), (picker, tree.get("focus"))
 
     def read(summary, directory, after):
-        row = next(n for n in request("tree")["nodes"] if n["role"] == "listItem" and summary in n["label"])
-        press(row["key"])
+        label = "release　" + summary
+        open_row(request, key, label)
         expect(str(directory / "SKILL.md"), summary, "关闭")
+        if directory == manual / "draft":
+            press("locations")
+            expect("未安装")
         capture(f"project-reader-{summary}")
         press("close")
-        expect(after, "release")
+        expect(after, label)
 
     if phase == 1:
-        expect("1 个项目 · 1 个技能", "Atlas　1 个技能 · Claude Code 自动发现")
+        expect("1 个项目 · 1 个技能", "Atlas　1 个技能", ATLAS)
         selected("projects")
         capture("project-only")
+        press("scope-picker")
         press("personal")
-        expect("还没有个人技能。")
+        expect("还没有找到技能")
         selected("personal")
+        press("scope-picker")
         press("projects")
-        press("settings")
-        expect("自动发现", str(auto), "手动添加")
+        press("scope-picker")
+        press("manage-projects")
+        expect("自动发现", str(auto), "Claude Code · 1 个技能", "手动添加")
         press("add")
         press("cancel")
         press("done")
         expect("1 个项目 · 1 个技能")
         assert not registry.exists()
-        press("settings")
+        request("menu", path=["KitMesh", "设置…"])
         press("add")
         request("act", key="folder", action="focus")
         request("input", events=[dict(type="text", text=str(manual))])
@@ -615,49 +681,78 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         capture("project-settings")
         press("done")
         expect("2 个项目 · 2 个技能")
-        press("workspace:" + str(manual))
-        expect("为文档站整理版本说明", "未安装")
+        expect("Handbook　1 个技能", DRAFT, "收起 Handbook")
         read("为文档站整理版本说明", manual / "draft", "2 个项目 · 2 个技能")
-        search("ReLeAsE", 2, ["release"] * 2)
-        expect("项目 · 2 个技能")
+        search("ReLeAsE", 2, [ATLAS, DRAFT])
+        expect("项目技能，只在各自的项目里用", ATLAS, DRAFT)
         key("Escape")
-        expect("为文档站整理版本说明", "2 个项目 · 2 个技能")
+        expect(DRAFT, "2 个项目 · 2 个技能")
     else:
         expect("个人 · 3 个技能")
         selected("personal")
-        press("owner:Demo")
-        press("repo:Demo/one")
-        expect("review", "release")
-        search("ReLeAsE", 3, ["release"] * 3)
-        expect("个人 · 1 个技能", "项目 · 2 个技能", "Handbook　1 个技能 · 手动添加", "Atlas　1 个技能 · Codex 自动发现")
+        press("repo:github.com/Demo/one")
+        expect(REVIEW, RELEASE)
+        search("ReLeAsE", 3, [RELEASE, ATLAS, DRAFT])
+        expect("个人技能，所有项目都能用", RELEASE, "项目技能，只在各自的项目里用", ATLAS, DRAFT, "Handbook　1 个技能", "Atlas　1 个技能")
         capture("project-search")
         for summary, directory in [("整理提交记录", home / ".agents/skills/Demo/one/release"),
                                    ("核对桌面签名", auto / ".claude/skills/release"),
                                    ("为文档站整理版本说明", manual / "draft")]:
             read(summary, directory, "找到 3 个技能")
             assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "ReLeAsE"
-        search("Demo", 3, ["release", "review", "outline"])
-        search("one", 2, ["release", "review"])
-        search("签名", 1, ["release"])
-        expect("Atlas　1 个技能 · Codex 自动发现", "项目 · 1 个技能")
-        search("HandBook", 1, ["release"])
-        expect("Handbook　1 个技能 · 手动添加", "未安装")
+        search("Demo", 3, [RELEASE, REVIEW, OUTLINE])
+        search("one", 2, [RELEASE, REVIEW])
+        search("签名", 1, [ATLAS])
+        expect("Atlas　1 个技能", "项目技能，只在各自的项目里用", ATLAS)
+        search("HandBook", 1, [DRAFT])
+        expect("Handbook　1 个技能", DRAFT)
         search("无此技能", 0, [])
         key("Escape")
-        expect("个人 · 3 个技能", "review", "release")
+        expect("个人 · 3 个技能", REVIEW, RELEASE)
+        press("scope-picker")
         press("projects")
-        expect("2 个项目 · 2 个技能", "Atlas　1 个技能 · Codex 自动发现")
+        expect("2 个项目 · 2 个技能", "Atlas　1 个技能")
         selected("projects")
         capture("project-restart")
-        press("workspace:" + str(auto))
-        expect("核对桌面签名")
-        search("rEleASe", 3, ["release"] * 3)
-        expect("个人 · 1 个技能", "项目 · 2 个技能")
+        press("scope-picker")
+        expect("管理项目文件夹…")
+        press("scope:" + str(auto))
+        assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能", "全部", "可更新")
+        press("tab-mcp")
+        expect("重新核对", "添加服务器", "搜索 0 个服务器")
+        controls = {n["key"]: n for n in request("tree")["nodes"] if n.get("key")}
+        assert {"lookup", "mcp-reload", "mcp-create"} <= controls.keys()
+        assert controls["lookup"]["placeholder"] == "搜索 0 个服务器"
+        assert "mcp-count" not in controls
+        assert not {"scope-picker", "all", "updates"} & controls.keys()
+        assert "selected" in controls["tab-mcp"]["states"]
+        assert "selected" not in controls["tab-skill"].get("states", [])
+        press("mcp-reload")
+        key("CmdOrCtrl+F")
+        request("idle")
+        request("input", events=[dict(type="text", text="demo")])
+        assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "demo"
         key("Escape")
-        assert "为文档站整理版本说明" not in expect("2 个项目 · 2 个技能", "核对桌面签名")
+        request("idle")
+        assert not next(n for n in request("tree")["nodes"] if n.get("key") == "lookup").get("value")
+        press("mcp-create")
+        expect("新的 MCP 服务器", "从已有配置导入")
+        press("mcp-dismiss")
+        expect("搜索 0 个服务器")
+        press("tab-skill")
+        assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能")
+        press("scope-picker")
+        press("projects")
+        expect("2 个项目 · 2 个技能", ATLAS, DRAFT)
+        press("workspace:" + str(manual))
+        expect(ATLAS, "展开 Handbook")
+        search("rEleASe", 3, [RELEASE, ATLAS, DRAFT])
+        expect("个人技能，所有项目都能用", RELEASE, "项目技能，只在各自的项目里用", ATLAS, DRAFT)
+        key("Escape")
+        assert DRAFT not in expect("2 个项目 · 2 个技能", ATLAS, "展开 Handbook")
         selected("projects")
-        press("settings")
-        expect(str(manual), str(auto), "移除")
+        request("menu", path=["KitMesh", "设置…"])
+        expect(str(manual), str(auto), "移除", "Codex · 1 个技能", "手动添加")
         press("remove:" + str(manual))
         assert str(manual) not in expect("项目文件夹", str(auto))
         press("done")
@@ -783,6 +878,10 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
+            if phase in (4, 5) and sys.platform == "darwin":
+                subprocess.run(["osascript", "-l", "JavaScript", "-e",
+                                f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate"],
+                               check=True)
             if phase >= 4:
                 if os.name == "nt":
                     code = process.poll()

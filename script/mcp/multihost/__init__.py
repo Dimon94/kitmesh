@@ -89,12 +89,13 @@ def exercise(t):
         ui.screen("已添加", "编辑 "+name)
         return next(row["ID"] for row in state()["rows"] if row["Name"] == name)
 
-    def check(hosts, enabled=True, residual=()):
-        seen = ui.screen("分配与配置", "启用 demo")
+    def check(hosts, enabled=True, residual=(), blocked=False):
+        labels = ("编辑 demo", "已暂停" if not enabled else "本机命令")
+        seen = ui.screen("分配与配置", *labels)
         disk = state()
         row = next(r for r in disk["rows"] if r["ID"] == ident)
         require(row["Name"] == "demo" and row["Enabled"] == enabled and set(row["Assignments"]) == set(hosts)
-                and row["Arguments"] == [BLUE, ""] and seen["mcp-enable-"+ident]["checked"] == enabled,
+                and row["Arguments"] == [BLUE, ""],
                 "登记身份、开关、参数或分配不符")
         active = set(hosts if enabled else residual)
         require(set(disk["targets"]) == active, "个人入口范围不符")
@@ -104,13 +105,18 @@ def exercise(t):
                 slot = disk["targets"][host]
                 command = "external" if scenario == "S6" and host == "claude" else row["Command"]
                 require(slot["args"] == [BLUE, ""] and slot["command"] == command, "宿主丢失参数边界")
+        if not blocked:
+            ui.press("mcp-edit-"+ident)
+            detail = ui.screen("状态核对", "启用 demo")
+            require(detail["mcp-enable-"+ident]["checked"] == enabled, "详情内启停开关状态不符")
+            ui.press("mcp-dismiss")
         return disk
 
     def assign(host):
         ui.press("mcp-assign-"+ident+"-"+host)
 
-    def pause():
-        ui.press("mcp-enable-"+ident)
+    def pause(close_after=True):
+        ui.toggle_enable(ident, close_after=close_after)
 
     def block_pi():
         stage = f.private / "projection/pi/stage.json" if f else None
@@ -190,7 +196,7 @@ def exercise(t):
             ui.press("mcp-remove")
             ui.press("mcp-confirm")
             ui.reopen()
-            ui.screen("移除完成", "编辑 second", "1 台")
+            ui.expect_count("移除完成", 1, "编辑 second")
             after = state()
             require([r["ID"] for r in after["rows"]] == [other] and not after["targets"], "移除影响不符")
             sessions(t, [])
@@ -201,7 +207,7 @@ def exercise(t):
             other_window.number = 100
             try:
                 other_window.start()
-                other_window.press("mcp-enable-"+ident)
+                other_window.toggle_enable(ident)
                 other_window.screen("另一窗口暂停", "已暂停")
             finally:
                 other_window.close()
@@ -225,7 +231,7 @@ def exercise(t):
                     ui.press("mcp-remove")
                     ui.press("mcp-confirm")
                 else:
-                    pause()
+                    pause(close_after=False)
                 ui.reopen()
                 controls = ui.screen("仍可调用", "Pi · demo 入口仍在，仍可能调用", "重试 · Pi")
                 require("mcp-cancel" not in controls and "mcp-restore" not in controls, "部分完成仍允许取消或恢复")
@@ -233,7 +239,8 @@ def exercise(t):
                 sessions(t, ["pi"], ALL[:3])
                 before = state()
                 fix_pi(stage)
-                ui.screen("继续完成", "添加服务器")
+                controls = ui.screen("继续完成")
+                require("mcp-create" in controls and "mcp-reload" in controls, "完成后未恢复顶栏操作")
                 after = state()
                 require(not after["targets"] and all(before["files"][h] == after["files"][h] for h in ALL[:2]),
                         "重试重写成功项或留下入口")
@@ -246,7 +253,7 @@ def exercise(t):
             pause()
             paused = check(["pi"], False)
             stage = block_pi()
-            pause()
+            pause(close_after=False)
             ui.screen("单项恢复未写", "取消操作", "重试 · Pi")
             ui.press("mcp-cancel")
             if f:
@@ -282,7 +289,8 @@ def exercise(t):
             if f:
                 codex.write_bytes(original)
             ui.press("mcp-retry-"+ident+"-codex")
-            ui.screen("修复后重试", "已写入")
+            controls = ui.screen("修复后重试", "编辑 a-b")
+            require(controls["mcp-assign-"+ident+"-codex"]["checked"], "修复后未分配 Codex")
             require(set(state()["rows"][0]["Assignments"]) == {"codex"}, "重试了非目标宿主")
         elif scenario == "S6":
             ident = add(["claude"])
@@ -293,13 +301,14 @@ def exercise(t):
             ui.screen("外部变更", "入口已变更", "Claude Code · demo")
             require(state() == drift, "重新核对发生写入")
             assign("pi")
-            check(["claude", "pi"])
+            check(["claude", "pi"], blocked=True)
             require(state()["files"]["claude"] == drift["files"]["claude"], "Pi 分配覆盖外改")
             if f:
                 f.change("repair")
             fixed = state()
             ui.press("mcp-reload")
-            ui.screen("恢复原件", "已写入")
+            controls = ui.screen("恢复原件", "编辑 demo")
+            require(controls["mcp-assign-"+ident+"-claude"]["checked"], "恢复原件后分配异常")
             require(state() == fixed, "修复后重新核对发生写入")
         elif scenario == "S8":
             ident = add(["claude"])
@@ -336,7 +345,11 @@ def exercise(t):
                         "显示未获授权的操作")
                 before = state()
                 ui.press("mcp-"+action+"-"+ident+"-pi")
-                ui.screen("处理完成", "需要处理" if replaced else "已写入")
+                if replaced:
+                    ui.screen("处理完成", "需要处理")
+                else:
+                    controls = ui.screen("处理完成", "编辑 demo")
+                    require(controls["mcp-assign-"+ident+"-pi"]["checked"], "补记后未分配 Pi")
                 require(state()["files"] == before["files"], "补记或保留现场重写了入口")
                 if not replaced:
                     check(["claude", "pi"])
@@ -371,7 +384,7 @@ def exercise(t):
             ui.press("mcp-edit-"+ident)
             ui.fill(name="taken")
             ui.press("mcp-save")
-            seen = ui.screen("部分改名", "改名未完成 · demo → taken", "已写入 taken", "重试 · Pi")
+            seen = ui.screen("部分改名", "改名未完成 · demo → taken", "重试 · Pi")
             before = state()
             require("mcp-restore" not in seen and set(before["targets"]) == {"pi"}, "冲突丢失旧名或允许恢复")
             if f:
@@ -428,7 +441,8 @@ def exercise(t):
             ui.fill(env="", command=draft(first="failed")["CommandLine"])
             ui.press("mcp-save")
             assign("antigravity")
-            ui.screen("无法启动", "已分配给 4 个宿主", "已写入")
+            controls = ui.screen("无法启动", "编辑 demo")
+            require(all(controls["mcp-assign-"+ident+"-"+h]["checked"] for h in ALL), "四宿主未全部分配")
             sessions(t, [], failed=True)
         else:
             raise ValueError("未识别的 M02 场景")

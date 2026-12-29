@@ -14,11 +14,6 @@ import (
 )
 
 func projectNotices(scan discovery.ProjectScan) {
-	for _, source := range scan.Sources {
-		if source.Missing {
-			ui.Text(source.Path+" 尚无项目记录。可在设置中手动添加项目文件夹。").Style(muted, s.BreakAll(true)).Selectable()
-		}
-	}
 	if len(scan.Issues) > 0 {
 		ui.Text("项目读取不完整。请检查以下位置，修复后重新扫描。").Role(ui.RoleAlert)
 		for _, issue := range scan.Issues {
@@ -93,6 +88,11 @@ func projectSettings(a *app.App, done func()) {
 					}
 				})
 			})
+		}
+		for _, source := range m.Projects.Sources {
+			if source.Missing {
+				ui.Text(source.Path+" 尚无项目记录。可在设置中手动添加项目文件夹。").Style(muted, s.BreakAll(true)).Selectable()
+			}
 		}
 		projectNotices(m.Projects)
 	})

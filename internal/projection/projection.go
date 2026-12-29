@@ -140,8 +140,12 @@ func gitRoot(o p.Original, root p.CanonicalPath) p.CanonicalPath {
 }
 
 func (s *Projection) profiles() map[p.Host]p.Profile {
+	return profilesByHost(hostprofile.Available(s.locations))
+}
+
+func profilesByHost(available []p.Profile) map[p.Host]p.Profile {
 	profiles := make(map[p.Host]p.Profile)
-	for _, profile := range hostprofile.Available(s.locations) {
+	for _, profile := range available {
 		profiles[profile.Host] = profile
 	}
 	return profiles

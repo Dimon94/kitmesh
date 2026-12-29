@@ -17,11 +17,12 @@ def invalid(t, baseline):
         require([controls["mcp-" + key]["value"] for key in ("name", "command", "env")] ==
                 [name, command, env], "错误后草稿丢失")
     ui.press("mcp-dismiss")
-    ui.screen("取消", "0 台")
-    ui.press("nav-skills")
-    ui.screen("返回技能", "个人 · 1 个技能", "搜索个人和项目技能")
-    ui.press("scan")
-    ui.screen("重扫", "个人 · 1 个技能")
+    ui.expect_count("取消", 0)
+    ui.press("tab-skill")
+    ui.screen("返回技能", "SKILL", "搜索 1 个技能")
+    if t.fixture:
+        ui.request("menu", path=["KitMesh", "重新扫描"])
+    ui.screen("重扫", "搜索 1 个技能")
     require(t.disk() == baseline and not t.panel("read")["Entries"], "取消或重扫写入或执行了命令")
 
 
@@ -29,7 +30,7 @@ def exercise(t, baseline):
     t.ui = ui = Desktop(t)
     try:
         ui.start()
-        ui.screen("空库", "0 台")
+        ui.expect_count("空库", 0, "还没有服务器。点「添加」配置本地命令或远程地址。")
         require(t.disk() == baseline, "打开应用写入或执行了命令")
         if t.scenario == "S1":
             return invalid(t, baseline)
@@ -110,9 +111,9 @@ def remove(t):
     require(fields["mcp-name"]["value"] == "unsaved" and t.disk() == before, "取消移除丢失草稿或写入磁盘")
     ui.press("mcp-remove")
     ui.press("mcp-confirm")
-    ui.screen("移除", "1 台", "编辑 second")
+    ui.expect_count("移除", 1, "编辑 second")
     ui.reopen()
-    ui.screen("重开", "1 台", "编辑 second", "仅在资源库")
+    ui.expect_count("重开", 1, "编辑 second", "本机命令")
     rows = t.panel("read")["Entries"]
     after = t.disk()
     require(len(rows) == 1 and rows[0]["Server"]["ID"] == t.second and
@@ -140,16 +141,17 @@ def conflict(t, saved):
                 state["Failure"]["Code"] == "nameConflict" and t.disk()["host"] == occupied["host"], "冲突覆盖个人配置")
         if not edit:
             ui.press("mcp-cancel")
-            ui.screen("取消冲突", "1 台", "编辑 demo")
+            ui.expect_count("取消冲突", 1, "编辑 demo")
             read = t.panel("read")
             require(not read["Actions"] and len(read["Entries"]) == 1 and
                     t.disk()["host"] == occupied["host"], "取消冲突仍有残留")
     t.change("release")
     ui.press("mcp-retry-" + t.identity + "-claude")
-    ui.screen("重试", "编辑 taken", "已写入")
+    controls = ui.screen("重试", "编辑 taken")
+    require(controls["mcp-assign-" + t.identity + "-claude"]["checked"], "重试后未保持分配")
     t.state("taken")
     t.submit("add", Draft=draft("second"))
-    ui.screen("换名添加", "2 台", "编辑 second", "编辑 taken")
+    ui.expect_count("换名添加", 2, "编辑 second", "编辑 taken")
     disk = t.disk()
     require(disk["targets"] == {"taken": stdio(), "second": stdio()} and
             disk["neighbors"] == saved["neighbors"], "换名添加影响旧入口或邻项")
@@ -172,7 +174,10 @@ def replaced(t):
         t.submit(undo)
         t.state()
         drift = t.change("drift")
-        t.ui.press("mcp-" + ("enable" if kind == "pause" else "assign") + "-" + t.identity + ("-claude" if kind == "revoke" else ""))
+        if kind == "pause":
+            t.ui.toggle_enable(t.identity, close_after=False)
+        else:
+            t.ui.press("mcp-assign-" + t.identity + "-claude")
         t.ui.screen("拒绝外改", "受管入口已更改或缺失。核对个人配置，恢复原入口后重试。")
         pending = t.panel("read")
         require(pending["Failure"]["Code"] == "targetChanged" and t.disk()["host"] == drift["host"],

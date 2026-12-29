@@ -64,23 +64,17 @@ def exercise(phase, home, config, request, key, search, expect, capture):
         assert focus.get("key") == name, (name, focus)
         key("Enter")
 
-    def activity(blocked=False):
-        enter("app-menu")
-        expect("帮助", "来源映射…")
-        if not blocked or sys.platform == "win32":
-            key("Down")
-        key("Right")
-        expect("操作记录…")
-        key("Enter")
+    def activity():
+        request("menu", path=["帮助", "操作记录…"])
         expect("操作记录", "当时记录")
 
     if phase == 6:
         original, audit = registry.read_bytes(), history.read_bytes()
         future = f"登记版本过高，请升级 KitMesh 后重新扫描。文件位置为 {registry}"
         shown = expect("无法读取登记", future, "退出自行修复", "重置为空登记…")
-        assert "我的技能" not in shown and "发现旧版文件" not in shown
+        assert "个人 · 4 个技能" not in shown and "one　2 个技能" not in shown and "发现旧版文件" not in shown
         capture("restricted")
-        activity(True)
+        activity()
         assert not {"clear-history", "locate", "reset"} & {n.get("key") for n in nodes()}
         enter("close-history")
         enter("reset")
@@ -123,7 +117,7 @@ def exercise(phase, home, config, request, key, search, expect, capture):
         kept_files = set(support.glob("registry.reset-*"))
         enter("reset")
         enter("confirm-reset")
-        expect("我的技能", "登记已重置。原文件已保留在以下位置。")
+        expect("个人 · 4 个技能", "登记已重置。原文件已保留在以下位置。")
         saved, = set(support.glob("registry.reset-*")) - kept_files
         expect(str(saved))
         assert saved.read_bytes() == b"{" and json.loads(registry.read_bytes())["schemaVersion"] == 3
@@ -132,7 +126,7 @@ def exercise(phase, home, config, request, key, search, expect, capture):
         key("CmdOrCtrl+W")
         return
 
-    expect("我的技能", "发现旧版文件")
+    expect("个人 · 4 个技能", "发现旧版文件")
     before, audit = registry.read_bytes(), history.read_bytes()
     enter("residue")
     expect("Pi · 可卸载旧扩展", str(script), "Codex · 手动核对共享设置", str(shared),
@@ -161,11 +155,11 @@ def exercise(phase, home, config, request, key, search, expect, capture):
     assert not script.exists() and shared.read_text() == "[[skills.config]]"
     shared.write_text("")
     enter("recheck")
-    assert "发现旧版文件" not in expect("我的技能")
-    enter("owner:Demo")
-    enter("repo:Demo/one")
-    expect("review")
-    search("release", 2, ["release", "release"])
+    assert "发现旧版文件" not in expect("个人 · 4 个技能")
+    expect("one　2 个技能", "two　提取文章提纲", "book　撰写公告")
+    enter("repo:github.com/Demo/one")
+    expect("review　检查改动")
+    search("release", 2, ["release　整理提交记录", "book　撰写公告"])
     activity()
     assert [n["key"] for n in nodes() if n.get("key", "").startswith("record:")] == [
         "record:" + k for k in ("failed", "copy", "orphan", "undo", "take", "check", "old")]
@@ -188,11 +182,11 @@ def exercise(phase, home, config, request, key, search, expect, capture):
     enter("record:old")
     expect("/install/demo", "github.com/North/book　·　release")
     enter("close-history")
-    expect("找到 2 个技能", "release")
+    expect("找到 2 个技能", "release　整理提交记录", "book　撰写公告")
     key("CmdOrCtrl+F")
     key("CmdOrCtrl+A")
     key("Backspace")
-    expect("review")
+    expect("review　检查改动")
     activity()
     enter("locate")
     expect("当前状态 · release", "有本地修改。请先处理本地修改，再检查更新。", str(root))
@@ -209,5 +203,5 @@ def exercise(phase, home, config, request, key, search, expect, capture):
     expect("暂无记录")
     assert json.loads(history.read_bytes())["records"] == [] and registry.read_bytes() == before
     enter("close-history")
-    expect("review")
+    expect("review　检查改动")
     key("CmdOrCtrl+W")

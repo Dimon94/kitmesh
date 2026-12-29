@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -80,11 +82,7 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 		}
 		for _, e := range d.Entries {
 			surfacePath(e.AsFound)
-			label := "消费者 "
-			if e.Workspace != "" {
-				label = "项目候选 "
-			}
-			ui.Text(label + hostNames(e.Hosts)).Selectable()
+			surfaceRoutes(v.Report, e)
 			surfaceEvidence("完整路径、归属与依据", func() {
 				ui.Text("实际去向").Style(muted)
 				surfacePath(string(e.Dir))
@@ -123,6 +121,59 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 			surfaceRequest(a, v)
 		}
 	})
+}
+
+// 同一实际目录可从多个入口读到。按原见路径和工作区分开，避免把共享读者算到独立入口。
+func surfaceRoutes(report readmodel.SurfaceReport, entry p.Installation) {
+	if entry.Workspace != "" {
+		ui.Text("项目工作区 · 候选尚未核实实际读取").Style(muted)
+		surfacePath(string(entry.Workspace))
+	} else {
+		ui.Text("个人范围").Style(muted)
+	}
+	for _, path := range report.Paths {
+		if path.Location.Dir != entry.Dir {
+			continue
+		}
+		for _, route := range path.Routes {
+			if route.Path != entry.AsFound || route.Workspace != entry.Workspace {
+				continue
+			}
+			kind := "独立入口"
+			if route.Kind == p.ReachCandidate {
+				kind = "项目候选"
+			} else if len(entry.Hosts) > 1 {
+				kind = "共享读者"
+			}
+			installed := "安装未知"
+			if route.Installed {
+				installed = "已安装"
+			}
+			ui.Text(hostNames([]p.Host{route.Host}) + " · " + kind + " · " + installed).Style(s.FontWeight(s.Semibold)).Selectable()
+			var levels []string
+			for _, level := range route.Support.Levels {
+				levels = append(levels, levelNames[level])
+			}
+			support := "档位支持未知"
+			if len(levels) > 0 {
+				support = "支持" + strings.Join(levels, "、")
+			} else if route.Support.Limit != "" {
+				support = "不支持项目改档"
+			}
+			ui.Text(support).Style(muted).Selectable()
+			if route.Support.Limit != "" {
+				ui.Text(route.Support.Limit).Selectable()
+			}
+			if b := route.Blocked; b != nil {
+				ui.Text("个人安装受限 · " + b.Reason).Selectable()
+				surfacePath(b.Path)
+			} else if route.Kind == p.ReachCandidate {
+				ui.Text("项目入口写入权限未知。").Style(muted)
+			} else {
+				ui.Text("个人安装未发现限制，入口写入权限未知。").Style(muted)
+			}
+		}
+	}
 }
 
 func surfaceEvidence(label string, body func()) {

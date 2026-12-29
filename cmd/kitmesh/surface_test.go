@@ -106,6 +106,9 @@ func TestSurfaceMenu(t *testing.T) {
 		t.Fatal(view.Texts())
 	}
 	click("查看技术详情")
+	if !has("项目工作区 · 候选尚未核实实际读取") || !has("Claude Code · 项目候选 · 已安装") || !has("不支持项目改档") || !has("全局设置按名称覆盖") || !has(filepath.Join(root, ".claude/skills/release")) || has("共享读者") || has("独立入口") {
+		t.Fatal("当前项目候选或限制说明错误", view.Texts())
+	}
 	if has(other) || !has("复制命令") {
 		t.Fatal(view.Texts())
 	}

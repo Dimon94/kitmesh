@@ -157,6 +157,7 @@ func (r *router) reload(s mcp.Snapshot) {
 	r.servers = nil
 	for _, e := range s.Entries {
 		server := e.Server
+		server.ToolPolicy = clonePolicy(server.ToolPolicy)
 		server.Assignments = maps.Clone(server.Assignments)
 		r.servers = append(r.servers, server)
 		if !server.Enabled || server.Direct || len(server.Assignments) == 0 {
@@ -340,7 +341,7 @@ func (r *router) list(ctx context.Context, u *upstream) error {
 
 func (r *router) notify() {
 	for h := range r.fingerprints {
-		fp := Fingerprint(slices.Collect(maps.Values(r.catalog(h).rows)))
+		fp := r.fingerprint(h)
 		if fp == r.fingerprints[h] {
 			continue
 		}
@@ -355,6 +356,8 @@ func (r *router) notify() {
 		}
 	}
 }
+
+var errDisabled = errors.New("工具已禁用，请在工具策略中启用。")
 
 const changed = "工具列表已变化，请重新列举"
 
@@ -390,15 +393,16 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 			}
 		}
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		list := r.catalog(c.host)
+		c.listed = list.rows
+		r.mu.Unlock()
+		list.describe(c.host)
 		if len(failures) > 0 {
 			if list.Meta == nil {
 				list.Meta = map[string]any{}
 			}
 			list.Meta["kitmesh/failures"] = failures
 		}
-		c.listed = list.rows
 		return list, nil
 	}
 	name := m.Params.Name
@@ -415,6 +419,9 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 			continue
 		}
 		assigned = true
+		if (!listed || old.ServerID == s.ID) && s.ToolPolicy.Tools[strings.TrimPrefix(name, s.Name+"__")].Disabled {
+			return nil, errDisabled
+		}
 		// 只刷新可能产生该公开名的服务器。无关变更不影响这一行。
 		if listed && s.ID != old.ServerID {
 			other := pool[s.ID]
@@ -442,12 +449,22 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	}
 	// 排队或打开连接期间可能撤销分配或替换连接。通过本次核对后允许在途调用完成。
 	r.mu.Lock()
-	same := r.pool[old.ServerID] == u && c.listed[name] == old && r.catalog(c.host).rows[name] == old
+	current := r.catalog(c.host)
+	same := r.pool[old.ServerID] == u && c.listed[name] == old && current.rows[name] == old
+	disabled := u.server.ToolPolicy.Tools[old.Tool].Disabled
 	r.mu.Unlock()
+	if !same && disabled {
+		return nil, errDisabled
+	}
 	if !same {
 		return nil, errors.New(changed)
 	}
-	result, err := u.session.CallTool(ctx, old.Tool, m.Params.Arguments)
+	plan := resolve(current.policies[name], old.Tool, c.host, current.schemas[name])
+	args, injected, err := plan.arguments(m.Params.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	result, err := u.session.CallTool(ctx, old.Tool, args)
 	var rpc *transport.RPCError
 	if err != nil && !errors.As(err, &rpc) {
 		u.close()
@@ -455,11 +472,21 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	}
 	u.last = time.Now()
 	r.arm(u)
+	// 上游错误可能原样回显注入参数。
+	if injected && (rpc != nil || result.ErrorResult != nil) {
+		return nil, errors.New("工具调用失败，请核对参数和工具策略。")
+	}
 	if rpc != nil {
 		return nil, rpc
 	}
 	if result.ErrorResult != nil {
 		return result.ErrorResult, nil
+	}
+	if len(plan.skipped) > 0 {
+		return struct {
+			transport.ToolResult
+			Meta map[string]any `json:"_meta"`
+		}{result, map[string]any{"kitmesh/warnings": plan.skipped}}, nil
 	}
 	return result, nil
 }

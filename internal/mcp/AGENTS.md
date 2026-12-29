@@ -105,3 +105,11 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 - Claude Code 2.1.358 的 stream-json 控制会话收到 404 后重新初始化并列举，收到通知后自动重列，`mcp_status` 可见新工具。单次 `mcp get` 遇到 404 则报告取工具失败。
 - Codex CLI 0.180.0 的 app-server 临时线程收到 404 后重新初始化、列举并进入 ready。通知发出后约 8 秒内未观察到自动重列。主动查询 `mcpServerStatus/list` 后可见新工具，自动刷新为 Unknown。
 - 实际模型对话中的恢复为 Unknown。工具清单未刷新或连接失效时，需新开会话。
+
+## M09 工具策略只约束经共享路由的调用
+
+1. `library.go` 的 `Save(SetToolPolicy)` 按稳定服务器 ID 和 `Before` 整体替换 `ToolPolicy`。工具键用原工具名。省略规则默认启用，删除缺省值键即清除。旧登记和上游新工具不需要迁移。`server_record.go` 在原登记中编码策略。`library/draft.go` 和 `library/library.go` 在原锁内核对版本并保存，跳过宿主配置交付，再经 `NewWithRouter` 重载。
+2. `Change.InputSchemas` 按原工具名传入上游原始 schema，仅供本次离线校验。`library/policy.go` 和 `library/policy/schema.go` 核对显式属性、类型、枚举、常量、数值与长度范围、数组项和嵌套对象。无法判定的字段约束和外部引用拒绝注入。禁止用缺省值保存密钥或凭据。保存时拒绝凭据字段与已知凭据格式。日志和错误不得包含缺省值。
+3. `router/mapping.go` 过滤禁用工具，策略参与各入口通知指纹。`router/policy.go` 用最新列举的 schema 计算可注入字段，列举时在字段的 `default` 标明有效值，并从 `required` 中移除。仅向 `properties` 明确声明的兼容字段传入已绑定会话的入口名。工具级 `ClientNameParam` 优先于服务器设置。显式参数优先于入口名，入口名优先于静态缺省值。
+4. `router/router.go` 转发前核对禁用状态和当前策略。列举结果的 `_meta["kitmesh/warnings"]` 按公开名列出不兼容字段，调用成功时返回该工具的跳过字段。缺失受影响的必填参数时拒绝转发。`LocalServer.DirectLimited(route, host)` 为真时须显示直连限制，单项直连、总路由关闭或宿主未连接时均不能拦截直连调用。
+5. `go test -race -count=1 -v ./internal/mcp/library ./internal/mcp/router -run TestM09` 覆盖登记重开、陈旧版本、离线拒绝、四入口合成 stdio 回显、双端通知、上游新增工具与 schema 漂移。

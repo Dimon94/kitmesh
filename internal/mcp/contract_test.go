@@ -2,8 +2,11 @@ package mcp_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
@@ -31,6 +34,40 @@ func (unavailable) Apply(change mcp.PersonalChange) (mcp.HostFact, error) {
 }
 func (unavailable) RestoreLastWrite(host mcp.AgentHost, op mcp.OperationID) (mcp.HostFact, error) {
 	return mcp.HostFact{Target: mcp.PersonalTarget{Host: host, Operation: op}}, errUnimplemented
+}
+
+// 拒绝桩记录收到的组，证明样本能经公开签名原样传递。
+func (u unavailable) Enumerate(host mcp.AgentHost) (mcp.PersonalEntries, error) {
+	return mcp.PersonalEntries{Host: host, State: mcp.HostReadFailed, Problem: unimplementedFailure}, errUnimplemented
+}
+func (unavailable) Import(group mcp.ConfirmedGroup) (mcp.ImportResult, error) {
+	received = append(received, group)
+	return mcp.ImportResult{Status: mcp.Rejected}, errUnimplemented
+}
+
+var (
+	unimplementedFailure = &mcp.Failure{Code: mcp.SourceUnverified, Reason: "未实现", Remedy: "等待实现票接入。"}
+	received             []mcp.ConfirmedGroup
+)
+
+type unavailableDiscovery struct{}
+
+func (unavailableDiscovery) Sources(scope mcp.PersonalScope) mcp.Report {
+	report := mcp.Report{}
+	for _, host := range scope.Hosts {
+		report.Hosts = append(report.Hosts, mcp.HostRead{Host: host, State: mcp.HostReadFailed, Problem: unimplementedFailure})
+	}
+	return report
+}
+func (unavailableDiscovery) Confirm(mcp.SelectionID) (mcp.ConfirmedGroup, error) {
+	return mcp.ConfirmedGroup{}, errUnimplemented
+}
+
+type unavailablePanel struct{ library mcp.SourceLibrary }
+
+func (unavailablePanel) Sources() mcp.Report { return mcp.Report{} }
+func (p unavailablePanel) Import(group mcp.ConfirmedGroup) (mcp.ImportResult, error) {
+	return p.library.Import(group)
 }
 
 type unavailableProfile struct{}
@@ -188,6 +225,8 @@ func TestIsolatedContract(t *testing.T) {
 	_, err = panel.Submit(mcp.Action{Resolution: &restore})
 	rejected(t, "Submit 恢复", err)
 
+	checkSources(t, loc, command)
+
 	for _, sample := range samples {
 		got, err := os.ReadFile(filepath.Join(loc.Home, sample.path))
 		if err != nil || string(got) != sample.original {
@@ -201,4 +240,134 @@ func TestIsolatedContract(t *testing.T) {
 		t.Fatalf("应用目录应为空，得到 %v，错误 %v", files, err)
 	}
 	t.Log("四端拒绝桩无成功证据，宿主原文不变，应用目录为空，命令启动数为零")
+}
+
+// checkSources 核对 M04 来源合同：四端事实、复核组、视图摘要与逐组结果经公开签名传递，
+// 拒绝桩上任何正例断言都不能通过。
+func checkSources(t *testing.T, loc personal.Locations, command string) {
+	t.Helper()
+	var newDiscovery mcp.NewDiscovery = func(personal.Locations, mcp.SourceProjection, mcp.Library) mcp.Discovery {
+		return unavailableDiscovery{}
+	}
+	var enumerator mcp.SourceProjection = unavailable{}
+	var library mcp.SourceLibrary = unavailable{}
+	discovery := newDiscovery(loc, enumerator, unavailable{})
+	var panel mcp.SourcePanel = unavailablePanel{library}
+
+	hosts := []mcp.AgentHost{personal.Claude, personal.Codex, personal.Pi, personal.Antigravity}
+	scope := mcp.PersonalScope{Hosts: hosts}
+	const secret, digest = "sk-样例明文", "digest-本轮内容"
+	link := definition.Stdio{Command: command, Args: []string{"--mode", ""}, Env: map[string]string{"TOKEN": "${TOKEN}"}}
+	echo := definition.Definition{Name: "local-echo", Link: link}
+	facts := map[mcp.AgentHost]mcp.PersonalEntries{}
+	unverified := &mcp.Failure{Code: mcp.SourceUnverified, Reason: "缺少宿主读回，只能查看。", Remedy: "保持只读。"}
+	colored := definition.Definition{Name: "colored", Link: definition.Stdio{Command: command, Env: map[string]string{"COLOR": secret}}}
+	for _, host := range hosts {
+		facts[host] = mcp.PersonalEntries{Host: host, Path: string(host) + "/个人配置", State: mcp.HostListed, Entries: []mcp.PersonalEntry{
+			{Key: "local-echo", Definition: &echo, Enabled: true, Origin: mcp.UnknownSource, Digest: digest, Problem: unverified},
+			{Key: "colored", Definition: &colored, Enabled: true, Origin: mcp.UnknownSource, Digest: digest, Problem: unverified},
+		}}
+	}
+	codex := facts[personal.Codex]
+	codex.Entries = []mcp.PersonalEntry{
+		{Key: "local-echo", Definition: &echo, Enabled: true, Origin: mcp.DirectPersonal, Digest: digest},
+		{Key: "only-file", Enabled: true, Origin: mcp.UnknownSource, Problem: unverified},
+	}
+	facts[personal.Codex] = codex
+
+	group := mcp.ConfirmedGroup{
+		Selection: "scan-1/local-echo", Scope: scope, Definition: echo,
+		Sources: []mcp.SourceBinding{{Host: personal.Codex, Path: codex.Path, Key: "local-echo", Origin: mcp.DirectPersonal, Digest: digest}},
+	}
+	missing := mcp.ConfirmedGroup{Selection: "scan-1/only-file", Scope: scope}
+	report := mcp.Report{Rows: []mcp.SourceRow{
+		{Selection: group.Selection, Name: echo.Name, Transport: "stdio", Arguments: len(link.Args), References: len(link.Env),
+			Sources: []mcp.RowSource{{Host: personal.Codex, Origin: mcp.DirectPersonal, Enabled: true}}, Capability: mcp.Importable},
+		{Name: "only-file", Capability: mcp.ReadOnlySource, Reason: unverified,
+			Sources: []mcp.RowSource{{Host: personal.Codex, Origin: mcp.UnknownSource, Enabled: true}}},
+		{Name: "colored", Transport: "stdio", References: 1, Capability: mcp.ReadOnlySource, Reason: unverified,
+			Sources: []mcp.RowSource{{Host: personal.Claude, Origin: mcp.UnknownSource, Enabled: true}}},
+	}}
+	for _, host := range hosts {
+		report.Hosts = append(report.Hosts, mcp.HostRead{Host: host, State: facts[host].State})
+	}
+
+	// 视图类型不含定义、连接、原文或摘要字段，展示值里也找不到命令、参数、引用、摘要和凭据。
+	for _, view := range []reflect.Type{reflect.TypeOf(mcp.Report{}), reflect.TypeOf(mcp.HostRead{}), reflect.TypeOf(mcp.SourceRow{}), reflect.TypeOf(mcp.RowSource{})} {
+		for i := range view.NumField() {
+			field := view.Field(i)
+			if field.Name == "Digest" || field.Name == "Definition" || field.Type == reflect.TypeOf(definition.Definition{}) {
+				t.Errorf("视图类型 %s 暴露了 %s", view.Name(), field.Name)
+			}
+		}
+	}
+	shown := fmt.Sprintf("%+v", report)
+	for _, hidden := range []string{command, "--mode", "${TOKEN}", digest, secret} {
+		if strings.Contains(shown, hidden) {
+			t.Errorf("视图摘要泄露了 %q", hidden)
+		}
+	}
+
+	// 正例断言：读到四端、可选行能换出复核组、导入得到稳定 ID。拒绝桩上必须全部失败。
+	listed := func(r mcp.Report) error {
+		for _, read := range r.Hosts {
+			if read.State != mcp.HostListed {
+				return fmt.Errorf("%s 未列出", read.Host)
+			}
+		}
+		if len(r.Hosts) != len(hosts) {
+			return errors.New("宿主数不符")
+		}
+		return nil
+	}
+	imported := func(r mcp.ImportResult, err error) error {
+		if err != nil || r.ServerID == "" || (r.Status != mcp.Created && r.Status != mcp.Existing) {
+			return fmt.Errorf("未导入：%s，%v", r.Status, err)
+		}
+		return nil
+	}
+	if listed(report) != nil {
+		t.Fatal("正例断言在合成样本上应通过")
+	}
+	if imported(mcp.ImportResult{Status: mcp.Created, ServerID: "A"}, nil) != nil {
+		t.Fatal("导入正例断言在合成结果上应通过")
+	}
+
+	got := discovery.Sources(scope)
+	if listed(got) == nil || len(got.Rows) != 0 {
+		t.Fatal("拒绝桩的扫描结果不能通过正例断言")
+	}
+	for _, read := range got.Hosts {
+		if read.Problem == nil {
+			t.Fatalf("%s 的拒绝缺少原因", read.Host)
+		}
+	}
+	for _, host := range hosts {
+		entries, err := enumerator.Enumerate(host)
+		if !errors.Is(err, errUnimplemented) || entries.Host != host || entries.State == mcp.HostListed || len(entries.Entries) != 0 {
+			t.Fatalf("%s 的 Enumerate 未明确拒绝", host)
+		}
+	}
+	if _, err := discovery.Confirm(group.Selection); !errors.Is(err, errUnimplemented) {
+		t.Fatalf("Confirm 未明确拒绝，得到 %v", err)
+	}
+
+	received = nil
+	for _, candidate := range []mcp.ConfirmedGroup{group, missing} {
+		for name, call := range map[string]func(mcp.ConfirmedGroup) (mcp.ImportResult, error){
+			"Library.Import": library.Import, "Panel.Import": panel.Import,
+		} {
+			result, err := call(candidate)
+			if !errors.Is(err, errUnimplemented) || result.ServerID != "" || imported(result, err) == nil {
+				t.Fatalf("%s 在拒绝桩上返回了成功结果 %+v", name, result)
+			}
+		}
+	}
+	if len(received) != 4 || !reflect.DeepEqual(received[0], group) || !reflect.DeepEqual(received[2], missing) {
+		t.Fatalf("复核组未原样传递，收到 %d 组", len(received))
+	}
+	args := received[0].Definition.Link.(definition.Stdio).Args
+	if len(args) != 2 || args[1] != "" || received[0].Definition.Link.(definition.Stdio).Env["TOKEN"] != "${TOKEN}" {
+		t.Fatal("空参数或同名引用在传递中丢失")
+	}
 }

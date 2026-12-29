@@ -6,8 +6,6 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
-	"github.com/Dimon94/kitmesh/internal/mcp/library"
-	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,21 +24,28 @@ type result struct {
 }
 
 type screen struct {
-	api     mcp.Panel
+	api     sourcePanel
 	current *ui.Signal[*result]
 	editing *ui.Signal[*mcp.Entry]
 }
 
 // View 在主窗口的 MCP 分区内构建。每次进入都从同一份个人目录重新核对。
 func View(loc personal.Locations) {
-	api := New(library.New(loc, projection.New(loc)))
+	api := NewSources(loc)
 	v := screen{
 		api:     api,
 		current: ui.NewSignal(newResult(api.Reload())),
 		editing: ui.NewSignal[*mcp.Entry](nil),
 	}
+	page := ui.NewSignal(0)
+	tabs := ui.Segmented(page, "资源库中", "Agent 中已有")
+	tabs.Choice(0).Key("mcp-library")
+	tabs.Choice(1).Key("mcp-sources")
+	ui.TabPanels(page, v.libraryPage, v.sourcesPage).Style(s.Gap(12))
+}
+
+func (v screen) libraryPage() {
 	ui.Row().Style(line).Children(func() {
-		ui.Text("资源库中").Style(heading)
 		ui.Text(func() string {
 			r := v.current.Get()
 			if r.problem != nil && len(r.Entries) == 0 && r.Pending == nil {

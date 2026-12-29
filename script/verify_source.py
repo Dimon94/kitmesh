@@ -50,7 +50,7 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
     if phase == 8:
         local = home / "local folder"
         original = (local / "SKILL.md").read_bytes()
-        expect("个人 · 0 个技能", "还没有个人技能。")
+        expect("个人 · 0 个技能", "还没有找到技能")
         press("empty-source")
         expect("添加来源", "选择文件夹…", "预览")
         submit(local.as_uri())
@@ -83,13 +83,16 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
         root, = (support / "Sources").iterdir()
         directory = root / "beta"
         expect("个人 · 2 个技能")
-        search("生成摘要", 1, ["beta"])
+        search("生成摘要", 1, ["beta　生成摘要"])
+        expand, = (n for n in request("tree")["nodes"] if n.get("label") == "展开 beta")
+        request("act", id=expand["id"], action="press")
+        expect("预览安装　" + str(directory))
         press("retained:" + str(directory))
         shown = expect("从原件安装", "找到 1 个原件", "beta", "生成摘要", str(directory), "已预选")
         assert "alpha" not in shown and "整理素材" not in shown
         capture("source-retained")
         press("cancel-source")
-        expect("找到 1 个技能", "beta")
+        expect("找到 1 个技能", "beta　生成摘要")
         assert registry.read_bytes() == original
     assert not list(temporary.glob("*")) and not (home / ".codex/skills").exists()
     print("来源预览已取消，暂存已释放，登记与宿主未写入", phase, flush=True)

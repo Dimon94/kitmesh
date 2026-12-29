@@ -342,7 +342,7 @@ def exercise(stream, home, config, output, phase):
         key("CmdOrCtrl+A")
         request("input", events=[dict(type="text", text=query)])
         shown = expect(f"找到 {count} 个技能", *rows)
-        assert sorted(s for s in shown if s in {"release", "review", "outline", "alpha", "beta"}) == sorted(rows), shown
+        assert sorted(s for s in shown if s in {"release", "review", "outline", "alpha", "beta", "alpha　整理素材", "beta　生成摘要"}) == sorted(rows), shown
         field = next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")
         assert field["value"] == query, field
 
@@ -543,7 +543,7 @@ def exercise(stream, home, config, output, phase):
     root = home / ".agents/skills"
     root.rename(home / "outside")
     press("scan")
-    expect("还没有个人技能。", "个人 · 0 个技能")
+    expect("还没有找到技能", "个人 · 0 个技能")
     press("projects")
     expect("0 个项目 · 0 个技能", "没有找到项目？在设置里添加项目文件夹。",
            str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
@@ -575,7 +575,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         selected("projects")
         capture("project-only")
         press("personal")
-        expect("还没有个人技能。")
+        expect("还没有找到技能")
         selected("personal")
         press("projects")
         press("settings")

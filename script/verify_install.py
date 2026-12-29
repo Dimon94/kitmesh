@@ -2,7 +2,6 @@
 
 import json
 import os
-from urllib.parse import quote_plus
 
 
 def prepare(phase, home, config, env, write_skill, commit):
@@ -40,7 +39,7 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
         request("idle")
 
     def add(value, count):
-        expect("还没有个人技能。")
+        expect("还没有找到技能")
         press("empty-source")
         expect("添加来源")
         request("act", key="source-input", action="focus")
@@ -82,10 +81,10 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
     elif phase in (11, 12):
         before = registry.read_bytes()
         expect("个人 · 1 个技能")
-        search("整理素材", 1, ["alpha"])
-        row_key = "skill:" + quote_plus(str(alpha)) + ":"
+        search("整理素材", 1, ["alpha　整理素材"])
+        row_key = "repo:" + str(alpha)
         row, = (n for n in request("tree")["nodes"] if n.get("key") == row_key
-                and n["role"] == "listItem" and "focus" in n.get("actions", []))
+                and n["role"] == "button" and n["label"] == "alpha　整理素材" and "focus" in n.get("actions", []))
         request("act", id=row["id"], action="focus")
         key("Enter")
         expect("关闭", str(alpha / "SKILL.md"), "name: alpha\ndescription: 整理素材")
@@ -95,6 +94,9 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
         press("close")
         assert registry.read_bytes() == before
         if phase == 11:
+            expand, = (n for n in request("tree")["nodes"] if n.get("label") == "展开 alpha")
+            request("act", id=expand["id"], action="press")
+            expect("预览安装　" + str(alpha))
             press("retained:" + str(alpha))
             expect("从原件安装", "已预选")
             choose("install-host:codex")
@@ -103,7 +105,7 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
             expect("磁盘安装完成", "已核对档位和本次写入的内容　" + str(entry), "新会话调用尚未验证")
             capture("install-result")
             press("finish-install")
-            expect("找到 1 个技能", "alpha", "Codex")
+            expect("找到 1 个技能", "alpha　整理素材", "alpha · Codex")
         verify_disk(alpha.parent, ["alpha"], ["codex"])
     else:
         names = ["alpha"] if phase == 13 else ["alpha", "beta", "gamma"]

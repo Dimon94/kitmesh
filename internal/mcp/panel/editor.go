@@ -47,20 +47,40 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		if editing {
 			change.Before = currentEntry.Peek()
 		}
-		snapshot, err := v.api.Submit(mcp.Action{Change: &change})
-		if f, ok := err.(*mcp.Failure); ok && snapshot.Pending == nil {
-			message := *f
-			if editing && f.Code == mcp.RegistrationChanged {
-				message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
+		v.submit(server.ID, mcp.Action{Change: &change}, func(r *result) {
+			if v.editing.Peek() != entry {
+				return
 			}
-			editor.report(&message)
-			return
-		}
-		closeEditor()
-		v.show(snapshot, err)
+			if r.problem != nil {
+				message := *r.problem
+				if editing && message.Code == mcp.RegistrationChanged {
+					message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
+				}
+				for _, updated := range r.Entries {
+					if updated.Server.ID == server.ID {
+						enabledSig.Set(updated.Server.Enabled)
+					}
+				}
+				editor.report(&message)
+				return
+			}
+			if change.Kind != mcp.Pause && change.Kind != mcp.Resume || r.Pending != nil {
+				closeEditor()
+				return
+			}
+			editor.warning.Set(nil)
+			for _, updated := range r.Entries {
+				if updated.Server.ID == server.ID {
+					currentEntry.Set(&updated)
+					enabledSig.Set(updated.Server.Enabled)
+					break
+				}
+			}
+		})
 	}
 
-	dialog.Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+	saving := func() bool { return v.busyKeys.Get()[server.ID] }
+	dialog.Disabled(saving).Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 		if !editing && v.discovery != nil && v.sourceLib != nil {
@@ -74,7 +94,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	editor.switchMode(mode, input, editing)
 
 	if editing {
-		v.editorStatusStrip(currentEntry, enabledSig, &editor, closeEditor)
+		v.editorStatusStrip(currentEntry, enabledSig, submit)
 	}
 
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
@@ -127,8 +147,8 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		if editing {
 			asking := ui.NewSignal(false)
-			ui.Button("移除").Key("mcp-remove").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
-			confirmDynamic(asking, "移除", func() string {
+			ui.Button("移除").Key("mcp-remove").Disabled(v.blocked(server.ID)).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
+			confirmDynamic(asking, v.blocked(server.ID), "移除", func() string {
 				cur := currentEntry.Peek()
 				sel := hostNames(cur.Server.Assignments)
 				impact := "只移除资源库中的 " + cur.Server.Name + "。"
@@ -145,7 +165,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		}
 		ui.Box().Style(s.Grow(1))
 		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
-		ui.PrimaryButton(save).Key("mcp-save").OnClick(func() {
+		ui.PrimaryButton(save).Key("mcp-save").Disabled(v.blocked(server.ID)).OnClick(func() {
 			assigned := map[mcp.AgentHost]struct{}{}
 			if !editing {
 				for _, h := range hosts {
@@ -169,7 +189,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 }
 
-func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], editor *editorInput, closeEditor func()) {
+func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], submit func(mcp.Change)) {
 	entry := currentEntry.Peek()
 	server := entry.Server
 	testErr := ui.NewSignal("")
@@ -224,37 +244,14 @@ func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledS
 					}
 				})
 			}
-			ui.Switch(enabledSig, "").Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).OnChange(func() {
+			ui.Switch(enabledSig, "").Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).Disabled(v.blocked(server.ID)).OnChange(func() {
 				cur := currentEntry.Peek()
-				nextEnabled := enabledSig.Peek()
+				enabledSig.Set(cur.Server.Enabled)
 				kind := mcp.Pause
-				if nextEnabled {
+				if !cur.Server.Enabled {
 					kind = mcp.Resume
 				}
-				snapshot, err := v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: cur.Server.ID, Before: cur}})
-				if f, ok := err.(*mcp.Failure); ok && snapshot.Pending == nil {
-					enabledSig.Set(cur.Server.Enabled)
-					message := *f
-					if f.Code == mcp.RegistrationChanged {
-						message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
-					}
-					editor.report(&message)
-					return
-				}
-				v.show(snapshot, err)
-				if snapshot.Pending != nil {
-					closeEditor()
-					return
-				}
-				editor.warning.Set(nil)
-				for i := range snapshot.Entries {
-					if snapshot.Entries[i].Server.ID == cur.Server.ID {
-						updated := snapshot.Entries[i]
-						currentEntry.Set(&updated)
-						enabledSig.Set(updated.Server.Enabled)
-						break
-					}
-				}
+				submit(mcp.Change{Kind: kind, ServerID: cur.Server.ID})
 			})
 		})
 		ui.DynamicOn(testErr.Get, func(msg string) {
@@ -331,18 +328,18 @@ func testPhaseSummary(rr run.Row) string {
 	}
 }
 
-func confirm(open *ui.Signal[bool], action, detail string, accept func()) {
-	confirmDynamic(open, action, func() string { return detail }, accept)
+func confirm(open *ui.Signal[bool], blocked func() bool, action, detail string, accept func()) {
+	confirmDynamic(open, blocked, action, func() string { return detail }, accept)
 }
 
-func confirmDynamic(open *ui.Signal[bool], action string, detail func() string, accept func()) {
+func confirmDynamic(open *ui.Signal[bool], blocked func() bool, action string, detail func() string, accept func()) {
 	ui.Dialog(open, func(dialog ui.Element) {
 		dialog.Style(s.Width(390), s.MaxWidth(s.Percent(96))).Label("确认" + action)
 		ui.Text("确认" + action + "？").Style(heading)
 		ui.Text(detail()).Style(s.BreakAll(true))
 		ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 			ui.Button("取消").Label("取消" + action).Key("mcp-back").OnClick(func() { open.Set(false) })
-			ui.Button("确认" + action).Key("mcp-confirm").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { open.Set(false); accept() })
+			ui.Button("确认" + action).Key("mcp-confirm").Disabled(blocked).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { open.Set(false); accept() })
 		})
 	})
 }

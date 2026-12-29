@@ -15,18 +15,35 @@ var personalScope = mcp.PersonalScope{
 }
 
 func (v *screen) importView(back func(), closeDialog func()) {
-	report := ui.NewSignal(v.scanSources())
+	report := ui.NewSignal[*mcp.Report](nil)
+	scanning := ui.NewSignal(true)
+	disposed := false
+	ui.OnCleanup(func() { disposed = true })
+	pending := ui.NewSignal(0)
 	feedback := ui.NewSignal("")
 	alert := ui.NewSignal[*mcp.Failure](nil)
 
+	scan := func() {
+		v.ctrl.enqueue(func() {
+			rep := v.scanSources()
+			v.publish(func() {
+				if !disposed {
+					report.Set(rep)
+					scanning.Set(false)
+				}
+			})
+		})
+	}
+	scan()
 	rescan := func() {
+		scanning.Set(true)
 		alert.Set(nil)
-		report.Set(v.scanSources())
+		scan()
 	}
 
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text("从已有配置导入").Style(heading, s.Grow(1), s.MinWidth(0))
-		ui.Button("重新扫描").Key("mcp-import-scan").OnClick(rescan)
+		ui.Button("重新扫描").Key("mcp-import-scan").Disabled(func() bool { return scanning.Get() || pending.Get() > 0 }).OnClick(rescan)
 	})
 	ui.Text("只读扫描本机四端个人配置，仅把可核实的定义登记进资源库，不自动修改宿主文件。").Style(muted, s.BreakAll(true))
 
@@ -56,34 +73,42 @@ func (v *screen) importView(back func(), closeDialog func()) {
 					})
 					switch row.Capability {
 					case mcp.Importable:
-						ui.Button("导入").Key("mcp-import-" + string(row.Selection)).OnClick(func() {
+						key := "import:" + row.Name
+						ui.Button("导入").Key("mcp-import-" + string(row.Selection)).Disabled(func() bool { return scanning.Get() || v.busy(key) }).OnClick(func() {
+							if scanning.Peek() || v.busy(key) {
+								return
+							}
+							pending.Set(pending.Peek() + 1)
 							alert.Set(nil)
 							feedback.Set("")
-							group, err := v.discovery.Confirm(row.Selection)
-							if err != nil {
-								if f, ok := err.(*mcp.Failure); ok {
-									alert.Set(f)
-								} else {
-									alert.Set(&mcp.Failure{Reason: err.Error()})
+							var res mcp.ImportResult
+							v.write(key, func() (mcp.Snapshot, error) {
+								group, err := v.discovery.Confirm(row.Selection)
+								if err != nil {
+									return mcp.Snapshot{}, err
 								}
-								return
-							}
-							res, err := v.sourceLib.Import(group)
-							if err != nil {
-								if f, ok := err.(*mcp.Failure); ok {
-									alert.Set(f)
-								} else {
-									alert.Set(&mcp.Failure{Reason: err.Error()})
+								res, err = v.sourceLib.Import(group)
+								if err != nil {
+									return mcp.Snapshot{}, err
 								}
-								return
-							}
-							v.reload()
-							report.Set(v.scanSources())
-							if res.Status == mcp.Existing {
-								feedback.Set(row.Name + " 已在资源库中。")
-							} else {
-								feedback.Set("已导入 " + row.Name + "（仅入库，可在列表中分配宿主）。")
-							}
+								return v.api.Reload()
+							}, func(r *result) {
+								if disposed {
+									return
+								}
+								pending.Set(pending.Peek() - 1)
+								if r.problem != nil {
+									alert.Set(r.problem)
+								} else if res.Status == mcp.Existing {
+									feedback.Set(row.Name + " 已在资源库中。")
+								} else {
+									feedback.Set("已导入 " + row.Name + "（仅入库，可在列表中分配宿主）。")
+								}
+								if pending.Peek() == 0 {
+									scanning.Set(true)
+									scan()
+								}
+							})
 						})
 					case mcp.AlreadyInLibrary:
 						ui.Text("已在资源库").Style(muted)

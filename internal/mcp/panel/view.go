@@ -2,6 +2,7 @@ package panel
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,15 +64,20 @@ type result struct {
 }
 
 type screen struct {
-	api       mcp.Panel
-	run       *run.Run
-	discovery mcp.Discovery
-	sourceLib mcp.SourceLibrary
-	ctrl      *Controller
-	uiCtx     *ui.Context
-	current   *ui.Signal[*result]
-	editing   *ui.Signal[*mcp.Entry]
-	runSeq    *ui.Signal[uint64]
+	api        mcp.Panel
+	run        *run.Run
+	discovery  mcp.Discovery
+	sourceLib  mcp.SourceLibrary
+	ctrl       *Controller
+	uiCtx      *ui.Context
+	current    *ui.Signal[*result]
+	editing    *ui.Signal[*mcp.Entry]
+	runSeq     *ui.Signal[uint64]
+	reloading  *ui.Signal[bool]
+	busyKeys   *ui.Signal[map[string]bool]
+	generation uint64
+	disposed   bool
+	rowErrors  map[string]*mcp.Failure
 
 	runMu   sync.RWMutex
 	runRows map[string]run.Row
@@ -97,30 +103,44 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 	ctrl.ensure()
 	proj := projection.New(loc)
 	lib := library.New(loc, proj)
-	api, runner := Open(lib)
+	// 只有通过代次检查的快照才能更新本轮连接测试。
+	_, runner := Open(lib)
 	srcLib, _ := lib.(mcp.SourceLibrary)
 	var disc mcp.Discovery
 	if srcProj, ok := proj.(mcp.SourceProjection); ok {
 		disc = library.NewDiscovery(loc, srcProj, lib)
 	}
-	initial := newResult(api.Reload())
+
 	v := &screen{
-		api:       api,
+		api:       panel{library: lib},
 		run:       runner,
 		discovery: disc,
 		sourceLib: srcLib,
 		ctrl:      ctrl,
 		uiCtx:     ui.Current(),
-		current:   ui.NewSignal(initial),
-		editing:   ui.NewSignal[*mcp.Entry](nil),
-		runSeq:    ui.NewSignal[uint64](0),
-		runRows:   map[string]run.Row{},
 	}
-	ctrl.bind(v.reload, v.openCreate, v.leave)
-	if countOf(initial) != ctrl.Count.Peek() {
-		v.publish(func() { v.syncCount(v.current.Peek()) })
-	}
+	v.mount(standalone)
+}
 
+func (v *screen) mount(standalone bool) {
+	ctrl := v.ctrl
+	v.current = ui.NewSignal[*result](nil)
+	v.reloading = ui.NewSignal(true)
+	v.busyKeys = ui.NewSignalFunc(map[string]bool{}, nil)
+	v.rowErrors = map[string]*mcp.Failure{}
+	v.editing = ui.NewSignal[*mcp.Entry](nil)
+	v.runSeq = ui.NewSignal[uint64](0)
+	v.runRows = map[string]run.Row{}
+	ui.OnCleanup(func() {
+		v.disposed = true
+		v.stopPolling()
+		if v.run != nil {
+			v.run.Cancel()
+		}
+		ctrl.bind(nil, nil, nil)
+	})
+	v.read()
+	ctrl.bind(v.reload, v.openCreate, v.leave)
 	if standalone {
 		ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 			placeholder := func() string {
@@ -131,7 +151,7 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 			ui.Box().Style(s.Grow(1))
 			ui.Button("↻").Label("重新核对").Key("mcp-reload").Style(s.Height(30)).OnClick(ctrl.Reload)
 			ui.PrimaryButton("添加").Label("添加服务器").Key("mcp-create").Style(s.Height(30)).
-				Disabled(func() bool { return !canCreate(v.current.Get()) }).OnClick(ctrl.OpenCreate)
+				Disabled(func() bool { return v.reloading.Get() || !canCreate(v.current.Get()) }).OnClick(ctrl.OpenCreate)
 		})
 	}
 
@@ -154,7 +174,10 @@ type renderKey struct {
 }
 
 func newResult(snapshot mcp.Snapshot, err error) *result {
-	f, _ := err.(*mcp.Failure)
+	f, ok := err.(*mcp.Failure)
+	if err != nil && !ok {
+		f = &mcp.Failure{Reason: "无法完成操作。", Remedy: "请重新核对资源库。"}
+	}
 	return &result{snapshot, f}
 }
 
@@ -176,17 +199,17 @@ func (v *screen) syncCount(r *result) {
 	}
 }
 
-func (v *screen) show(snapshot mcp.Snapshot, err error) {
-	r := newResult(snapshot, err)
+func (v *screen) show(r *result) {
+	if r.problem == nil && v.run != nil {
+		v.run.Sync(r.Entries)
+	}
 	v.syncCount(r)
 	v.current.Set(r)
 	v.syncRunRows()
 }
 
-func (v *screen) reload() { v.show(v.api.Reload()) }
-
 func (v *screen) openCreate() {
-	if !canCreate(v.current.Peek()) {
+	if v.reloading.Peek() || v.editing.Peek() != nil || !canCreate(v.current.Peek()) {
 		return
 	}
 	v.editing.Set(&mcp.Entry{})
@@ -232,11 +255,11 @@ func (v *screen) runRowFor(id string) run.Row {
 }
 
 func (v *screen) publish(fn func()) {
-	if v.uiCtx != nil {
-		v.uiCtx.Post(fn)
-		return
-	}
-	fn()
+	v.uiCtx.Post(func() {
+		if !v.disposed {
+			fn()
+		}
+	})
 }
 
 func (v *screen) stopPolling() {
@@ -296,8 +319,8 @@ func (v *screen) startTest(entry mcp.Entry) error {
 	return nil
 }
 
-func (v *screen) resolve(kind mcp.ResolutionKind, op mcp.OperationID, host mcp.AgentHost) {
-	v.show(v.api.Submit(mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op, Host: host}}))
+func (v *screen) resolve(id string, kind mcp.ResolutionKind, op mcp.OperationID, host mcp.AgentHost) {
+	v.submit(id, mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op, Host: host}}, nil)
 }
 
 func problem(f *mcp.Failure) {
@@ -337,7 +360,15 @@ func matchesQuery(e mcp.Entry, rawQuery string) bool {
 
 func (v *screen) list(state renderKey) {
 	r := state.res
+	if r == nil {
+		return
+	}
 	reported := false
+	for id, f := range v.rowErrors {
+		if !slices.ContainsFunc(r.Entries, func(e mcp.Entry) bool { return e.Server.ID == id }) {
+			problem(f)
+		}
+	}
 	if r.Pending != nil {
 		v.pending(r.Pending, r.Entries)
 		for _, d := range r.Pending.Hosts {
@@ -377,7 +408,7 @@ func (v *screen) list(state renderKey) {
 		asking := ui.NewSignal(false)
 		ui.Row().Style(card, s.MinHeight(50), s.Padding(6, 9, 6, 9), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text("上次写入 · "+names(last)).Style(muted, s.FontSize(12), s.Grow(1), s.BreakAll(true))
-			ui.ButtonBase().Label("恢复到上次写入前").Key("mcp-restore").
+			ui.ButtonBase().Label("恢复到上次写入前").Key("mcp-restore").Disabled(v.blocked(changeID(last))).
 				Style(s.Height(26), s.Padding(0, 11), s.Radius(7), s.Background(insetColor()), s.TextColor(controlTextColor()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				OnClick(func() { asking.Set(true) }).
 				Children(func() { ui.Text("恢复到上次写入前") })
@@ -387,8 +418,8 @@ func (v *screen) list(state renderKey) {
 			// 旧登记的单槽只对应 Claude Code。
 			scope = "Claude Code"
 		}
-		confirm(asking, "恢复", "将恢复 "+names(last)+" 上次写入前的关联登记和以下个人配置原件（"+scope+"）。其他服务器的登记不变。", func() {
-			v.resolve(mcp.Restore, last.Operation, "")
+		confirm(asking, v.blocked(changeID(last)), "恢复", "将恢复 "+names(last)+" 上次写入前的关联登记和以下个人配置原件（"+scope+"）。其他服务器的登记不变。", func() {
+			v.resolve(changeID(last), mcp.Restore, last.Operation, "")
 		})
 	}
 }
@@ -474,14 +505,14 @@ func (v *screen) pending(p *mcp.Pending, entries []mcp.Entry) {
 					label := map[mcp.ResolutionKind]string{
 						mcp.Retry: "重试", mcp.CompleteRegistration: "完成登记", mcp.KeepHost: "保留现场并结束",
 					}[kind]
-					ui.Button(label + " · " + h.name).Key("mcp-" + string(kind) + "-" + id + "-" + string(h.id)).OnClick(func() {
-						v.resolve(kind, d.Target.Operation, h.id)
+					ui.Button(label + " · " + h.name).Key("mcp-" + string(kind) + "-" + id + "-" + string(h.id)).Disabled(v.blocked(id)).OnClick(func() {
+						v.resolve(id, kind, d.Target.Operation, h.id)
 					})
 				}
 			})
 		}
 		if cancel {
-			ui.Button("取消操作").Key("mcp-cancel").OnClick(func() { v.resolve(mcp.Cancel, c.Operation, "") })
+			ui.Button("取消操作").Key("mcp-cancel").Disabled(v.blocked(id)).OnClick(func() { v.resolve(id, mcp.Cancel, c.Operation, "") })
 		}
 	})
 }
@@ -548,7 +579,7 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 		}
 	}
 	apply := func(kind mcp.ChangeKind, host mcp.AgentHost) {
-		v.show(v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: host}}))
+		v.submit(server.ID, mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: host}}, nil)
 	}
 
 	statusText, statusErr := "", false
@@ -625,7 +656,7 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 						Checked(assigned).
 						Label(label+h.name+" · "+server.Name).
 						Key("mcp-assign-"+server.ID+"-"+string(h.id)).
-						Disabled(pending != nil || fact.Problem != nil && !fact.Unverified).
+						Disabled(func() bool { return v.busy(server.ID) || pending != nil || fact.Problem != nil && !fact.Unverified }).
 						Style(
 							s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
 							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
@@ -653,6 +684,9 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 				ui.Icon(chevronRightIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
 			})
 		})
+		if f := v.rowErrors[server.ID]; f != nil {
+			problem(f)
+		}
 		if len(hostIssues) > 0 {
 			ui.Column().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 9, 8, 9), s.Gap(4)).Children(func() {
 				for _, item := range hostIssues {

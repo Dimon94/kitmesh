@@ -9,7 +9,8 @@ import (
 
 // 登记沿用 stdio 的原字段。每笔只编码当前连接分支，分配与定义字段分开解读。
 type serverRecord struct {
-	ToolPolicy        ToolPolicy `json:",omitzero"`
+	OAuth             OAuthSettings `json:",omitzero"`
+	ToolPolicy        ToolPolicy    `json:",omitzero"`
 	ID, Name          string
 	Enabled           bool
 	Direct, KeepAlive bool `json:",omitempty"`
@@ -27,7 +28,7 @@ type serverRecord struct {
 
 func (s LocalServer) MarshalJSON() ([]byte, error) {
 	wire := serverRecord{
-		ToolPolicy: s.ToolPolicy, Direct: s.Direct, KeepAlive: s.KeepAlive, ID: s.ID, Name: s.Name, Enabled: s.Enabled, Assignments: s.Assignments,
+		OAuth: s.OAuth, ToolPolicy: s.ToolPolicy, Direct: s.Direct, KeepAlive: s.KeepAlive, ID: s.ID, Name: s.Name, Enabled: s.Enabled, Assignments: s.Assignments,
 		Notes: s.Notes, TimeoutMS: s.TimeoutMS, Extra: s.Extra,
 	}
 	switch link := s.Link.(type) {
@@ -90,6 +91,6 @@ func (s *LocalServer) UnmarshalJSON(data []byte) error {
 		return errors.New("登记扩展与定义字段冲突")
 	}
 	parsed.Extra = wire.Extra
-	*s = LocalServer{ToolPolicy: wire.ToolPolicy, Direct: wire.Direct, KeepAlive: wire.KeepAlive, ID: wire.ID, Definition: parsed, Enabled: wire.Enabled, Assignments: wire.Assignments}
+	*s = LocalServer{OAuth: wire.OAuth, ToolPolicy: wire.ToolPolicy, Direct: wire.Direct, KeepAlive: wire.KeepAlive, ID: wire.ID, Definition: parsed, Enabled: wire.Enabled, Assignments: wire.Assignments}
 	return nil
 }

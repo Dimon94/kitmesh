@@ -259,7 +259,7 @@ func TestResponseLimit(t *testing.T) {
 				}
 			})
 			err := f.session(t, m).Login(t.Context(), "", Config{}, browser)
-			if err == nil || !strings.Contains(err.Error(), "1 MiB") || m.data.AccessToken != "" {
+			if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "1 MiB") || m.data.AccessToken != "" {
 				t.Fatalf("超限响应未明确拒绝 %v", err)
 			}
 		})

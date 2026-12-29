@@ -217,7 +217,7 @@ func (l *library) verifyDisputes(r *record, c mcp.Change) error {
 }
 
 func (db *registry) entries() mcp.Snapshot {
-	s := mcp.Snapshot{Route: db.Route}
+	s := mcp.Snapshot{Route: db.Route, OAuthCleanup: db.cleanup}
 	if db.Pending == nil && db.LastWrite != nil {
 		last := mcp.RegistrationChange(*db.LastWrite)
 		s.LastWrite = &last

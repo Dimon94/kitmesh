@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,6 +23,9 @@ var client = &http.Client{
 	Timeout:       30 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
+
+// ValidResource 与授权发现共用传输边界，仅回环地址允许明文 HTTP。
+func ValidResource(raw string) bool { _, err := endpoint(raw); return err == nil }
 
 func endpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -59,7 +63,7 @@ func readResponse(body io.Reader) ([]byte, error) {
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if len(data) > limit {
-		return nil, errors.New("OAuth 响应超过 1 MiB，请检查服务器配置")
+		return nil, fmt.Errorf("%w，响应超过 1 MiB", ErrProtocol)
 	}
 	if err != nil {
 		return nil, ErrProtocol

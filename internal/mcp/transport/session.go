@@ -34,16 +34,16 @@ type wire interface {
 }
 
 type session struct {
-	routed    bool
-	owner     context.Context
-	cancel    context.CancelFunc
-	wire      wire
-	timeout   time.Duration
-	turn      chan struct{}
-	closeOnce sync.Once
-	nextID    int64
-	tools     map[string]struct{}
-	cleanup   *Cleanup
+	passThroughErrors bool
+	owner             context.Context
+	cancel            context.CancelFunc
+	wire              wire
+	timeout           time.Duration
+	turn              chan struct{}
+	closeOnce         sync.Once
+	nextID            int64
+	tools             map[string]struct{}
+	cleanup           *Cleanup
 }
 
 var referencePattern = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
@@ -74,17 +74,17 @@ func resolve(values map[string]string, lookup func(string) (string, bool)) (map[
 
 // Open 接收已校验定义。变量查询仅用于本次执行，缺省会话操作时限为 30 秒。
 func Open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
-	return open(ctx, d, lookup, true)
+	return open(ctx, d, lookup, true, nil)
 }
 
 type Opener func(context.Context, definition.Definition, func(string) (string, bool)) (Session, error)
 
 // OpenRouted 只供共享路由使用。面板的 Open 仍强制隔离。
 func OpenRouted(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
-	return open(ctx, d, lookup, false)
+	return open(ctx, d, lookup, false, nil)
 }
 
-func open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool), isolated bool) (Session, error) {
+func open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool), isolated bool, tokens TokenProvider) (Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, failure(ctx, StageConnect, err)
 	}
@@ -125,6 +125,9 @@ func open(ctx context.Context, d definition.Definition, lookup func(string) (str
 			return nil, problem
 		}
 		remote, err = dialRemote(step, owner, cancel, link.URL, values, false)
+		if err == nil {
+			remote.tokens = tokens
+		}
 	case definition.SSE:
 		version = legacyVersion
 		values, problem := resolve(link.Headers, lookup)
@@ -147,7 +150,8 @@ func open(ctx context.Context, d definition.Definition, lookup func(string) (str
 		}
 		return nil, abandon(problem, settle(connector.close()))
 	}
-	s := &session{routed: !isolated, owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
+	// OAuth 上游错误可能回显授权头，禁止透传原始错误。
+	s := &session{passThroughErrors: !isolated && tokens == nil, owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
 	wireResult, err := s.request(step, "initialize", map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]struct{}{},
@@ -279,7 +283,7 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 	}
 	payload, err := s.request(ctx, "tools/call", params)
 	if err != nil {
-		if _, ok := err.(*RPCError); ok && s.routed {
+		if _, ok := err.(*RPCError); ok && s.passThroughErrors {
 			return ToolResult{}, err
 		}
 		return ToolResult{}, failure(ctx, StageCall, err)
@@ -292,7 +296,7 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 		return ToolResult{}, failure(ctx, StageCall, ProtocolError)
 	}
 	if response.IsError {
-		if s.routed {
+		if s.passThroughErrors {
 			return ToolResult{ErrorResult: payload}, nil
 		}
 		return ToolResult{}, failure(ctx, StageCall, ToolError)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -12,9 +13,32 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 )
 
+// TokenProvider 在首次发送前接收空串，401 后接收本次遭拒的令牌。
+type TokenProvider interface {
+	Access(context.Context, string) (string, error)
+}
+
+// OpenOAuth 只为共享路由的 Streamable HTTP 连接启用授权。
+func OpenOAuth(ctx context.Context, d definition.Definition, lookup func(string) (string, bool), tokens TokenProvider) (Session, error) {
+	link, ok := d.Link.(definition.HTTP)
+	if !ok || tokens == nil || !oauth.ValidResource(link.URL) {
+		return nil, failure(ctx, StageConnect, ProtocolError)
+	}
+	for key := range link.Headers {
+		if strings.EqualFold(key, "Authorization") {
+			return nil, failure(ctx, StageConnect, Authentication)
+		}
+	}
+	return open(ctx, d, lookup, false, tokens)
+}
+
 type remoteWire struct {
+	tokens             TokenProvider
 	cancel             context.CancelFunc
 	client             *http.Client
 	transport          *http.Transport
@@ -175,6 +199,38 @@ func mediaType(reply *http.Response) string {
 	return header
 }
 
+// 仅明确的 401 可重发一次。保留原始请求 ID 和会话头，禁止 HTTP 客户端自行重放。
+func (w *remoteWire) send(req *http.Request, message []byte) (*http.Response, error) {
+	if w.tokens == nil {
+		return w.client.Do(req)
+	}
+	rejected := ""
+	for {
+		token, err := w.tokens.Access(req.Context(), rejected)
+		if errors.Is(err, oauth.ErrLogin) {
+			return nil, LoginRequired
+		}
+		if errors.Is(err, oauth.ErrStore) {
+			return nil, StoreUnavailable
+		}
+		if err != nil || token == "" {
+			return nil, Authentication
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		reply, err := w.client.Do(req)
+		if err != nil || reply.StatusCode != http.StatusUnauthorized {
+			return reply, err
+		}
+		w.closeBody(reply.Body)
+		if rejected != "" {
+			return nil, LoginRequired
+		}
+		rejected = token
+		req = req.Clone(req.Context())
+		req.Body = io.NopCloser(bytes.NewReader(message))
+	}
+}
+
 func (w *remoteWire) exchange(ctx context.Context, call rpcRequest) (json.RawMessage, error) {
 	message, err := json.Marshal(call)
 	if err != nil {
@@ -200,7 +256,7 @@ func (w *remoteWire) exchange(ctx context.Context, call rpcRequest) (json.RawMes
 			req.Header.Set("Mcp-Session-Id", w.sessionID)
 		}
 	}
-	reply, err := w.client.Do(req)
+	reply, err := w.send(req, message)
 	if err != nil {
 		return nil, err
 	}

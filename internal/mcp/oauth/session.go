@@ -215,6 +215,15 @@ type LogoutResult struct {
 }
 
 func (s *Session) Logout(ctx context.Context) (LogoutResult, error) {
+	return s.logout(ctx, false)
+}
+
+// RevokeAndClear 在同一把刷新锁内撤销并删除整条授权，包括自有客户端。
+func (s *Session) RevokeAndClear(ctx context.Context) (LogoutResult, error) {
+	return s.logout(ctx, true)
+}
+
+func (s *Session) logout(ctx context.Context, clear bool) (LogoutResult, error) {
 	var result LogoutResult
 	err := s.update(ctx, func(c *Credentials) error {
 		token, hint := c.RefreshToken, "refresh_token"
@@ -226,7 +235,11 @@ func (s *Session) Logout(ctx context.Context) (LogoutResult, error) {
 			result.Revoked = post(ctx, c.Metadata.Revocation, *c, form, nil) == nil
 		}
 		result.RemoteMayRemainValid = token != "" && !result.Revoked
-		err := s.save(context.WithoutCancel(ctx), c.signedOut())
+		next := c.signedOut()
+		if clear {
+			next = Credentials{}
+		}
+		err := s.save(context.WithoutCancel(ctx), next)
 		result.LocalCleared = err == nil
 		return err
 	})

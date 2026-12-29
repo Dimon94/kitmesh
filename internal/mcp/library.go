@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -53,7 +54,20 @@ func (s LocalServer) DirectLimited(route RouteSettings, host AgentHost) bool {
 	return s.Direct || !route.On || !connected
 }
 
+// OAuthSettings 仅含公开配置。空 ClientID 表示动态注册。
+type OAuthSettings struct {
+	Enabled  bool
+	ClientID string `json:",omitempty"`
+}
+
+// OAuthLibrary 让登录入口和共享路由使用同一授权目标、凭据与锁。
+type OAuthLibrary interface {
+	Library
+	OAuthSession(LocalServer) *oauth.Session
+}
+
 type LocalServer struct {
+	OAuth      OAuthSettings
 	ToolPolicy ToolPolicy
 	ID         string
 	definition.Definition
@@ -113,6 +127,8 @@ type Change struct {
 
 // Input 保留当前表单或 JSON 草稿。Assigned 只用于新增，空集合表示仅入库。
 type Draft struct {
+	// 编辑时 nil 保留原配置，显式零值关闭授权。
+	OAuth    *OAuthSettings
 	Input    definition.DraftInput
 	Assigned map[AgentHost]struct{}
 }
@@ -136,10 +152,12 @@ type Resolution struct {
 }
 
 type Snapshot struct {
-	Route     RouteSettings
-	Entries   []Entry
-	Pending   *Pending
-	LastWrite *RegistrationChange
+	// 仅本次保存返回清理结果，不写入登记。
+	OAuthCleanup *oauth.LogoutResult
+	Route        RouteSettings
+	Entries      []Entry
+	Pending      *Pending
+	LastWrite    *RegistrationChange
 }
 
 type Entry struct {

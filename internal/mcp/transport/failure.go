@@ -22,6 +22,8 @@ const (
 	// IsolationConflict 表示定义显式设置了本次会话独占的隔离目录键，Variable 为该键。
 	IsolationConflict Category = "isolation_conflict"
 	ConnectionFailed  Category = "connection"
+	LoginRequired     Category = "login_required"
+	StoreUnavailable  Category = "store_unavailable"
 	Authentication    Category = "authentication"
 	Redirect          Category = "redirect"
 	MissingEndpoint   Category = "missing_endpoint"
@@ -63,6 +65,10 @@ func failure(ctx context.Context, stage Stage, err error) *Failure {
 	}
 	var remedy string
 	switch category {
+	case LoginRequired:
+		remedy = "请在 KitMesh 中重新登录此服务器。"
+	case StoreUnavailable:
+		remedy = "请检查系统凭据服务并解锁钥匙串。"
 	case Authentication:
 		remedy = "请核对服务端要求及变量引用，再另开会话。"
 	case Redirect:

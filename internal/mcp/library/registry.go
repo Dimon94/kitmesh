@@ -1,15 +1,21 @@
 package library
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -19,9 +25,10 @@ var _ mcp.NewLibrary = New
 var operations sync.Mutex
 
 type library struct {
-	path   string
-	host   mcp.Projection
-	router mcp.Router
+	path        string
+	host        mcp.Projection
+	router      mcp.Router
+	credentials func(string) oauth.CredentialStore
 }
 
 // New 只接线。登记归 loc.ConfigDir 下的当前用户所有，个人入口只经 host 核对和更改。
@@ -31,7 +38,23 @@ func New(loc personal.Locations, host mcp.Projection) mcp.Library {
 
 // NewWithRouter 复用调用方启动的路由。Start 会读取登记，必须在 Save 持锁前完成。
 func NewWithRouter(loc personal.Locations, host mcp.Projection, router mcp.Router) mcp.Library {
-	return &library{path: filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json"), host: host, router: router}
+	return NewWithStore(loc, host, router, oauth.NewKeychainStore)
+}
+
+// NewWithStore 让登录、路由和清理共用按授权目标分区的凭据后端。
+func NewWithStore(loc personal.Locations, host mcp.Projection, router mcp.Router, store func(string) oauth.CredentialStore) mcp.OAuthLibrary {
+	return &library{credentials: store, path: filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json"), host: host, router: router}
+}
+
+// 改源后即使旧凭据删除失败，新地址也不能读到原令牌。
+func (l *library) OAuthSession(s mcp.LocalServer) *oauth.Session {
+	link, ok := s.Link.(definition.HTTP)
+	if !ok || !s.OAuth.Enabled {
+		return nil
+	}
+	target, _ := json.Marshal([]string{s.ID, link.URL, s.OAuth.ClientID})
+	key := fmt.Sprintf("%x", sha256.Sum256(target))
+	return oauth.New(link.URL, filepath.Join(filepath.Dir(l.path), key+".lock"), l.credentials(key))
 }
 
 type placement struct {
@@ -45,6 +68,8 @@ type record struct {
 }
 
 type registry struct {
+	retired   *mcp.LocalServer
+	cleanup   *oauth.LogoutResult
 	Route     mcp.RouteSettings
 	Records   []record
 	Pending   *intent
@@ -87,6 +112,12 @@ func (db *registry) available(s mcp.LocalServer) bool {
 }
 
 func (db *registry) set(entry *mcp.Entry, id string) *record {
+	if old := db.find(id); old != nil && old.Server.OAuth.Enabled {
+		before := old.Server
+		if entry == nil || before.OAuth != entry.Server.OAuth || before.Link.(definition.HTTP).URL != entry.Server.Link.(definition.HTTP).URL {
+			db.retired = &before
+		}
+	}
 	if entry == nil {
 		db.Records = slices.DeleteFunc(db.Records, func(r record) bool { return r.Server.ID == id })
 		return nil
@@ -150,6 +181,11 @@ func validEntry(e *mcp.Entry) bool {
 	if e == nil {
 		return true
 	}
+	if e.Server.OAuth.Enabled {
+		if _, ok := e.Server.Link.(definition.HTTP); !ok {
+			return false
+		}
+	}
 	if e.Server.Assignments == nil {
 		return false
 	}
@@ -181,7 +217,21 @@ func (l *library) writeFailure() *mcp.Failure {
 }
 
 func (l *library) store(db *registry) *mcp.Failure {
-	return l.storeChecked(db, nil)
+	if f := l.storeChecked(db, nil); f != nil {
+		return f
+	}
+	// 只在登记替换成功后撤销。保留保存结果，调用方分别提示本地和远端状态。
+	if db.retired != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err := l.OAuthSession(*db.retired).RevokeAndClear(ctx)
+		if err != nil && !result.Revoked {
+			result.RemoteMayRemainValid = true
+		}
+		db.cleanup = &result
+		db.retired = nil
+	}
+	return nil
 }
 
 // 导入在锁内读回已写完的临时登记。整条记录一致才替换原件，失败保留原登记。

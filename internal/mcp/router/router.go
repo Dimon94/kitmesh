@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -164,8 +165,14 @@ func (r *router) reload(s mcp.Snapshot) {
 			continue
 		}
 		u := old[server.ID]
-		if u == nil || !reflect.DeepEqual(u.server.Definition, server.Definition) || r.telemetry != s.Route.Telemetry {
+		if u == nil || u.server.OAuth != server.OAuth || !reflect.DeepEqual(u.server.Definition, server.Definition) || r.telemetry != s.Route.Telemetry {
 			u = &upstream{}
+			// 同一登记的所有入口、空闲重连共用一个授权会话。
+			if server.OAuth.Enabled {
+				if l, ok := r.library.(mcp.OAuthLibrary); ok {
+					u.auth = l.OAuthSession(server)
+				}
+			}
 			// 先发布新登记，同 ID 的新连接等旧进程树释放。
 			if old[server.ID] != nil {
 				u.mu.Lock()
@@ -219,6 +226,7 @@ type upstream struct {
 	mu      sync.Mutex
 	server  mcp.LocalServer
 	session transport.Session
+	auth    *oauth.Session
 	tools   []transport.Tool
 	timer   *time.Timer
 	last    time.Time
@@ -287,12 +295,21 @@ func (r *router) prepare(ctx context.Context, u *upstream, refresh bool) error {
 	}
 	if u.session == nil {
 		r.mu.Lock()
-		d, telemetry := u.server.Definition, r.telemetry
+		d, telemetry, authorized := u.server.Definition, r.telemetry, u.server.OAuth.Enabled
 		r.mu.Unlock()
 		if !telemetry {
 			d = optOut(d)
 		}
-		session, err := r.open(r.ctx, d, os.LookupEnv)
+		var session transport.Session
+		var err error
+		if authorized {
+			if u.auth == nil {
+				return &transport.Failure{Stage: transport.StageConnect, Category: transport.StoreUnavailable, Remedy: "请检查系统凭据服务。"}
+			}
+			session, err = transport.OpenOAuth(r.ctx, d, os.LookupEnv, u.auth)
+		} else {
+			session, err = r.open(r.ctx, d, os.LookupEnv)
+		}
 		if err != nil {
 			released(err)
 			r.mu.Lock()
@@ -361,6 +378,14 @@ var errDisabled = errors.New("工具已禁用，请在工具策略中启用。")
 
 const changed = "工具列表已变化，请重新列举"
 
+func authProblem(err error) error {
+	var f *transport.Failure
+	if errors.As(err, &f) && (f.Category == transport.LoginRequired || f.Category == transport.StoreUnavailable) {
+		return f
+	}
+	return nil
+}
+
 func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	defer func() {
 		r.mu.Lock()
@@ -389,6 +414,9 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 				var f *transport.Failure
 				if errors.As(err, &f) {
 					failures[s.Name] = string(f.Stage) + "/" + string(f.Category)
+					if problem := authProblem(err); problem != nil {
+						failures[s.Name] = problem.Error()
+					}
 				}
 			}
 		}
@@ -409,7 +437,7 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	r.mu.Lock()
 	old, listed := c.listed[name]
 	r.mu.Unlock()
-	assigned, known := false, false
+	assigned, known, needsAuth := false, false, false
 	for _, s := range servers {
 		if !strings.HasPrefix(name, s.Name+"__") {
 			continue
@@ -419,6 +447,7 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 			continue
 		}
 		assigned = true
+		needsAuth = needsAuth || s.OAuth.Enabled
 		if (!listed || old.ServerID == s.ID) && s.ToolPolicy.Tools[strings.TrimPrefix(name, s.Name+"__")].Disabled {
 			return nil, errDisabled
 		}
@@ -436,6 +465,9 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 		return nil, errors.New("未获配")
 	}
 	u := pool[old.ServerID]
+	if !listed && needsAuth {
+		return nil, errors.New("请先在 KitMesh 中登录此服务器，再重新列举工具。")
+	}
 	if !listed || u == nil {
 		return nil, errors.New(changed)
 	}
@@ -444,7 +476,10 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	if !r.assigned(u, c.host) {
 		return nil, errors.New(changed)
 	}
-	if r.prepare(ctx, u, false) != nil {
+	if err := r.prepare(ctx, u, false); err != nil {
+		if problem := authProblem(err); problem != nil {
+			return nil, problem
+		}
 		return nil, errors.New("无法连接工具服务器，请检查连接。")
 	}
 	// 排队或打开连接期间可能撤销分配或替换连接。通过本次核对后允许在途调用完成。
@@ -468,6 +503,12 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	var rpc *transport.RPCError
 	if err != nil && !errors.As(err, &rpc) {
 		u.close()
+		if problem := authProblem(err); problem != nil {
+			r.mu.Lock()
+			u.tools = nil
+			r.mu.Unlock()
+			return nil, problem
+		}
 		return nil, errors.New("工具调用失败，请检查参数和连接。")
 	}
 	u.last = time.Now()

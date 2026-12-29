@@ -8,11 +8,11 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 )
 
-// Open 组装面板与它独占的本轮测试。Run.Start 经同一面板的 Reload 读取资源库；
+// Open 组装面板与它独占的本轮测试。Start 先只读，范围一致后由 Run 同步行。
 // 变量只在用户开始后、本项执行时从进程环境查询。
 func Open(library mcp.Library) (mcp.Panel, *run.Run) {
 	p := panel{library: library}
-	p.run = run.New(p.Reload, transport.Open, os.LookupEnv)
+	p.run = run.New(library.Read, transport.Open, os.LookupEnv)
 	return p, p.run
 }
 

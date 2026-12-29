@@ -26,6 +26,7 @@ type result struct {
 }
 
 type screen struct {
+	*diagnostics
 	api     mcp.Panel
 	current *ui.Signal[*result]
 	editing *ui.Signal[*mcp.Entry]
@@ -33,11 +34,12 @@ type screen struct {
 
 // View 在主窗口的 MCP 分区内构建。每次进入都从同一份个人目录重新核对。
 func View(loc personal.Locations) {
-	api := New(library.New(loc, projection.New(loc)))
+	api, tests := Open(library.New(loc, projection.New(loc)))
 	v := screen{
-		api:     api,
-		current: ui.NewSignal(newResult(api.Reload())),
-		editing: ui.NewSignal[*mcp.Entry](nil),
+		api:         api,
+		diagnostics: newDiagnostics(tests),
+		current:     ui.NewSignal(newResult(api.Reload())),
+		editing:     ui.NewSignal[*mcp.Entry](nil),
 	}
 	ui.Row().Style(line).Children(func() {
 		ui.Text("资源库中").Style(heading)
@@ -49,6 +51,7 @@ func View(loc personal.Locations) {
 			return fmt.Sprintf("%d 台", len(r.Entries))
 		}).Key("mcp-count").Role(ui.RoleStatus).Style(muted)
 		ui.Box().Style(s.Grow(1))
+		v.batchButton()
 		ui.Button("重新核对").Key("mcp-reload").OnClick(v.reload)
 		ui.Show(func() bool {
 			r := v.current.Get()
@@ -60,9 +63,11 @@ func View(loc personal.Locations) {
 	ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.Padding(3, 3, 24)).Children(func() {
 		ui.Text("点宿主名称分配或撤回。勾选表示分配，暂停会保留选择。下方显示个人配置，请在宿主新会话中验证调用。").Style(muted)
 		ui.Text("HTTP、旧版 SSE 和显式超时仅支持 Claude Code。Codex 只转发同名变量。Pi 需要内置 MCP，连字符和下划线等价，项目可覆盖个人设置。Antigravity 仅支持无引用命令，调用可能需要允许。").Style(muted)
+		v.progress()
 		ui.DynamicOn(v.current.Get, v.list)
 	})
 	ui.DialogFor(v.editing, v.editor)
+	ui.DialogFor(v.review, v.checklist)
 }
 
 func newResult(snapshot mcp.Snapshot, err error) *result {
@@ -71,6 +76,7 @@ func newResult(snapshot mcp.Snapshot, err error) *result {
 }
 
 func (v screen) show(snapshot mcp.Snapshot, err error) {
+	v.changed(snapshot, err)
 	v.current.Set(newResult(snapshot, err))
 }
 
@@ -274,6 +280,7 @@ func (v screen) row(e mcp.Entry, pending *mcp.Pending) {
 				}
 			})
 		})
+		v.diagnosis(e)
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
 			for _, h := range hosts {
 				fact := e.Hosts[h.id]

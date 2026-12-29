@@ -460,8 +460,15 @@ func setEnabled(block []string, value string) []string {
 	out := slices.Clone(block)
 	for i := 1; i < len(out); i++ {
 		if key, _, ok := codexKey(out[i]); ok && key == "enabled" {
-			indent := out[i][:len(out[i])-len(strings.TrimLeft(out[i], " \t"))]
-			out[i] = indent + "enabled = " + value
+			// 只替换等号后的布尔值，键、空白与行尾注释原样保留。
+			eq := strings.Index(out[i], "=") + 1
+			rest := strings.TrimLeft(out[i][eq:], " \t")
+			start := len(out[i]) - len(rest)
+			end := strings.IndexAny(rest, " \t#")
+			if end < 0 {
+				end = len(rest)
+			}
+			out[i] = out[i][:start] + value + rest[end:]
 			return out
 		}
 	}

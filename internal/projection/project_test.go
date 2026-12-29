@@ -370,3 +370,26 @@ func TestApplyProjectCodexKeepsEditedOwnedEntryAndRefusesLinkedConfig(t *testing
 		t.Fatalf("链接目标被改写：%q", got)
 	}
 }
+
+// S11：用户自写段只换 enabled 的布尔值，行尾注释、独立注释、键序与其余字节原样保留；停用与恢复各一次。
+func TestApplyProjectCodexTogglesOnlyEnabledValue(t *testing.T) {
+	f := newProjectFixture(t)
+	md := filepath.Join(f.skill(f.a, "alpha"), "SKILL.md")
+	configPath := filepath.Join(f.l.Home, ".codex", "config.toml")
+	user := "# 用户总说明\nmodel = \"gpt-5\"\n\n[[skills.config]]\n# 单独一行的说明\nenabled   =\ttrue   # 行尾说明 enabled = true\nnote = 'mine' # 次要\npath = " + strconv.Quote(md) + "\n\n[mcp_servers.x]\ncommand = \"x\"\n"
+	testkit.Write(t, configPath, user)
+	disabled := strings.Replace(user, "=\ttrue   #", "=\tfalse   #", 1)
+
+	disable := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled})
+	allVerified(t, f.proj.ApplyProject(disable, p.Records{}), 1)
+	if got := read(t, configPath); got != disabled {
+		t.Fatalf("停用后应只改布尔值：\n%s", got)
+	}
+	records := f.commit(t, disable)
+
+	restore := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Direct})
+	allVerified(t, f.proj.ApplyProject(restore, records), 1)
+	if got := read(t, configPath); got != user {
+		t.Fatalf("恢复后应与原文逐字节一致：\n%s", got)
+	}
+}

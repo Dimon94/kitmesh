@@ -4,8 +4,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -21,9 +23,13 @@ func TestDesktopTray(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("python3", "-u", "-B", "../../script/verify_tray.py", binary)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var diagnostics bytes.Buffer
+	cmd.Stdout, cmd.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &diagnostics)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+	if bytes.Contains(diagnostics.Bytes(), []byte("a memo disposed with its owner")) {
+		t.Fatal("搜索切换或行退场时读取了已销毁的 Memo")
 	}
 }
 

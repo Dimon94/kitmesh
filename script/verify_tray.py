@@ -29,10 +29,11 @@ def exercise(process, stream, home, registry, scenario):
             assert select.select([process.stdout], [], [], timeout)[0], command
             return json.loads(process.stdout.readline())
 
-    def expect(*labels):
+    def expect(*labels, moving=False):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            request("idle")
+            if not moving:
+                request("idle")
             nodes = request("tree")["nodes"]
             shown = [n.get("label") for n in nodes if "offscreen" not in n.get("states", [])]
             if all(label in shown for label in labels):
@@ -116,7 +117,7 @@ def exercise(process, stream, home, registry, scenario):
         native("quit")
         return
 
-    expect("正在读取技能…")
+    expect("正在读取技能…", moving=True)
     native("close")
     window(False)
     menu("正在读取技能…")

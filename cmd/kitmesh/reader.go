@@ -6,6 +6,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -15,22 +16,31 @@ import (
 
 func readerDialog(a *app.App) {
 	ui.Show(func() bool { return a.Model().Reader != nil }, func() {
+		active := ui.Current().WindowActive()
 		open := ui.NewSignal(true)
 		ui.Watch(open.Get, func(show, _ bool) {
 			if !show {
+				// 从托盘回到原窗时，激活窗口的按下事件不应同时关闭阅读器。
+				if !active.Get() {
+					open.Set(true)
+					return
+				}
 				a.CloseReader()
 			}
 		})
 		ui.Dialog(open, func(panel ui.Element) {
-			panel.Key("reader").Label("只读阅读器").Style(s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
-			ui.Dynamic(func() {
-				readerContent(a, a.Model().Reader, func() { open.Set(false) })
+			panel.OverlayShortcut(0, ui.KeyEscape, a.CloseReader).Key("reader").Label("只读阅读器").Style(transition(uimotion.Detail), s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
+			busy := waiting(func() bool { r := a.Model().Reader; return r != nil && r.ReadingFile })
+			ui.DynamicOn(func() *app.Selection { return a.Model().Reader }, func(r *app.Selection) {
+				if r != nil {
+					readerContent(a, r, busy, a.CloseReader)
+				}
 			})
 		})
 	})
 }
 
-func readerContent(a *app.App, r *app.Selection, close func()) {
+func readerContent(a *app.App, r *app.Selection, busy *ui.Signal[bool], close func()) {
 	file := ui.NewSignal(r.File)
 	ui.Row().Style(line).Children(func() {
 		ui.Text(r.Name).Style(s.Grow(1), s.Basis(0), s.FontWeight(s.Bold), s.MaxLines(1))
@@ -40,21 +50,43 @@ func readerContent(a *app.App, r *app.Selection, close func()) {
 		}
 		ui.Button("关闭").Key("close").OnClick(close)
 	})
-	ui.Text(r.Repository+"　·　"+r.Description).Style(muted, s.MaxLines(2))
-	ui.ScrollView().Key("body").Label("文件正文").Focusable().AutoFocus().
-		Style(s.Grow(1), s.Basis(0), s.BorderWidth(1, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 2), s.Gap(12), s.BreakAll(true)).Children(func() {
-		if r.Err != nil {
-			ui.Text(r.Err.Error()).Role(ui.RoleAlert).Selectable()
-			ui.Button("重试").Key("retry").OnClick(func() { a.Read(r.RowID, r.File) })
-			if len(r.Files) == 0 {
-				name := ui.NewSignal("")
-				ui.TextInput(name).Placeholder("输入同目录文件名，按回车打开").
-					OnSubmit(func() { a.Read(r.RowID, name.Peek()) }).Label("打开同目录文件")
-			}
-			return
+	subtitle := r.Description
+	if r.Repository != "" && subtitle != "" {
+		subtitle = r.Repository + "　·　" + subtitle
+	} else if subtitle == "" {
+		subtitle = r.Repository
+	}
+	ui.Text(subtitle).Style(muted, s.MaxLines(2))
+	// 保留正文的滚动按键。键盘焦点只标在上分隔线，鼠标打开时不画。
+	body := ui.ScrollView().Key("body").Label("文件正文").Focusable().AutoFocus().FocusRing(false)
+	body.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if body.FocusVisible() {
+			p.Fill(ui.Rect{X: r.Center().X - 24, Y: r.Y, W: 48, H: 3}, s.Palette.Text, 1.5)
 		}
-		document(r.Reading)
+	}).
+		Style(s.Grow(1), s.Basis(0), s.BorderWidth(1, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 2), s.Gap(12), s.BreakAll(true)).Children(func() {
+		ui.Show(busy, func() { uimotion.SkeletonBody() }, func() {
+			if r.ReadingFile {
+				return
+			}
+			ui.Column().Style(transition(uimotion.Segment), s.Gap(12)).Children(func() {
+				if r.Err != nil {
+					ui.Text(r.Err.Error()).Role(ui.RoleAlert).Selectable()
+					ui.Button("重试").Key("retry").OnClick(func() { a.Read(r.RowID, r.File) })
+					if len(r.Files) == 0 {
+						name := ui.NewSignal("")
+						ui.TextInput(name).Placeholder("输入同目录文件名，按回车打开").
+							OnSubmit(func() { a.Read(r.RowID, name.Peek()) }).Label("打开同目录文件")
+					}
+					return
+				}
+				document(r.Reading)
+			})
+		})
 	})
+	if r.ReadingFile {
+		return
+	}
 	locations(r.Reading)
 	if r.Err == nil {
 		fileActions(r.Path)
@@ -91,7 +123,7 @@ func locations(r readmodel.Reading) {
 		ui.Text(func() string { return arrow(expanded.Get()) })
 		ui.Text("安装位置与来源")
 	})
-	ui.Show(expanded, func() {
+	inlineExpansion(expanded, func() {
 		ui.ScrollView().Style(s.MaxHeight(132), s.Gap(6), s.BreakAll(true), muted).Children(func() {
 			if r.ID.Source == "" {
 				ui.Text("来源不明")

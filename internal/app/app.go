@@ -50,17 +50,19 @@ type SkillReadModel struct {
 	Preview *SourcePreview
 	Scan
 	CheckView
-	Activity     *Activity
-	ConfirmReset bool
-	ResetError   error
-	Preserved    string
-	Loading      bool
-	Scope        Scope
-	Query        string
-	Library      readmodel.Library
-	Reader       *Selection
-	Inspection   *Inspection
-	Load         *LoadView
+	Activity        *Activity
+	ConfirmReset    bool
+	ResetError      error
+	Preserved       string
+	Loading, Loaded bool
+	PendingExposure []*ExposureReview
+	Exposure        *ExposureResult
+	Scope           Scope
+	Query           string
+	Library         readmodel.Library
+	Reader          *Selection
+	Inspection      *Inspection
+	Load            *LoadView
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -76,37 +78,49 @@ func (m SkillReadModel) ActiveScope() Scope {
 
 type Selection struct {
 	readmodel.Reading
-	Err error
+	Err         error
+	ReadingFile bool
 }
 
 type App struct {
-	locations                        p.Locations
-	registry                         *registry.Registry
-	model                            ui.Signal[SkillReadModel]
-	expanded                         []p.GroupID
-	git                              *git.Git
-	audit                            *audit.Audit
-	inspectCheckout                  p.Inspect
-	fetch                            p.Fetch
-	history                          p.ReadHistory
-	post                             func(func())
-	now                              func() time.Time
-	windowOpen, pendingOpen, exiting bool
-	inFlight, scanning               *operation
-	previewReads                     sync.WaitGroup
-	nextPreview                      PreviewID
-	afterScan                        []func()
+	locations                          p.Locations
+	registry                           *registry.Registry
+	model                              ui.Signal[SkillReadModel]
+	expanded                           []p.GroupID
+	git                                *git.Git
+	audit                              *audit.Audit
+	inspectCheckout                    p.Inspect
+	fetch                              p.Fetch
+	history                            p.ReadHistory
+	post                               func(func())
+	now                                func() time.Time
+	windowOpen, pendingOpen, exiting   bool
+	inFlight, scanning                 *operation
+	previewReads                       sync.WaitGroup
+	readFile                           p.Reader[readmodel.Reading]
+	writeExposure                      func(ExposureReview) error
+	exposureTail                       chan struct{}
+	exposureVersion, publishedExposure uint64
+	nextPreview                        PreviewID
+	afterScan                          []func()
 }
 
 func Open(locations p.Locations) *App {
+	if mygo.App.IsReady() {
+		return OpenWithPost(locations, mygo.App.WhenReady)
+	}
+	return OpenWithPost(locations, nil)
+}
+
+// OpenWithPost 用桌面事件循环投递结果。无事件循环时同步完成。
+func OpenWithPost(locations p.Locations, post func(func())) *App {
 	g := git.New(locations)
 	a := &App{
 		locations: locations, registry: registry.New(locations),
 		git: g, audit: audit.New(locations), inspectCheckout: g.Inspect, fetch: g.Fetch, history: g.History, now: time.Now,
 	}
-	if mygo.App.IsReady() {
-		a.post = mygo.App.WhenReady
-	}
+	a.post = post
+	a.readFile, a.writeExposure = readmodel.Reader, a.applyExposure
 	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
 	a.Rescan()
 	return a
@@ -138,7 +152,7 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
 func (a *App) Rescan() {
 	m := a.model.Peek()
-	if m.Loading || m.Reader != nil {
+	if m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil {
 		return
 	}
 	if m.Preview != nil && m.Preview.Result == nil {
@@ -164,7 +178,7 @@ func (a *App) RemoveProject(path p.CanonicalPath) error {
 
 func (a *App) commitProject(change registry.Change) error {
 	m := a.model.Peek()
-	if m.Loading || m.Reader != nil || m.Blocked != nil {
+	if m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil || m.Blocked != nil {
 		return errors.New("当前无法修改项目。请返回技能列表后重试。")
 	}
 	records, err := a.registry.Commit(change)
@@ -194,7 +208,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			a.inFlight.rescanned = true
 			view.resumeCheck(next, m)
 		}
-		m.Loading, m.Scan = false, next
+		m.Loading, m.Loaded, m.Scan = false, true, next
 		m.CheckView = view
 		a.publish(m)
 		for _, publish := range a.afterScan {
@@ -229,7 +243,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 
 func (a *App) SelectScope(scope Scope) {
 	m := a.model.Peek()
-	if m.Reader != nil || m.Loading || m.Blocked != nil || m.Query != "" {
+	if m.Reader != nil || m.Blocked != nil || m.Query != "" {
 		return
 	}
 	m.Scope = scope
@@ -247,7 +261,7 @@ func (a *App) publish(m SkillReadModel) {
 func (a *App) Search(query string) {
 	m := a.model.Peek()
 	query = strings.TrimSpace(query)
-	if m.Reader != nil || m.Loading || m.Blocked != nil || m.Query == query {
+	if m.Reader != nil || m.Blocked != nil || m.Query == query {
 		return
 	}
 	m.Query = query
@@ -256,7 +270,7 @@ func (a *App) Search(query string) {
 
 func (a *App) Toggle(group p.GroupID) {
 	m := a.model.Peek()
-	if m.Loading || m.Reader != nil || m.Query != "" || !slices.ContainsFunc(m.Library.Groups, func(g readmodel.Group) bool { return g.ID == group }) {
+	if m.Reader != nil || m.Query != "" || !slices.ContainsFunc(m.Library.Groups, func(g readmodel.Group) bool { return g.ID == group }) {
 		return
 	}
 	if i := slices.Index(a.expanded, group); i >= 0 {
@@ -269,15 +283,58 @@ func (a *App) Toggle(group p.GroupID) {
 
 func (a *App) Read(row p.RowID, file string) {
 	m := a.model.Peek()
-	if m.Loading || m.Blocked != nil || m.Reader != nil && m.Reader.RowID != row {
+	if a.exiting || m.Blocked != nil || m.Reader != nil && m.Reader.RowID != row {
 		return
 	}
-	r, err := readmodel.Reader(m.Catalog, row, file)
-	if err != nil && m.Reader != nil {
-		r.Files = m.Reader.Files
+	if file == "" {
+		file = "SKILL.md"
 	}
-	m.Reader = &Selection{Reading: r, Err: err}
+	pending := &Selection{ReadingFile: true}
+	pending.File, pending.RowID = file, row
+	if m.Reader != nil {
+		pending.Skill, pending.Files = m.Reader.Skill, m.Reader.Files
+	} else {
+		for _, skill := range m.Catalog.Skills {
+			if skill.RowID == row {
+				pending.Skill = skill
+				break
+			}
+		}
+		if pending.Dir == "" {
+			for _, local := range m.Catalog.Unattributed {
+				if local.RowID == row {
+					pending.Row = local
+					break
+				}
+			}
+		}
+	}
+	m.Reader = pending
 	a.model.Set(m)
+	read := func() {
+		r, err := a.readFile(m.Catalog, row, file)
+		if err != nil {
+			r.Files = pending.Files
+		}
+		publish := func() {
+			current := a.model.Peek()
+			if a.exiting || current.Reader != pending {
+				return
+			}
+			current.Reader = &Selection{Reading: r, Err: err}
+			a.model.Set(current)
+		}
+		if a.post == nil {
+			publish()
+		} else {
+			a.post(publish)
+		}
+	}
+	if a.post == nil {
+		read()
+		return
+	}
+	a.previewReads.Go(read)
 }
 
 func (a *App) CloseReader() {

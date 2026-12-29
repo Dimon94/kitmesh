@@ -83,7 +83,6 @@ func installChoices(a *app.App, v *app.SourcePreview) {
 func installAction(a *app.App, v *app.SourcePreview) {
 	ui.Row().Style(line, s.Padding(0, 0, 16)).Children(func() {
 		if v.Reviewing {
-			ui.Text("正在核对安装位置…").Role(ui.RoleStatus)
 			return
 		}
 		if v.Review == nil {
@@ -108,7 +107,7 @@ func installAction(a *app.App, v *app.SourcePreview) {
 		}
 		ui.Text(fmt.Sprintf("已选 %d 个技能 · %d 个安装位置", len(plan.Originals), len(plan.Impact.Targets))).Style(s.Grow(1)).Role(ui.RoleStatus)
 		ui.Show(func() bool { return a.Model().Progress != nil }, func() { ui.Text("检查完成后可确认").Style(muted) })
-		ui.PrimaryButton(action).Key("confirm-install").Disabled(func() bool { return a.Model().Progress != nil }).OnClick(func() { a.ConfirmInstall(plan.ID) })
+		ui.PrimaryButton(action).Key("confirm-install").Style(disabledButton()).Disabled(func() bool { return a.Model().Progress != nil }).OnClick(func() { a.ConfirmInstall(plan.ID) })
 	})
 }
 
@@ -230,7 +229,7 @@ func installResults(a *app.App, result *app.InstallResult) {
 					readable(problem.Path + "　" + problem.Reason)
 				}
 				if !app.Installed(r) {
-					ui.Button("处理后重新预览原目标").Key("retry:" + t.Path).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.RetryInstall(i) })
+					ui.Button("处理后重新预览原目标").Key("retry:" + t.Path).Style(disabledButton()).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.RetryInstall(i) })
 				}
 			})
 		}

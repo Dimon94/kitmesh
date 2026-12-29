@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -34,7 +35,7 @@ func TestRowExposure(t *testing.T) {
 			a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{tc.host: p.Direct})
 			a.ConfirmInstall(a.Model().Preview.Review.ID)
 			a.CancelPreview()
-			view := ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+			view := ui.NewTester(func() { setTheme(); library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
 			defer view.Close()
 			click := func(label string) {
 				t.Helper()
@@ -55,6 +56,54 @@ func TestRowExposure(t *testing.T) {
 				}
 			}
 			if tc.host == p.Codex {
+				for _, keyboard := range []bool{false, true} {
+					if keyboard {
+						focusButton(t, view, "alpha · Codex")
+						view.Key(0, ui.KeyEnter)
+					} else {
+						click("alpha · Codex")
+					}
+					view.Advance(time.Second)
+					if !view.Focused("取消") {
+						t.Fatal("更改档位应默认聚焦取消", view.Texts())
+					}
+					b, _ := view.AccessByRole(ui.RoleButton, "取消")
+					img := view.Image()
+					x, y := int(b.Bounds.X), int(b.Bounds.Y+0.5)
+					edge := img.RGBAAt(int(b.Bounds.Center().X), y-2)
+					corner := img.RGBAAt(x-2, y-2)
+					if (edge.R < 128) != keyboard || corner.R < 128 {
+						t.Fatalf("键盘 %v 取消焦点框边缘 %v 圆角 %v", keyboard, edge, corner)
+					}
+					if keyboard {
+						view.Key(0, ui.KeyEnter)
+					} else {
+						var path string
+						for _, label := range view.Texts() {
+							if strings.HasPrefix(label, "安装位置　") {
+								path = label
+								break
+							}
+						}
+						if path == "" {
+							t.Fatal(view.Texts())
+						}
+						if err := view.Focus(path); err != nil {
+							t.Fatal(err)
+						}
+						view.Key(ui.Cmd, ui.KeyA)
+						view.Key(ui.Cmd, ui.KeyC)
+						if view.Clipboard() != path {
+							t.Fatalf("复制路径 %q，预期 %q", view.Clipboard(), path)
+						}
+						click("取消")
+					}
+					view.Advance(time.Second)
+					if view.HasExactText("确认更改") {
+						t.Fatal("未关闭弹窗")
+					}
+					verify(p.Direct)
+				}
 				click("更多 alpha")
 				for _, label := range []string{"移除", "使用位置"} {
 					item, ok := view.AccessNamed(label)

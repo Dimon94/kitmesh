@@ -48,18 +48,23 @@ func main() {
 		window.OnHide(leave)
 		window.OnClosed(leave)
 		tray := attachDesktop(a, window)
-		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
-			a.TerminateInFlight()
-			if tray != nil {
-				tray.Destroy()
-			}
-			// Windows 会话结束时 MyGo 已销毁窗口，仍须通知原生消息循环退出。
-			if runtime.GOOS == "windows" && e.SessionEnding {
-				mygo.App.Quit()
-			}
-		})
+		mygo.App.OnWillQuit(onWillQuit(a, state, tray))
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func onWillQuit(a *app.App, state *windowState, tray *mygo.Tray) func(*mygo.QuitEvent) {
+	return func(e *mygo.QuitEvent) {
+		state.ctrl.Shutdown()
+		a.TerminateInFlight()
+		if tray != nil {
+			tray.Destroy()
+		}
+		// Windows 会话结束时 MyGo 已销毁窗口，仍须通知原生消息循环退出。
+		if runtime.GOOS == "windows" && e.SessionEnding {
+			mygo.App.Quit()
+		}
 	}
 }

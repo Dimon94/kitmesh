@@ -32,7 +32,7 @@ func projectNotices(scan discovery.ProjectScan) {
 			ui.Text(func() string { return arrow(open.Get()) })
 			ui.Text(fmt.Sprintf("已跳过 %d 个目录", len(skipped))).Style(muted)
 		})
-		ui.Show(open, func() {
+		inlineExpansion(open, func() {
 			for _, issue := range skipped {
 				ui.Text(issue.Path+"　"+issue.Reason).Style(muted, s.BreakAll(true)).Selectable()
 			}
@@ -69,7 +69,7 @@ func projectSettings(a *app.App, done func()) {
 		}
 		ui.Row().Style(line).Children(func() {
 			ui.Text("手动添加").Style(s.FontWeight(s.Semibold), s.Grow(1))
-			ui.Button("＋ 添加项目文件夹…").Key("add").Disabled(adding).OnClick(func() { adding.Set(true); failure.Set("") })
+			ui.Button("＋ 添加项目文件夹…").Key("add").Style(disabledButton()).Disabled(adding).OnClick(func() { adding.Set(true); failure.Set("") })
 		})
 		ui.Show(adding, func() { folderChoice(a, adding, failure) })
 		for i, root := range m.Projects.Manual {

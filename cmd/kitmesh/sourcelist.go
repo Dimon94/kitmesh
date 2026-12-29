@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +12,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,6 +23,9 @@ type action struct {
 }
 
 type agentButton struct {
+	key         string
+	edit        editExposure
+	rows        []member
 	name, label string
 	on, mixed   bool
 	opacity     float32
@@ -28,6 +33,9 @@ type agentButton struct {
 }
 
 type listRow struct {
+	live                             func() *listRow
+	edit                             editExposure
+	rows                             []member
 	key, title, detail, badge, level string
 	menu                             []action
 	avatar                           *ui.Signal[*ui.Bitmap]
@@ -38,36 +46,17 @@ type listRow struct {
 	open                             *ui.Signal[bool]
 }
 
-type listCard struct {
-	header listRow
-	body   func()
-	footer string
-}
-
-func sourceCard(v listCard) {
-	ui.Column().Style(card).Children(func() {
-		renderRow(v.header)
-		inlineExpansion(v.header.open, func() {
-			ui.Box().Style(s.Height(1))
-			v.body()
-			if v.footer != "" {
-				hairline()
-				left := 47
-				if v.header.project {
-					left = 14
-				}
-				ui.Text(v.footer).Style(muted, s.Height(30), s.Padding(6, 10, 6, float32(left)), s.MaxLines(1))
-			}
-		})
-	})
-}
-
 func inlineExpansion(open *ui.Signal[bool], body func()) {
 	if open == nil {
 		body()
 		return
 	}
-	ui.Show(open, body)
+	ui.For(func() []bool {
+		if open.Get() {
+			return []bool{true}
+		}
+		return nil
+	}, func(on bool) bool { return on }, func(bool) { ui.Column().Style(transition(uimotion.Expand)).Children(body) })
 }
 
 func rowMenu(items []action) func(*ui.Menu) {
@@ -88,30 +77,50 @@ var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 
 
 const projectReadOnly = "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。"
 
-func agentToggle(v agentButton, project bool) {
-	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(project).Style(s.Width(30), s.Height(30), s.Radius(8),
-		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
-		s.Hover(s.Background(s.Palette.SurfaceHover)))
-	if v.mixed {
-		b.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Transform(ui.Translation(r.X, r.Y), func() { p.StrokePath(mixedBorder, 1, s.Palette.TextMuted) })
-		})
+func agentToggle(v agentButton, project bool, current func() agentButton) {
+	busy := func() bool { return false }
+	if v.edit != nil {
+		busy = v.edit.indicator(v.key).Get
+		announceStart(busy, "正在更改 "+v.label)
 	}
+	blocked := func() bool { return v.toggle == nil || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	bg := pop()
+	border := tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255))
+	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).AccessDisabled(blocked).Busy(busy).DimDisabled(project).
+		Style(feedback(v.edit, v.key), s.Width(30), s.Height(30), s.Radius(8), s.Dynamic(func() s.Attr {
+			a := current()
+			return s.Of(s.When(a.on || a.mixed, s.Background(bg)), s.When(a.on, s.BorderWidth(1), s.BorderColor(border)))
+		}), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if current().mixed {
+			p.Transform(ui.Translation(r.X, r.Y), func() { p.StrokePath(mixedBorder, 1, s.Palette.TextMuted) })
+		}
+	})
 	if v.toggle != nil {
-		b.OnClick(v.toggle)
+		b.OnClick(func() {
+			if !blocked() {
+				current().toggle()
+			}
+		})
 	} else if project {
 		b.Tooltip(projectReadOnly)
 	}
 	b.Children(func() {
-		c := ui.Current()
-		scale := c.Scale()
-		ui.Image(func() ui.ImageSource {
-			name := v.name
-			if scale.Get() > 1 {
-				name += "@2x"
-			}
-			return logo(name, !v.on && !v.mixed, c.Theme().Dark && v.name == "pi")
-		}).Style(s.Width(18), s.Height(18), s.When(!v.on && !v.mixed, s.Opacity(0.3)), s.When(v.mixed, s.Opacity(0.7)), s.When(v.opacity > 0, s.Opacity(v.opacity)))
+		ui.Show(busy, func() { uimotion.SpinnerIcon(18, "正在更改 "+v.label) }, func() {
+			c := ui.Current()
+			scale := c.Scale()
+			ui.Image(func() ui.ImageSource {
+				a := current()
+				name := a.name
+				if scale.Get() > 1 {
+					name += "@2x"
+				}
+				return logo(name, !a.on && !a.mixed, c.Theme().Dark && a.name == "pi")
+			}).Style(s.Width(18), s.Height(18), s.Dynamic(func() s.Attr {
+				a := current()
+				return s.Of(s.When(!a.on && !a.mixed, s.Opacity(0.3)), s.When(a.mixed, s.Opacity(0.7)), s.When(a.opacity > 0, s.Opacity(a.opacity)))
+			}))
+		})
 	})
 }
 
@@ -185,8 +194,13 @@ func renderRow(v listRow) {
 		}
 		if v.level != "" || len(v.agents) > 0 {
 			ui.Row().Style(s.Gap(4)).Children(func() {
-				for _, agent := range v.agents {
-					agentToggle(agent, v.project)
+				for i, agent := range v.agents {
+					agentToggle(agent, v.project, func() agentButton {
+						if v.live != nil {
+							return v.live().agents[i]
+						}
+						return agent
+					})
 				}
 			})
 		}
@@ -201,6 +215,14 @@ func renderRow(v listRow) {
 			})
 		}
 	})
+	if v.edit != nil {
+		v.edit.failure(v.key)
+		for _, agent := range v.agents {
+			if agent.edit != nil {
+				v.edit.failure(agent.key)
+			}
+		}
+	}
 }
 
 type member struct {
@@ -308,91 +330,186 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 	return out
 }
 
-func sourceList(a *app.App, window *windowState, edit editExposure) {
-	expanded := window.expanded
-	state := func(key string, initial bool) *ui.Signal[bool] {
-		if expanded[key] == nil {
-			expanded[key] = ui.NewSignal(initial)
-		}
-		return expanded[key]
+func (window *windowState) disclosure(key string, initial bool) *ui.Signal[bool] {
+	if window.expanded[key] == nil {
+		window.expanded[key] = ui.NewSignal(initial)
 	}
-	ui.Dynamic(func() {
+	return window.expanded[key]
+}
+
+type sourceEntry struct {
+	g       *group
+	hosts   []p.Host
+	heading string
+}
+type sourceRows struct {
+	keys []string
+	rows map[string]sourceEntry
+}
+
+func sourceList(a *app.App, window *windowState, edit editExposure) {
+	type filter struct {
+		query string
+		scope windowScope
+	}
+	ui.DynamicOn(window.filter.Get, func(tab int) {
+		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
+			// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
+			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m)} }, func(f filter) {
+				sourceGroups(a, window, edit, f.scope, tab == 1)
+			})
+		})
+	})
+}
+
+func sourceGroups(a *app.App, window *windowState, edit editExposure, scope windowScope, updates bool) {
+	data := ui.NewMemoFunc(func() sourceRows {
 		m := a.Model()
-		updates := window.filter.Get() == 1
-		list := groups(m, window.current(m), updates)
-		if len(list) == 0 {
-			switch {
-			case updates || m.Query != "":
-				message := "当前没有可更新的技能。"
-				if m.Query != "" {
-					message = "没有找到“" + m.Query + "”。"
-				}
-				ui.Row().Style(line, s.Gap(8), s.Padding(4, 0)).Children(func() {
-					ui.Text(message).Style(s.TextColor(s.Palette.TextMuted))
-					pill("清除筛选", false).OnClick(func() { window.query.Set(""); window.filter.Set(0) })
-				})
-			case m.ActiveScope() == app.Projects:
-				ui.Column().Style(card, s.Padding(10), s.Gap(6)).Children(func() {
-					ui.Text("还没有找到项目技能").Style(s.FontSize(15), s.FontWeight(s.Medium))
-					ui.Text("用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。").Style(muted)
-				})
-			case m.Outcome == p.Complete:
-				welcome(a)
-			}
-		}
+		list := groups(m, scope, updates)
+		result := sourceRows{rows: make(map[string]sourceEntry, len(list))}
 		for i, g := range list {
+			heading := ""
 			if g.project && (i == 0 || !list[i-1].project) {
-				ui.Text("项目技能，只在各自的项目里用").Style(muted, s.Height(13), s.Translate(0, -1))
+				heading = "项目技能，只在各自的项目里用"
 			} else if i == 0 && !g.project && m.Query != "" {
-				ui.Text("个人技能，所有项目都能用").Style(muted, s.TextColor(canvasMuted()), s.Height(13), s.Translate(0, -1))
+				heading = "个人技能，所有项目都能用"
 			}
 			slices.SortStableFunc(g.visible, func(a, b member) int { return cmp.Compare(a.Name, b.Name) })
+			result.keys = append(result.keys, g.key)
+			result.rows[g.key] = sourceEntry{g, m.InstalledHosts, heading}
+		}
+		return result
+	}, nil)
+
+	ui.Show(func() bool { return len(data.Get().keys) == 0 }, func() { ui.Dynamic(func() { emptySources(a, window, updates) }) })
+	ui.For(func() []string { return data.Get().keys }, func(key string) string { return "card:" + key }, func(key string) {
+		row := ui.NewMemoFunc(func() sourceEntry { return data.Get().rows[key] }, func(a, b sourceEntry) bool { return reflect.DeepEqual(a, b) })
+		ui.Column().Style(transition(uimotion.Row), s.Gap(8), s.NoShrink(true)).Children(func() {
+			sourceCard(a, window, edit, row.Get)
+		})
+	})
+}
+
+func emptySources(a *app.App, window *windowState, updates bool) {
+	m := a.Model()
+	switch {
+	case updates || m.Query != "":
+		message := "当前没有可更新的技能。"
+		if m.Query != "" {
+			message = "没有找到“" + m.Query + "”。"
+		}
+		ui.Row().Style(line, s.Gap(8), s.Padding(4, 0)).Children(func() {
+			ui.Text(message).Style(s.TextColor(s.Palette.TextMuted))
+			pill("清除筛选", false).OnClick(func() { window.query.Set(""); window.filter.Set(0) })
+		})
+	case m.ActiveScope() == app.Projects:
+		ui.Column().Style(card, s.Padding(10), s.Gap(6)).Children(func() {
+			ui.Text("还没有找到项目技能").Style(s.FontSize(15), s.FontWeight(s.Medium))
+			ui.Text("用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。").Style(muted)
+		})
+	case m.Outcome == p.Complete:
+		welcome(a)
+	}
+}
+
+func sourceCard(a *app.App, window *windowState, edit editExposure, current func() sourceEntry) {
+	initial := ui.Untrack(current)
+	g := initial.g
+	searching := ui.Untrack(a.Model).Query != ""
+	ui.DynamicOn(func() string { return current().heading }, func(heading string) {
+		if heading != "" {
+			ui.Text(heading).Style(muted, s.When(!g.project, s.TextColor(canvasMuted())), s.Height(13), s.Translate(0, -1))
+		}
+	})
+	var open *ui.Signal[bool]
+	if !g.local {
+		open = window.disclosure(g.key, g.project)
+		if searching && len(g.all) > 1 {
+			open = ui.NewSignal(true)
+		}
+	}
+	ui.Column().Style(card).Children(func() {
+		ui.Dynamic(func() {
+			item := current()
+			g := item.g
+			if g == nil {
+				return
+			}
 			single := len(g.all) == 1 && !g.local && !g.project
 			first, _ := utf8.DecodeRuneInString(g.title)
 			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all)), update: g.update}
-			footer := ""
+
 			if g.local {
 				header.badge = "我"
 			} else {
-				header.open = state(g.key, g.project)
-				if m.Query != "" && !single {
-					header.open = ui.NewSignal(true)
-				}
-				header.controls(g.all, m.InstalledHosts, edit)
-				if g.project {
-					footer = window.projectPath(g.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
-				} else {
-					footer = header.detail + "来自 " + g.title
-					if window.avatars != nil {
-						header.avatar = window.avatars.badge(g.all)
-					}
+				header.open = open
+				header.bindControls(g.all, item.hosts, edit, false)
+				if !g.project && window.avatars != nil {
+					header.avatar = window.avatars.badge(g.all)
 				}
 				if single {
 					header.detail = g.all[0].Description
 					header.actions(a, g.all[0])
 				}
 			}
-			sourceCard(listCard{header: header, footer: footer, body: func() {
-				for _, r := range g.visible {
-					if !single {
-						hairline()
-						child := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
-						child.actions(a, r)
-						child.controls([]member{r}, m.InstalledHosts, edit)
-						if g.local {
-							child.level = ""
-							renderRow(child)
-							continue
-						}
-						child.open = state(child.key, false)
-						renderRow(child)
-						inlineExpansion(child.open, func() { hostRows(a, r, 64, m.InstalledHosts, edit) })
-					} else {
-						hostRows(a, r, 48, m.InstalledHosts, edit)
+
+			renderRow(header)
+		})
+		inlineExpansion(open, func() {
+			ui.Box().Style(s.Height(1))
+			type child struct {
+				member
+				hosts  []p.Host
+				single bool
+			}
+			ui.For(func() []child {
+				item := current()
+				var rows []child
+				if group := item.g; group != nil {
+					for _, r := range group.visible {
+						rows = append(rows, child{r, item.hosts, len(group.all) == 1 && !group.local && !group.project})
 					}
 				}
-			}})
-		}
+				return rows
+			}, func(c child) string { return "member:" + string(c.RowID) }, func(c child) {
+				ui.Column().Style(transition(uimotion.Row), s.NoShrink(true)).Children(func() {
+					r := c.member
+					if c.single {
+						hostRows(a, r, 48, c.hosts, edit)
+						return
+					}
+					hairline()
+					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
+					v.actions(a, r)
+					v.bindControls([]member{r}, c.hosts, edit, false)
+					if g.local {
+						v.level = ""
+						renderRow(v)
+						return
+					}
+					v.open = window.disclosure(v.key, false)
+					renderRow(v)
+					inlineExpansion(v.open, func() { hostRows(a, r, 64, c.hosts, edit) })
+				})
+			})
+			if !g.local {
+				hairline()
+				left := 47
+				if g.project {
+					left = 14
+				}
+				ui.Text(func() string {
+					item := current().g
+					if item == nil {
+						return ""
+					}
+					if item.project {
+						return window.projectPath(item.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
+					}
+					return fmt.Sprintf("%d 个技能来自 %s", len(item.all), item.title)
+				}).Style(muted, s.Height(30), s.Padding(6, 10, 6, float32(left)), s.MaxLines(1))
+			}
+		})
 	})
 }
 
@@ -432,27 +549,51 @@ type levelChoice struct {
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
-	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).DimDisabled(v.project).OnClick(func() { open.Set(!open.Peek()) }).Style(
-		s.Width(96), s.Height(28), s.Padding(0, 7),
+	current := func() *listRow {
+		if v.live != nil {
+			return v.live()
+		}
+		return &v
+	}
+	level := func() string { return current().level }
+	busy := func() bool { return false }
+	if v.edit != nil {
+		busy = v.edit.indicator(v.key).Get
+		announceStart(busy, "正在更改 "+v.title)
+	}
+	blocked := func() bool { return len(v.levels) == 0 || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	anchor := ui.ButtonBase().Label(func() string { return v.title + " 档位 " + level() }).Expanded(open).
+		Disabled(len(v.levels) == 0).DimDisabled(v.project).AccessDisabled(blocked).Busy(busy).
+		OnClick(func() {
+			if !blocked() {
+				open.Set(!open.Peek())
+			}
+		}).Style(
+		feedback(v.edit, v.key), s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
-			ui.Text(v.level).Style(s.Grow(1), s.TextColor(controlText()), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
-			symbol("chevron-down", 13)
+			normal := controlText()
+			ui.Text(level).Style(s.Grow(1), s.TextColor(func() s.Color {
+				if level() == "停用" {
+					return s.Palette.TextMuted
+				}
+				return normal()
+			}))
+			ui.Show(busy, func() { uimotion.SpinnerIcon(13, "正在更改 "+v.title) }, func() { symbol("chevron-down", 13) })
 		})
-
 	if v.project && len(v.levels) == 0 {
 		anchor.Tooltip(projectReadOnly)
 		return
 	}
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
-		for _, choice := range v.levels {
+		panel.Style(transition(uimotion.Dropdown), s.Origin(0, 0), s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
+		for _, choice := range ui.Untrack(current).levels {
 			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			if choice.run != nil {
-				b.OnClick(func() { open.Set(false); choice.run() })
+				b.OnClick(func() { open.Set(false); anchor.Focus(); choice.run() })
 			}
 			b.Children(func() {
-				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
+				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != ui.Untrack(level), s.Opacity(0)), s.TextColor(s.Palette.Text))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(choice.title).Style(s.TextColor(tone(s.Palette.Text, s.Hex("#ebebeb"))), s.FontWeight(s.Medium), s.Height(16))
 					ui.Text(choice.summary).Style(muted, s.FixedLineHeight(15), s.TextColor(tone(s.Palette.TextMuted, s.Hex("#bdbdbf"))), s.LetterSpacing(0.1))
@@ -475,7 +616,7 @@ func exposureGuide(open *ui.Signal[bool], choices []levelChoice) {
 	ui.DialogBase(open, func(back, panel ui.Element) {
 		back.Style(s.Background(tone(s.RGBA(153, 153, 153, .5), s.RGBA(23, 24, 25, .65))))
 		secondary := tone(s.Hex("#666666"), s.Hex("#b6b6b8"))
-		panel.Label("四种用法").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center))
+		panel.Label("四种用法").Style(transition(uimotion.Dialog), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center))
 		ui.Column().Style(s.Width(540), s.Radius(26), s.Padding(18), s.Gap(12), s.Background(tone(s.Hex("#f7f7f7"), s.Hex("#292c2e"))), s.TextColor(tone(s.Hex("#000000"), s.Hex("#ffffff")))).Children(func() {
 			ui.Text("四种用法").Style(s.FontSize(14), s.FontWeight(s.Medium), s.Height(17))
 			ui.Text("技能全都一直开着，AI 每次启动都要先看一遍，费 token，也容易用错。按用途给每个技能选一种用法就好。拿不准，选「按需搜索」。").Style(s.TextColor(secondary), s.FixedLineHeight(16))

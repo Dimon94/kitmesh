@@ -159,7 +159,7 @@ func checkoutResult(a *app.App, root p.CanonicalPath) {
 		ui.ButtonBase().Expanded(open).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
 			ui.Text(func() string { return arrow(open.Get()) + " 查看分支和版本" }).Style(muted)
 		})
-		ui.Show(open, func() {
+		inlineExpansion(open, func() {
 			ui.Text(func() string {
 				v := a.Model().ByRoot[root]
 				f := v.Facts

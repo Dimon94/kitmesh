@@ -22,6 +22,36 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func waitFor(t *testing.T, view *ui.Tester, ready func() bool) {
+	t.Helper()
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+		view.Frame()
+		if ready() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("等待面板更新超时")
+}
+
+func waitText(t *testing.T, view *ui.Tester, label string) {
+	t.Helper()
+	waitFor(t, view, func() bool { return view.HasText(label) })
+}
+
+func waitEditReady(t *testing.T, view *ui.Tester, label string) {
+	t.Helper()
+	waitFor(t, view, func() bool { return panel.EditReady(view, label) })
+}
+
+func waitEditorIdle(t *testing.T, view *ui.Tester, label string) {
+	t.Helper()
+	waitFor(t, view, func() bool {
+		cancel, ok := view.AccessByRole(ui.RoleButton, "取消")
+		return ok && !cancel.Disabled && view.HasText(label)
+	})
+}
+
 func TestViewManagesPersonalEntry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Run("WindowsDrive", func(t *testing.T) {
@@ -53,6 +83,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "还没有服务器")
 	click := func(label string) {
 		t.Helper()
 		if view.Click(label) != nil {
@@ -74,6 +105,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	click("名称")
 	view.Type("echo")
 	click("添加")
+	waitEditorIdle(t, view, "命令为空")
 	if _, ok := view.Find("命令为空或引号未闭合。请填写命令并补齐引号。"); !ok {
 		t.Fatal("缺少命令错误提示")
 	}
@@ -86,6 +118,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		t.Fatal("提交前已有写入")
 	}
 	click("添加")
+	waitEditReady(t, view, "编辑 echo")
 	check := func(name string) mcp.LocalServer {
 		t.Helper()
 		state := read()
@@ -129,12 +162,14 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		t.Fatal("取消移除改变了原登记")
 	}
 	click("保存")
+	waitEditReady(t, view, "编辑 green")
 	server := check("green")
 	if server.ID != id || server.Name != "green" || server.Link.(definition.Stdio).Env["MODE"] != "${TEST_MODE}" {
 		t.Fatal("编辑丢失草稿、身份、参数边界或引用")
 	}
 	click("编辑 green")
 	click("启用 green")
+	waitEditorIdle(t, view, "状态 · 已暂停")
 	if read().Entries[0].Server.Enabled {
 		t.Fatal("暂停未生效")
 	}
@@ -146,8 +181,10 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		t.Fatal("暂停应保留分配")
 	}
 	click("分配给 Claude Code · green")
+	waitFor(t, view, func() bool { return !view.Checked("分配给 Claude Code · green") })
 	click("编辑 green")
 	click("启用 green")
+	waitEditorIdle(t, view, "状态 · 已启用")
 	click("取消")
 	if read().Entries[0].Hosts[personal.Claude].State != mcp.Missing || view.Checked("分配给 Claude Code · green") {
 		t.Fatal("恢复错误地重建了已撤回的入口")
@@ -162,6 +199,7 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 		t.Fatal(err)
 	}
 	click("确认移除")
+	waitText(t, view, "重新确认")
 	if state := read(); len(state.Entries) != 1 || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed || state.Pending != nil {
 		t.Fatal("旧确认移除了随后分配的个人入口或留下待办")
 	}
@@ -170,17 +208,20 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	}
 	click("取消")
 	click("重新核对")
+	waitFor(t, view, func() bool { b, ok := view.AccessByRole(ui.RoleButton, "添加服务器"); return ok && !b.Disabled })
 	click("编辑 green")
 	click("移除")
 	if !view.HasText("资源库登记和 Claude Code 个人入口") {
 		t.Fatal("新确认未披露个人入口")
 	}
 	click("确认移除")
+	waitText(t, view, "还没有服务器")
 	if len(read().Entries) != 0 {
 		t.Fatal("确认移除后仍有登记")
 	}
 	click("恢复到上次写入前")
 	click("确认恢复")
+	waitText(t, view, "编辑 green")
 	if state := read(); len(state.Entries) != 1 || state.Entries[0].Server.ID != id || state.Entries[0].Hosts[personal.Claude].State != mcp.Managed {
 		t.Fatal("未恢复关联的登记和个人入口")
 	}
@@ -212,6 +253,7 @@ func TestStaleRow(t *testing.T) {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
 			}, 860, 620)
 			defer view.Close()
+			waitText(t, view, "编辑 demo")
 			save(mcp.Change{Kind: mcp.Edit, ServerID: old.Server.ID, Before: &old, Draft: mcp.Draft{Input: definition.FormInput{Name: "other", CommandLine: "printf new"}}})
 			before := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "demo", CommandLine: "echo replacement"}}})
 			label := "分配给 Claude Code · "
@@ -224,6 +266,7 @@ func TestStaleRow(t *testing.T) {
 			if err := view.Click(label + "demo"); err != nil {
 				t.Fatal(err)
 			}
+			waitText(t, view, "登记或操作已改变")
 			if got, err := other.Read(); err != nil || !reflect.DeepEqual(got, before) {
 				t.Fatal("旧行操作改变了最新登记、个人入口或待办")
 			}
@@ -238,6 +281,7 @@ func TestStaleRow(t *testing.T) {
 			if err := view.Click("重新核对"); err != nil {
 				t.Fatal(err)
 			}
+			waitFor(t, view, func() bool { b, ok := view.AccessByRole(ui.RoleButton, "添加服务器"); return ok && !b.Disabled })
 			if kind == mcp.Pause || kind == mcp.Resume {
 				if err := view.Click("编辑 other"); err != nil {
 					t.Fatal(err)
@@ -246,6 +290,15 @@ func TestStaleRow(t *testing.T) {
 			if err := view.Click(label + "other"); err != nil {
 				t.Fatal(err)
 			}
+			waitFor(t, view, func() bool {
+				if kind == mcp.Pause {
+					return view.HasText("状态 · 已暂停")
+				}
+				if kind == mcp.Resume {
+					return view.HasText("状态 · 已启用")
+				}
+				return view.Checked(label+"other") == (kind == mcp.Assign)
+			})
 			got, err := other.Read()
 			if err != nil || got.Pending != nil || len(got.Entries) != 2 || !reflect.DeepEqual(got.Entries[1], before.Entries[1]) {
 				t.Fatal("重新核对后操作失败或改变了同名新条目")
@@ -267,6 +320,7 @@ func TestEditorSwitchAndSave(t *testing.T) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { panel.View(loc) })
 	}, 420, 510)
 	defer view.Close()
+	waitText(t, view, "还没有服务器")
 	click := func(label string) {
 		t.Helper()
 		if err := view.Click(label); err != nil {
@@ -305,6 +359,7 @@ func TestEditorSwitchAndSave(t *testing.T) {
 	paste("服务器地址", "http://127.0.0.1/events")
 	click("JSON")
 	click("添加")
+	waitEditReady(t, view, "编辑 docs")
 	state, err := api.Reload()
 	if err != nil || len(state.Entries) != 1 {
 		t.Fatalf("未保存单条定义 %v", err)
@@ -323,6 +378,7 @@ func TestEditorSwitchAndSave(t *testing.T) {
 		t.Fatal("多行值未留在 JSON")
 	}
 	click("保存")
+	waitEditReady(t, view, "编辑 renamed")
 	click("编辑 renamed")
 	if !view.Checked("JSON") {
 		t.Fatal("不可无损转表单的登记需要用 JSON 重开")
@@ -340,6 +396,7 @@ func TestEditorSwitchAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	click("保存")
+	waitText(t, view, "重新核对")
 	if field, ok := view.AccessByRole(ui.RoleTextField, raw); !ok || field.Value != stale || !view.HasText("重新核对") {
 		t.Fatal("撤回后旧稿或修正提示丢失")
 	}
@@ -358,6 +415,7 @@ func TestControllerAndViewWith(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "还没有服务器")
 
 	if view.HasText("资源库中") || view.HasText("点宿主名称分配或撤回") {
 		t.Fatal("ViewWith 挂入主窗时不应渲染旧标题与常驻说明")
@@ -382,6 +440,7 @@ func TestControllerAndViewWith(t *testing.T) {
 	if err := view.Click("添加"); err != nil {
 		t.Fatal(err)
 	}
+	waitEditReady(t, view, "编辑 filesystem")
 
 	ctrl.OpenCreate()
 	view.Frame()
@@ -399,6 +458,7 @@ func TestControllerAndViewWith(t *testing.T) {
 	if err := view.Click("添加"); err != nil {
 		t.Fatal(err)
 	}
+	waitEditReady(t, view, "编辑 github")
 
 	if ctrl.Count.Peek() != 2 {
 		t.Fatalf("添加两台后 Count 应为 2，得到 %d", ctrl.Count.Peek())
@@ -440,6 +500,7 @@ func TestControllerAndViewWith(t *testing.T) {
 	if err := view.Click("启用 github"); err != nil {
 		t.Fatal(err)
 	}
+	waitEditorIdle(t, view, "状态 · 已暂停")
 	if err := view.Click("取消"); err != nil {
 		t.Fatal(err)
 	}
@@ -456,6 +517,7 @@ func TestControllerAndViewWith(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctrl.Reload()
+	waitText(t, view, "postgres")
 	view.Frame()
 	if ctrl.Count.Peek() != 3 || !view.HasText("postgres") {
 		t.Fatalf("Reload 未同步外部新增，Count=%d", ctrl.Count.Peek())
@@ -481,18 +543,21 @@ func TestImportFromExistingConfig(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "还没有服务器")
 
 	ctrl.OpenCreate()
 	view.Frame()
 	if err := view.Click("从已有配置导入"); err != nil {
 		t.Fatal(err)
 	}
+	waitText(t, view, "imported")
 	if !view.HasText("imported") {
 		t.Fatal("导入列表未展示已有个人配置")
 	}
 	if err := view.Click("导入"); err != nil {
 		t.Fatal(err)
 	}
+	waitText(t, view, "已导入 imported")
 	if err := view.Click("关闭"); err != nil {
 		t.Fatal(err)
 	}
@@ -529,6 +594,7 @@ func TestControllerLeaveCancelsInFlightTest(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "编辑 slow")
 
 	if err := view.Click("编辑 slow"); err != nil {
 		t.Fatal(err)
@@ -561,8 +627,9 @@ func TestZeroValueControllerSafe(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "还没有服务器")
 
-	if ctrl.Query == nil || ctrl.Count == nil {
+	if ctrl.Query == nil || ctrl.Count == nil || ctrl.Reloading == nil {
 		t.Fatal("零值 Controller 未自动初始化 Query/Count 信号")
 	}
 	if ctrl.Count.Peek() != 0 {
@@ -598,6 +665,7 @@ func TestStandaloneToolbarKeepsCreateDisabledDuringPending(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "添加未完成")
 
 	if _, ok := view.Find("添加服务器"); !ok {
 		t.Fatal("待办态独立顶栏不应隐藏 mcp-create 按钮")
@@ -625,6 +693,7 @@ func TestViewWithNoSignalWriteDuringBuild(t *testing.T) {
 		})
 	}, 860, 620)
 	defer view.Close()
+	waitText(t, view, "编辑 preloaded")
 
 	if writes := view.OwnedWrites(); len(writes) > 0 {
 		t.Fatalf("构建期不应写入外部信号: %v", writes)

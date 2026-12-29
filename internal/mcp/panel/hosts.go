@@ -34,17 +34,31 @@ var hosts = []hostChoice{
 	{personal.Antigravity, "antigravity", "Antigravity"},
 }
 
-var hostLogos sync.Map
+type logoCache struct {
+	entries sync.Map
+	decode  func(string, bool, bool) *ui.Bitmap
+}
+
+var hostLogos = logoCache{decode: decodeLogo}
 
 // hostLogo 加载与技能页同款的透明底宿主 PNG；未分配时转灰度，深色模式下 Pi 取反色。
-func hostLogo(name string, off, negative bool) *ui.Bitmap {
+func hostLogo(name string, off, negative bool) *ui.Bitmap { return hostLogos.load(name, off, negative) }
+
+func (c *logoCache) load(name string, off, negative bool) *ui.Bitmap {
 	key := struct {
 		name          string
 		off, negative bool
 	}{name, off, negative}
-	if b, ok := hostLogos.Load(key); ok {
-		return b.(*ui.Bitmap)
+	if b, ok := c.entries.Load(key); ok {
+		return b.(func() *ui.Bitmap)()
 	}
+	load, _ := c.entries.LoadOrStore(key, sync.OnceValue(func() *ui.Bitmap {
+		return c.decode(name, off, negative)
+	}))
+	return load.(func() *ui.Bitmap)()
+}
+
+func decodeLogo(name string, off, negative bool) *ui.Bitmap {
 	file, err := iconFS.Open("icons/host-" + name + ".png")
 	if err != nil {
 		panic(err)
@@ -68,9 +82,7 @@ func hostLogo(name string, off, negative bool) *ui.Bitmap {
 		}
 		src = dst
 	}
-	b := ui.NewBitmap(src)
-	hostLogos.Store(key, b)
-	return b
+	return ui.NewBitmap(src)
 }
 
 func hostNames[T any](selected map[mcp.AgentHost]T) string {

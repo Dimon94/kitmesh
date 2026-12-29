@@ -16,7 +16,7 @@ type Residue struct {
 
 func (m SkillReadModel) CanReset() bool {
 	var e *registry.LoadError
-	return !m.Loading && m.Progress == nil && m.Activity == nil && m.ResetError == nil && errors.As(m.Blocked, &e) && e.Reason != registry.Unreadable
+	return !m.Loading && len(m.PendingExposure) == 0 && m.Progress == nil && m.Activity == nil && m.ResetError == nil && errors.As(m.Blocked, &e) && e.Reason != registry.Unreadable
 }
 
 func (a *App) RequestReset() {
@@ -71,7 +71,7 @@ func (r Residue) NeedsReload() bool {
 
 func (m SkillReadModel) CanUninstall() bool {
 	return m.Residue.Open && len(m.Residue.VerifiedPiArtifacts) > 0 &&
-		!m.Loading && m.Blocked == nil && m.Progress == nil && m.Reader == nil && m.Activity == nil &&
+		!m.Loading && len(m.PendingExposure) == 0 && m.Blocked == nil && m.Progress == nil && m.Reader == nil && m.Activity == nil &&
 		!m.Residue.NeedsReload()
 }
 

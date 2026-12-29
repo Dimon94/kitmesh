@@ -51,9 +51,15 @@ func hairline() {
 	ui.Box().Style(s.Height(func() float32 { return 1 / scale.Get() }), s.Background(s.Palette.Border), s.NoShrink(true))
 }
 
+// 禁用时改用中性底色，避免整组淡化后文字和底色一起失去对比。
+func disabledButton() s.Attr {
+	bg, fg := inset(), tone(s.Hex("#505053"), s.Hex("#c4c4c7"))
+	return s.Dynamic(func() s.Attr { return s.Disabled(s.Opacity(1), s.Background(bg()), s.TextColor(fg())) })
+}
+
 func pill(label string, primary bool) ui.Element {
 	return ui.ButtonBase().Style(
-		s.Height(26), s.Padding(0, 11),
+		s.Height(26), s.Padding(0, 11), disabledButton(),
 		s.Radius(7), s.Background(inset()), s.TextColor(controlText()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(primary, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))).
 		Children(func() { ui.Text(label) })
 }

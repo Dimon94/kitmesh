@@ -12,7 +12,7 @@ import (
 )
 
 func readable(text string) {
-	ui.Text(text).Style(s.BreakAll(true)).Focusable().Selectable()
+	ui.Text(text).Style(s.BreakAll(true), s.Radius(7)).Focusable().Selectable()
 }
 
 func historyAction(i audit.Item) string {
@@ -114,7 +114,7 @@ func historyDetail(a *app.App, h *app.Activity) {
 	field := func(label, value string) {
 		ui.Row().Style(s.Gap(10)).Children(func() {
 			ui.Text(label).Style(muted, s.Width(76))
-			ui.Text(value).Style(s.Grow(1), s.Basis(0), s.BreakAll(true)).Focusable().Selectable()
+			ui.Text(value).Style(s.Grow(1), s.Basis(0), s.BreakAll(true), s.Radius(7)).Focusable().Selectable()
 		})
 	}
 	if i.Target.Source != "" {

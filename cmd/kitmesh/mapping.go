@@ -9,6 +9,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/audit"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -16,7 +17,7 @@ import (
 func mappingPanel(a *app.App, open *ui.Signal[bool], title string, width int, content func(finish func(error))) {
 	ui.Dialog(open, func(panel ui.Element) {
 		failure := ui.NewSignal("")
-		panel.Label(title).Style(s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22))
+		panel.Label(title).Style(transition(uimotion.Dialog), s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22))
 		ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Show(func() bool { return failure.Get() != "" }, func() {
 			ui.ScrollView().Style(s.MaxHeight(300)).Children(func() {
@@ -78,8 +79,8 @@ func mappingChooser(a *app.App, copy p.Installation, finish func(error)) {
 	ui.Text("没找到技能？请在设置中添加项目文件夹后重新扫描。").Style(muted)
 	ui.Text("保存后会重新扫描。绑定来源不会接管或更新技能。").Style(muted)
 	ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-		ui.Button("取消").Key("cancel-mapping").OnClick(func() { finish(nil) })
-		ui.PrimaryButton("保存映射").Key("save-mapping").Disabled(func() bool { return selected.Get() < 0 }).OnClick(func() {
+		ui.Button("取消").AutoFocus().Style(s.Radius(7)).Key("cancel-mapping").OnClick(func() { finish(nil) })
+		ui.PrimaryButton("保存映射").Key("save-mapping").Style(disabledButton()).Disabled(func() bool { return selected.Get() < 0 }).OnClick(func() {
 			finish(a.CreateMapping(copy.Dir, targets[selected.Peek()].ID))
 		})
 	})

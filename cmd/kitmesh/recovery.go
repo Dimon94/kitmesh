@@ -108,7 +108,7 @@ func maintenance(a *app.App) {
 						for _, f := range r.VerifiedPiArtifacts {
 							readable(f.Path)
 						}
-						ui.Button("卸载旧扩展").Key("uninstall").Style(s.AlignSelf(s.Start)).Disabled(!a.Model().CanUninstall()).OnClick(a.UninstallLegacyPi)
+						ui.Button("卸载旧扩展").Key("uninstall").Style(s.AlignSelf(s.Start), disabledButton()).Disabled(!a.Model().CanUninstall()).OnClick(a.UninstallLegacyPi)
 					}
 					entry := func(host p.Host, title, path, steps string) {
 						ui.Text(hostNames([]p.Host{host})+" · "+title).Style(s.FontWeight(s.Semibold), s.MarginTop(6))

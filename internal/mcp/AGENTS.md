@@ -78,3 +78,11 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 | S10 缺证样本与确认前变更 | `Sources`、`Import`、`Read`、启动哨点 | #288、#287 |
 
 `go test -v ./internal/mcp -run TestIsolatedContract` 另核对四端样本、空参数、同名引用和缺证样本经公开签名原样传递，视图类型与展示值不含命令、参数、引用、摘要和凭据，拒绝桩上的正例断言全部失败。
+
+## M06 共享路由
+
+1. `library.go` 定义 `RouteSettings`、`Router` 与 `NewRouter`。`library/` 用原登记锁和登记文件保存设置。旧登记默认关闭路由与厂商遥测，端口 3426，名称 kitmesh。`Save(SetRoute)` 核对 `BeforeRoute` 和新增连接的 HTTP 表达能力。`Save(SetServerRoute)` 核对 `Before`，按稳定 ID 更新 `Direct` 和 `KeepAlive`。`server_record.go` 负责读写这两个字段。连接意图不证明宿主交付成功，分组交付归 #321。
+2. `router.New(library, transport.OpenRouted)` 只接线。`Start` 读取登记，只绑定 127.0.0.1 的指定端口。占用时返回错误，不另选端口。`Endpoint` 返回四个宿主各自的固定路径。登记变化后由调用方传入最新 `Reload(snapshot)`。关闭总路由或退出应用时调用 `Stop`，等全部上游释放。`transport.Open` 仍隔离面板检查。只有 `OpenRouted` 继承用户环境和登录 shell 路径。
+3. `router/guard.go` 检查来源地址、Host、转发头、Origin 与 Sec-Fetch-Site。单独的 Sec-Fetch-Mode 放行。**已接受的边界**：入口没有令牌，同一系统用户下的其他程序可以冒用任一宿主入口，列举和调用其获配工具，也可以抢占端口冒充路由。端口占用时 KitMesh 停止启动。
+4. `router/http.go` 按入口签发会话，未知或跨入口会话返回 HTTP 404。`mapping.go` 只公开已启用、已分配且非直连的合法唯一名称，冲突数量和原因放在列举结果的 `_meta`。`router.go` 按会话逐行核对公开名、服务器 ID 和原工具名。排序后的映射指纹只控制该入口的变更通知。所有入口按服务器 ID 共享上游，默认闲置十分钟回收，保持运行时免回收。`telemetry.go` 只改本次启动副本。
+5. `go test -race -count=1 -v ./internal/mcp/router` 运行 `router_test.go` 的 TestM06S1 至 TestM06S10。临时 HOME 中的 HTTP 客户端使用真实回环入口和合成 stdio 进程。`library/library_test.go` 的 TestM06RouteRegistration 核对关闭重开后的登记与陈旧提交拒绝。

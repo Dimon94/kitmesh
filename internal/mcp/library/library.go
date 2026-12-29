@@ -2,6 +2,8 @@ package library
 
 import (
 	"errors"
+	"reflect"
+	"regexp"
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
@@ -10,6 +12,17 @@ import (
 )
 
 var hostOrder = [...]mcp.AgentHost{personal.Claude, personal.Codex, personal.Pi, personal.Antigravity}
+
+var routeName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+func validRoute(route mcp.RouteSettings) bool {
+	for h := range route.Connected {
+		if !supports(h) {
+			return false
+		}
+	}
+	return route.Port > 0 && route.Port <= 65535 && routeName.MatchString(route.Name)
+}
 
 func supports(host mcp.AgentHost) bool { return slices.Contains(hostOrder[:], host) }
 
@@ -91,7 +104,7 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 	}
 
 	if invalid == nil {
-		lock, f := l.lockWriter(c.Kind == mcp.Add)
+		lock, f := l.lockWriter(c.Kind == mcp.Add || c.Kind == mcp.SetRoute)
 		if f != nil {
 			return mcp.Snapshot{}, f
 		}
@@ -106,6 +119,28 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 	}
 	if invalid != nil {
 		return db.entries(), invalid
+	}
+	if c.Kind == mcp.SetRoute {
+		if c.BeforeRoute == nil || !reflect.DeepEqual(*c.BeforeRoute, db.Route) {
+			return db.entries(), registrationChanged()
+		}
+		if !validRoute(c.Route) {
+			return db.entries(), fieldError("route", "路由端口、名称或宿主无效。", "请核对路由设置。")
+		}
+		// 连接开关依赖 #288 的 HTTP 编码能力。此处只保存意图，分组交付归 #321。
+		for h := range c.Route.Connected {
+			if _, exists := db.Route.Connected[h]; exists {
+				continue
+			}
+			if !c.Route.On {
+				return db.entries(), fieldError("route", "总路由未开启。", "请先开启总路由。")
+			}
+			if problem := mcp.HostDefinitionFailure(h, definition.Definition{Link: definition.HTTP{}}); problem != nil {
+				return db.entries(), problem
+			}
+		}
+		db.Route = c.Route
+		return l.flush(db, nil)
 	}
 	change, f := db.plan(c, added)
 	if f != nil {
@@ -166,7 +201,7 @@ func (l *library) verifyDisputes(r *record, c mcp.Change) error {
 }
 
 func (db *registry) entries() mcp.Snapshot {
-	var s mcp.Snapshot
+	s := mcp.Snapshot{Route: db.Route}
 	if db.Pending == nil && db.LastWrite != nil {
 		last := mcp.RegistrationChange(*db.LastWrite)
 		s.LastWrite = &last

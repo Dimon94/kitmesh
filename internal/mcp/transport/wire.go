@@ -60,27 +60,38 @@ type stdioWire struct {
 	box       *sandbox
 	input     io.WriteCloser
 	output    *bufio.Reader
+	lines     chan []byte
 	exited    chan struct{}
 	ended     bool
 }
 
-// dialStdio 在独占目录中启动会话。只继承执行路径、定义变量和隔离目录，不改动本进程环境。
+// 只有面板检查使用独占目录。路由沿用用户环境，定义变量优先。
 // 失败时返回已取得的资源，由 Open 统一回收。
-func dialStdio(step, owner context.Context, cancel context.CancelFunc, link definition.Stdio, values map[string]string) (*stdioWire, error) {
+func dialStdio(step, owner context.Context, cancel context.CancelFunc, link definition.Stdio, values map[string]string, isolated bool) (*stdioWire, error) {
 	if err := step.Err(); err != nil {
 		return nil, err
 	}
-	box, err := newSandbox()
-	if box == nil {
-		return nil, err
-	}
-	w := &stdioWire{cancel: cancel, box: box, exited: make(chan struct{})}
-	if err != nil {
-		return w, err
-	}
+	w := &stdioWire{cancel: cancel, exited: make(chan struct{})}
 	cmd := exec.Command(link.Command, link.Args...)
-	cmd.Dir = box.work
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, box.env...)
+	if isolated {
+		box, err := newSandbox()
+		if box == nil {
+			return nil, err
+		}
+		w.box = box
+		if err != nil {
+			return w, err
+		}
+		cmd.Dir = box.work
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, box.env...)
+	} else {
+		cmd.Env = os.Environ()
+		if shell := os.Getenv("SHELL"); shell != "" {
+			// 登录 shell 负责按自己的 PATH 查找程序。命令与参数只经位置参数传入。
+			cmd = exec.Command(shell, append([]string{"-lc", `exec "$@"`, "kitmesh", link.Command}, link.Args...)...)
+			cmd.Env = os.Environ()
+		}
+	}
 	for key, value := range values {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -115,6 +126,25 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 		_ = cmd.Process.Kill()
 		return w, err
 	}
+	if !isolated {
+		// 共享会话在两次调用之间也要观察 EOF。仍由 stop 独占进程树回收和 Wait。
+		w.lines = make(chan []byte)
+		go func() {
+			defer close(w.lines)
+			defer cancel()
+			for {
+				line, err := w.output.ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				select {
+				case w.lines <- line:
+				case <-owner.Done():
+					return
+				}
+			}
+		}()
+	}
 	context.AfterFunc(owner, w.stop)
 	return w, nil
 }
@@ -131,7 +161,16 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	if req.ID == 0 {
 		return nil, nil
 	}
-	return awaitResponse(func() ([]byte, error) { return w.output.ReadBytes('\n') }, req.ID)
+	return awaitResponse(func() ([]byte, error) {
+		if w.lines == nil {
+			return w.output.ReadBytes('\n')
+		}
+		line, ok := <-w.lines
+		if !ok {
+			return nil, io.EOF
+		}
+		return line, nil
+	}, req.ID)
 }
 
 // EOF 和 Unix 的 SIGTERM 各留一个宽限期，均计入 settleWindow。
@@ -145,6 +184,9 @@ func (w *stdioWire) close() []release {
 		releases = append(releases, release{ResourceStream, func() bool { return w.streamErr == nil }}, release{ResourceProcessTree, w.reap})
 	} else {
 		w.ended = true
+	}
+	if w.box == nil {
+		return releases
 	}
 	return append(releases, release{ResourceDirectory, func() bool { return w.ended && os.RemoveAll(w.box.root) == nil }})
 }

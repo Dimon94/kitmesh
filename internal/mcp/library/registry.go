@@ -39,6 +39,7 @@ type record struct {
 }
 
 type registry struct {
+	Route     mcp.RouteSettings
 	Records   []record
 	Pending   *intent
 	LastWrite *registrationChange
@@ -154,12 +155,13 @@ func validEntry(e *mcp.Entry) bool {
 }
 
 func (l *library) load() (*registry, *mcp.Failure) {
+	defaults := mcp.RouteSettings{Port: mcp.DefaultRoutePort, Name: "kitmesh"}
 	b, err := os.ReadFile(l.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return &registry{}, nil
+		return &registry{Route: defaults}, nil
 	}
-	var db *registry
-	if err != nil || json.Unmarshal(b, &db) != nil || db == nil ||
+	db := &registry{Route: defaults}
+	if err != nil || json.Unmarshal(b, &db) != nil || db == nil || !validRoute(db.Route) ||
 		slices.ContainsFunc(db.Records, func(r record) bool { return !validEntry(&r.Entry) }) ||
 		incompleteChange(db.LastWrite) || incompleteIntent(db.Pending) {
 		return nil, &mcp.Failure{Code: mcp.ReadFailed, Path: l.path, Reason: "无法读取 MCP 资源库。", Remedy: "请检查登记文件及读取权限后重新加载。"}

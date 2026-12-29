@@ -12,7 +12,7 @@ import (
 )
 
 func sameServer(a, b mcp.LocalServer) bool {
-	return a.ID == b.ID && a.Enabled == b.Enabled && maps.Equal(a.Assignments, b.Assignments) &&
+	return a.Direct == b.Direct && a.KeepAlive == b.KeepAlive && a.ID == b.ID && a.Enabled == b.Enabled && maps.Equal(a.Assignments, b.Assignments) &&
 		sameHostDefinition(a.Definition, b.Definition) && a.Notes == b.Notes && maps.EqualFunc(a.Extra, b.Extra, sameJSON)
 }
 

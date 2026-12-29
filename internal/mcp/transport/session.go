@@ -73,6 +73,17 @@ func resolve(values map[string]string, lookup func(string) (string, bool)) (map[
 
 // Open 接收已校验定义。变量查询仅用于本次执行，缺省会话操作时限为 30 秒。
 func Open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
+	return open(ctx, d, lookup, true)
+}
+
+type Opener func(context.Context, definition.Definition, func(string) (string, bool)) (Session, error)
+
+// OpenRouted 只供共享路由使用。面板的 Open 仍强制隔离。
+func OpenRouted(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
+	return open(ctx, d, lookup, false)
+}
+
+func open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool), isolated bool) (Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, failure(ctx, StageConnect, err)
 	}
@@ -90,9 +101,11 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 	var err error
 	switch link := d.Link.(type) {
 	case definition.Stdio:
-		if problem := isolationConflict(link.Env); problem != nil {
-			cancel()
-			return nil, problem
+		if isolated {
+			if problem := isolationConflict(link.Env); problem != nil {
+				cancel()
+				return nil, problem
+			}
 		}
 		values, problem := resolve(link.Env, lookup)
 		if problem != nil {
@@ -100,7 +113,7 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 			return nil, problem
 		}
 		var local *stdioWire
-		local, err = dialStdio(step, owner, cancel, link, values)
+		local, err = dialStdio(step, owner, cancel, link, values, isolated)
 		if local != nil {
 			connector = local
 		}
@@ -299,3 +312,6 @@ func abandon(problem *Failure, cleanup *Cleanup) error {
 	}
 	return errors.Join(problem, cleanup)
 }
+
+// Done 让路由在下一次请求前辨认已自行退出的进程，不重放工具调用。
+func (s *session) Done() <-chan struct{} { return s.owner.Done() }

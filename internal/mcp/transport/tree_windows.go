@@ -3,6 +3,7 @@
 package transport
 
 import (
+	"os"
 	"os/exec"
 	"unsafe"
 
@@ -22,7 +23,7 @@ type accounting struct {
 
 func prepareTree(*exec.Cmd) {}
 
-func attachTree(cmd *exec.Cmd) (*tree, error) {
+func attachTree(cmd *exec.Cmd, _ os.FileInfo) (*tree, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err

@@ -200,6 +200,15 @@ class BarrierCheck(unittest.TestCase):
             with self.subTest(resource=resource, fault=fault):
                 self.assertIn("early", judge_schedule(run(items, {fault}, held, faulty), ROUND, expected))
 
+    def test_s6_requires_cancel_before_cancelled_rows(self):
+        starts = [Entry("start", i) for i in "abc"]
+        for outcome in ("canceled", "cancelled"):
+            expected = dict.fromkeys(SIX, outcome)
+            rows = [Entry("row", i, round=ROUND, outcome=outcome) for i in SIX]
+            for events in (rows, rows + [Entry("cancel")]):
+                found = judge_schedule(starts + events + [Entry("done")], ROUND, expected, frozenset("def"))
+                self.assertIn("missing-cancel", found)
+
     def test_s6_staged_cancel_keeps_passed_and_starts_no_queued(self):
         items = {"a": "pass", "b": "pass", "c": "pass", "d": "pass", "e": "pass", "f": "pass"}
         expected = {"a": "passed", **{i: "cancelled" for i in "bcdef"}}

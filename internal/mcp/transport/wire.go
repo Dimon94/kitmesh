@@ -80,6 +80,11 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 	for key, value := range values {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
+	// 在对端启动前绑定工作目录身份，回收时不再解析对端可改动的路径。
+	work, err := os.Stat(cmd.Dir)
+	if err != nil {
+		return w, err
+	}
 	prepareTree(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -94,7 +99,7 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 		return w, err
 	}
 	w.process, w.input, w.output = cmd, in, bufio.NewReader(out)
-	w.tree, err = attachTree(cmd)
+	w.tree, err = attachTree(cmd, work)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		return w, err

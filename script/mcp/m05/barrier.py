@@ -10,7 +10,7 @@
 
 `judge_schedule` 只读这份时间线，返回违规类别：
 `early` 名额未释放就补位；`reconnect` 同 ID 新连接；`after-cancel` 取消后启动；
-`queued-start` 应排队的项被启动；`late` 旧轮事件写入；`duplicate` 同项多行；
+`missing-cancel` 取消前写取消行；`queued-start` 应排队的项被启动；`late` 旧轮事件写入；`duplicate` 同项多行；
 `unreleased-row` 释放前写行；`outcome` 行结果不符；`done` 完成次数不为一；
 `starts` 启动集合不符；`row-before-start` 未启动就写行；`done-early` 未全部写行或释放就完成。
 """
@@ -129,6 +129,9 @@ def judge_schedule(log, round: int, expected: dict[str, str], queued=frozenset()
     starts = [e for e in log if e.kind == "start"]
     rows = [e for e in log if e.kind == "row"]
     cancelled = next((i for i, e in enumerate(log) if e.kind == "cancel"), len(log))
+    if any(e.kind == "row" and e.round == round and e.outcome in ("canceled", "cancelled")
+           for e in log[:cancelled]):
+        found.add("missing-cancel")
     if any(e.busy >= LIMIT for e in starts):
         found.add("early")
     if len({e.item for e in starts}) != len(starts):

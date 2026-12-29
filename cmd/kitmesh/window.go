@@ -330,18 +330,6 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
 			refreshing := waiting(func() bool { m := a.Model(); return m.Loading && m.Loaded })
 			checking := waiting(func() bool { return a.Model().Progress != nil })
-			progress := ui.NewSignal("")
-			ui.Watch(func() string {
-				m := a.Model()
-				if m.Progress != nil {
-					return checkMessage(m)
-				}
-				return ""
-			}, func(msg, _ string) {
-				if msg != "" {
-					progress.Set(msg)
-				}
-			})
 			announceStart(refreshing.Get, "正在重新扫描")
 			announceStart(checking.Get, "正在检查更新")
 			ctx := ui.Current()
@@ -379,10 +367,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				})
 			})
 			ui.Row().Style(s.Grow(1), s.Basis(filterWidth), s.Align(s.Center)).Children(func() {
-				ui.Box().DragWindow().Style(s.Grow(1), s.Basis(0), s.Height(52), s.Justify(s.Center)).Children(func() {
-					ui.Show(checking, func() { ui.Text(progress).Style(muted, s.Width(104), s.MaxWidth(s.Percent(100)), s.MaxLines(1)) })
-				})
-				ui.Show(func() bool { return ctx.Size().Get().Width >= 960 && len(a.Model().Candidates()) > 0 }, func() { pill("全部更新", true).Style(s.Margin(0, 8, 0, 0)).Disabled(true) })
+				ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
 				filterPicker(a, state)
 			})
 			ui.Show(func() bool { return a.Model().Blocked == nil }, func() { addSourceButton(a, "添加", "add-source") })

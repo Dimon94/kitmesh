@@ -77,6 +77,18 @@ func checkStatus(a *app.App) {
 			resultBanner(banner{m.CheckBlocked, "circle-x", s.Hex("#ff3b30"), nil})
 			return
 		}
+		count := len(m.Candidates())
+		if count > 0 || m.Progress != nil {
+			ui.Row().Style(line, s.Padding(0, 14, 6), s.NoShrink(true)).Children(func() {
+				if count > 0 {
+					pill("全部更新", true).Disabled(true)
+					ui.Text(fmt.Sprintf("%d 个可更新", count)).Style(muted)
+				}
+				if m.Progress != nil {
+					ui.Text(checkMessage(m)).Style(muted)
+				}
+			})
+		}
 		if v := m.Summary; v != nil {
 			title, icon, color := "检查全部完成", "circle-check", s.Hex("#34c759")
 			if v.Outcome == p.RunFailed {

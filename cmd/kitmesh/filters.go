@@ -132,7 +132,8 @@ func filterPicker(a *app.App, w *windowState) {
 			m := ui.Untrack(a.Model)
 			sources := []string{""}
 			names := map[string]string{}
-			for _, g := range groups(m, w.current(m), w.filter.Peek() == 1, skillSelection{}) {
+			scope := ui.Untrack(func() windowScope { return w.current(m) })
+			for _, g := range groups(m, scope, w.filter.Peek() == 1, skillSelection{}) {
 				sources = append(sources, g.key)
 				names[g.key] = g.title
 			}

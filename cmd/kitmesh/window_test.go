@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	mcplib "github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
@@ -239,5 +241,61 @@ func TestWillQuitWaitsForMCPSave(t *testing.T) {
 	stdio, ok := server.Link.(definition.Stdio)
 	if !ok || server.Name != "local-test" || stdio.Command != "local-command" || !slices.Equal(stdio.Args, []string{"--read-only"}) {
 		t.Fatal(server)
+	}
+}
+
+func TestAppRouteStartup(t *testing.T) {
+	for _, name := range []string{"enabled", "disabled"} {
+		t.Run(name, func(t *testing.T) {
+			loc := testkit.New(t)
+			t.Setenv("HOME", loc.Home)
+			t.Setenv("CODEX_HOME", "")
+			t.Setenv("PI_CODING_AGENT_DIR", "")
+			lib := mcplib.New(loc, projection.New(loc))
+			before, err := lib.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := ln.Addr().String()
+			route := before.Route
+			route.On = name == "enabled"
+			route.Port = ln.Addr().(*net.TCPAddr).Port
+			ln.Close()
+			if _, err := lib.Save(mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &before.Route, Route: route}); err != nil {
+				t.Fatal(err)
+			}
+
+			a, state := startApp(loc)
+			quit := onWillQuit(a, state, nil)
+			func() {
+				defer quit(&mygo.QuitEvent{})
+				if state.tab.Get() != 0 {
+					t.Fatal("启动时未停在技能页")
+				}
+				// 后台读取登记期间持续探测，避免把尚未启动误判为未启用。
+				for end := time.Now().Add(time.Second); time.Now().Before(end); {
+					conn, err := net.DialTimeout("tcp4", addr, 100*time.Millisecond)
+					if err == nil {
+						conn.Close()
+						if !route.On {
+							t.Fatal("未启用的共享路由已监听")
+						}
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if route.On {
+					t.Fatal("停在技能页时无法连接已启用的共享路由")
+				}
+			}()
+			if conn, err := net.DialTimeout("tcp4", addr, 100*time.Millisecond); err == nil {
+				conn.Close()
+				t.Fatal("退出后共享路由仍可连接")
+			}
+		})
 	}
 }

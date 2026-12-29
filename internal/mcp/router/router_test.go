@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -47,12 +48,33 @@ func TestRoutePeer(t *testing.T) {
 		case "initialize":
 			out = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}}}
 		case "tools/list":
+			if os.Getenv("ROUTE_TOOLS") == "broken" {
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"synthetic-private"}}`+"\n", req.ID)
+				continue
+			}
 			var tools []any
 			for _, name := range strings.Split(os.Getenv("ROUTE_TOOLS"), ",") {
 				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}})
 			}
 			out = map[string]any{"tools": tools}
 		case "tools/call":
+			switch req.Params.Name {
+			case "rpc":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"bad input","data":{"field":7}}}`+"\n", req.ID)
+				continue
+			case "slow":
+				if err := os.WriteFile(file+".busy", nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(3 * time.Second)
+			case "exit":
+				child := exec.Command(os.Args[0], "-test.run=^TestHoldPipe$")
+				child.Stdin, child.Stdout = os.Stdin, os.Stdout
+				if err := child.Start(); err != nil {
+					t.Fatal(err)
+				}
+				os.Exit(0)
+			}
 			if req.Params.Name == "fail" {
 				out = json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"synthetic failure"}],"_meta":{"detail":7}}`)
 				break
@@ -63,6 +85,9 @@ func TestRoutePeer(t *testing.T) {
 			continue
 		}
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": out})
+		if req.Method == "tools/call" && req.Params.Name == "last" {
+			os.Exit(0)
+		}
 	}
 	os.Exit(0)
 }

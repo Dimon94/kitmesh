@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 )
 
 const sessionHeader = "Mcp-Session-Id"
@@ -32,7 +33,7 @@ type reply struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Result  any             `json:"result,omitempty"`
-	Error   *problem        `json:"error,omitempty"`
+	Error   any             `json:"error,omitempty"`
 }
 type problem struct {
 	Code    int    `json:"code"`
@@ -136,14 +137,14 @@ func (r *router) answer(ctx context.Context, c *client, m message) reply {
 	case "ping":
 		out.Result = struct{}{}
 	case "tools/list", "tools/call":
-		r.mu.Lock()
-		defer r.mu.Unlock()
 		if ctx.Err() != nil {
 			return out
 		}
-		result, reason := r.tools(ctx, c, m)
-		if reason != "" {
-			out.Error = &problem{-32000, reason}
+		result, err := r.tools(ctx, c, m)
+		if rpc, ok := err.(*transport.RPCError); ok {
+			out.Error = rpc.Raw
+		} else if err != nil {
+			out.Error = &problem{-32000, err.Error()}
 		} else {
 			out.Result = result
 		}

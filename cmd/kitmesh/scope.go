@@ -71,13 +71,18 @@ func scopePicker(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 	anchor := ui.ButtonBase().Key("scope-picker").Label(func() string { return "范围：" + title() }).
 		Tooltip(func() string { return current().tip() }).Expanded(open).
 		Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil }).
-		OnClick(func() { open.Set(!open.Peek()) }).Style(
-		s.Width(scopeWidth), s.Height(28), s.Padding(0, 7), s.Radius(7), s.BorderWidth(1),
-		s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Style(
+			s.Width(scopeWidth), s.Height(28), s.Padding(0, 7), s.Radius(7), s.BorderWidth(1),
+			s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
 			ui.Text(title).Style(nameStyle)
 			symbol("chevron-down", 13)
 		})
+	anchor.OnClick(func() {
+		// 辅助功能触发按钮时不会自动转移焦点，搜索框会先消费 Escape。
+		anchor.Focus()
+		open.Set(!open.Peek())
+	})
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
 		counts := scopeCounts(ui.Untrack(a.Model))

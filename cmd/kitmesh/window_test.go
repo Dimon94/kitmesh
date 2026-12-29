@@ -83,6 +83,13 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	view.Key(0, ui.KeyEscape)
 	view.Frame()
 	click(project)
+	expect("管理项目文件夹…")
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if item, _ := view.AccessNamed(project); item.Expanded || view.HasExactText("管理项目文件夹…") {
+		t.Fatal("Escape 未关闭范围菜单", view.Texts())
+	}
+	click(project)
 	click("个人 · 1 个技能")
 	expect(personal, total)
 	click(personal)

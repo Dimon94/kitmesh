@@ -617,6 +617,10 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         assert [n["key"] for n in choices if "selected" in n.get("states", [])] == [name], choices
         key("Escape")
         request("idle")
+        tree = request("tree")
+        picker = next(n for n in tree["nodes"] if n.get("key") == "scope-picker")
+        assert "expanded" not in picker.get("states", []) and not any(
+            n.get("key") == "manage-projects" for n in tree["nodes"]), (picker, tree.get("focus"))
 
     def read(summary, directory, after):
         label = "release　" + summary
@@ -860,6 +864,10 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
+            if phase in (4, 5) and sys.platform == "darwin":
+                subprocess.run(["osascript", "-l", "JavaScript", "-e",
+                                f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate"],
+                               check=True)
             if phase >= 4:
                 if os.name == "nt":
                     code = process.poll()

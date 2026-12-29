@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
+	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
 type routeCredentials struct{ c oauth.Credentials }
@@ -62,11 +65,6 @@ func TestOAuthSharedRoute(t *testing.T) {
 		fmt.Fprint(w, `{"access_token":"synthetic-old","refresh_token":"synthetic-refresh","token_type":"Bearer"}`)
 	})
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		var msg struct {
-			ID     int
-			Method string
-		}
-		json.NewDecoder(r.Body).Decode(&msg)
 		want := "Bearer synthetic-old"
 		if reject.Load() {
 			want = "Bearer synthetic-new"
@@ -75,20 +73,7 @@ func TestOAuthSharedRoute(t *testing.T) {
 			w.WriteHeader(401)
 			return
 		}
-		var result string
-		switch msg.Method {
-		case "initialize":
-			opens.Add(1)
-			result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`
-		case "tools/list":
-			result = `{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}]}`
-		case "tools/call":
-			result = `{"content":[{"type":"text","text":"shared"}]}`
-		default:
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":%s}`, msg.ID, result)
+		serveWhoami(w, r, &opens)
 	})
 	f.Entries = f.Entries[:1]
 	s := &f.Entries[0].Server
@@ -140,5 +125,116 @@ func TestOAuthSharedRoute(t *testing.T) {
 		if body := a.rpc("tools/call", "a__whoami", nil, 200); !strings.Contains(body, "重新登录") || strings.Contains(body, "synthetic") {
 			t.Fatal("退出后未要求重新登录")
 		}
+	}
+}
+
+func serveWhoami(w http.ResponseWriter, r *http.Request, opens *atomic.Int32) {
+	var msg struct {
+		ID     int
+		Method string
+	}
+	json.NewDecoder(r.Body).Decode(&msg)
+	var result string
+	switch msg.Method {
+	case "initialize":
+		opens.Add(1)
+		result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`
+	case "tools/list":
+		result = `{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}]}`
+	case "tools/call":
+		result = `{"content":[{"type":"text","text":"shared"}]}`
+	default:
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":%s}`, msg.ID, result)
+}
+
+type reloadLibrary struct {
+	mcp.OAuthLibrary
+	snapshot mcp.Snapshot
+}
+
+func (l reloadLibrary) Read() (mcp.Snapshot, error) { return l.snapshot, nil }
+
+func TestOAuthSharedRouteReload(t *testing.T) {
+	for _, change := range []string{"URL", "ClientID", "Disable", "Enable"} {
+		t.Run(change, func(t *testing.T) {
+			f := setup(t)
+			f.Entries = f.Entries[:1]
+			s := &f.Entries[0].Server
+			var opens atomic.Int32
+			type target struct{ server, authorization string }
+			var expected atomic.Value
+			upstream := func(name string) definition.HTTP {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					want := expected.Load().(target)
+					if name != want.server || r.Header.Get("Authorization") != want.authorization {
+						t.Errorf("请求命中 %s，目标或授权头与当前配置不符", name)
+					}
+					serveWhoami(w, r, &opens)
+				}))
+				t.Cleanup(srv.Close)
+				return definition.HTTP{URL: srv.URL + "/mcp"}
+			}
+			s.Link = upstream("A")
+			if err := os.MkdirAll(filepath.Join(f.dir, "com.dimon.kitmesh", "mcp", "library"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			// 保留旧分区的令牌，只有切换凭据键才能读到新令牌。
+			stores := map[string]*routeCredentials{}
+			current := &routeCredentials{c: oauth.Credentials{AccessToken: "synthetic-old"}}
+			lib := library.NewWithStore(personal.Locations{ConfigDir: f.dir}, nil, nil, func(key string) oauth.CredentialStore {
+				if stores[key] == nil {
+					stores[key] = current
+				}
+				return stores[key]
+			})
+			cfg := mcp.OAuthSettings{Enabled: true, ClientID: "first"}
+			if change == "Enable" {
+				expected.Store(target{"A", ""})
+			} else {
+				s.OAuth = cfg
+				expected.Store(target{"A", "Bearer synthetic-old"})
+			}
+			f.r.library = reloadLibrary{lib, f.Snapshot}
+			f.start()
+			a := f.agent("codex")
+			a.list("a__whoami")
+			a.call("a__whoami", "shared")
+			if opens.Load() != 1 {
+				t.Fatal("重载前应只初始化一次")
+			}
+
+			current = &routeCredentials{c: oauth.Credentials{AccessToken: "synthetic-new"}}
+			next := target{"A", "Bearer synthetic-new"}
+			switch change {
+			case "URL":
+				s.Link = upstream("B")
+				next.server = "B"
+			case "ClientID":
+				s.OAuth.ClientID = "second"
+			case "Disable":
+				s.OAuth = mcp.OAuthSettings{}
+				next.authorization = ""
+			case "Enable":
+				s.OAuth = cfg
+				current = &routeCredentials{}
+				next = target{}
+			}
+			expected.Store(next)
+			f.r.Reload(f.Snapshot)
+			if change == "Enable" {
+				if body := a.rpc("tools/call", "a__whoami", nil, 200); !strings.Contains(body, "重新登录") {
+					t.Fatalf("开启授权后未要求登录：%s", body)
+				}
+				current.c.AccessToken = "synthetic-new"
+				expected.Store(target{"A", "Bearer synthetic-new"})
+			}
+			a.call("a__whoami", "shared")
+			if opens.Load() != 2 {
+				t.Fatal("重载后应重新初始化上游会话")
+			}
+		})
 	}
 }

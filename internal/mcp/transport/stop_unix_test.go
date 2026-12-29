@@ -31,18 +31,14 @@ def note(event):
     with open(path, "a") as f:
         f.write(event + "\n")
 def term(*args):
+    received = time.time_ns()
+    with open(path + ".term", "w") as f:
+        f.write(str(received))
     note("term")
 if mode == "ignore":
     signal.signal(signal.SIGTERM, term)
 if mode == "relay":
     note(str(os.getpgrp()))
-    if os.fork() == 0:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        end = time.monotonic() + 2
-        while time.monotonic() < end:
-            if os.fork():
-                os._exit(0)
-        os._exit(0)
 if mode == "pipe":
     child = subprocess.Popen(["/bin/sleep", "15"])
     note(str(child.pid))
@@ -51,6 +47,16 @@ for line in sys.stdin:
     if "id" in msg:
         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(protocolVersion="2025-11-25", capabilities=dict(tools={})))), flush=True)
 note("eof")
+# 先完成 EOF 记录，再让同组子进程接力，避免两者争用宽限期。
+if mode == "relay":
+    if os.fork() == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        note("relay")
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            if os.fork():
+                os._exit(0)
+        os._exit(0)
 if mode == "ignore":
     time.sleep(15)
 `
@@ -74,6 +80,7 @@ func TestStdioShutdown(t *testing.T) {
 					t.Fatal(err)
 				}
 				result := make(chan error, 1)
+				started := time.Now()
 				go func() { result <- s.Close() }()
 				select {
 				case err := <-result:
@@ -90,14 +97,28 @@ func TestStdioShutdown(t *testing.T) {
 				want := "eof\n"
 				if mode == "ignore" {
 					want += "term\n"
+					raw, err := os.ReadFile(path + ".term")
+					if err != nil {
+						t.Fatal(err)
+					}
+					ns, err := strconv.ParseInt(string(raw), 10, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if elapsed := time.Unix(0, ns).Sub(started); elapsed < 100*time.Millisecond {
+						t.Fatalf("关闭后仅 %v 就收到 SIGTERM", elapsed)
+					}
 				}
 				if mode == "pipe" || mode == "relay" {
 					pid, err := strconv.Atoi(strings.Split(string(data), "\n")[0])
 					if err != nil || pid <= 1 {
 						t.Fatal(err)
 					}
-					if mode == "relay" && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
-						t.Fatalf("第 %d 轮：接力派生的同组进程仍存活", round)
+					if mode == "relay" {
+						want += "relay\n"
+						if !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+							t.Fatalf("第 %d 轮：接力派生的同组进程仍存活", round)
+						}
 					}
 					if mode == "pipe" && alive(t, pid) {
 						syscall.Kill(pid, syscall.SIGKILL)

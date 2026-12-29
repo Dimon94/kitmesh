@@ -5,9 +5,11 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 )
 
 var _ p.Surface[SurfaceFacts, SurfaceReport] = Surface
@@ -18,7 +20,8 @@ type SurfaceFacts struct {
 	Profiles  []p.Profile
 	Blocked   []p.BlockedHost
 	Readbacks []p.Readback
-	Reach     map[p.CanonicalPath][]p.Reach
+	Reach     map[p.CanonicalPath][]SurfaceRoute
+	Residue   map[p.CanonicalPath][]projection.HostResidue
 	Indexes   []p.IndexHealth
 	Issues    []p.Issue
 	Support   map[p.Host]p.Support
@@ -28,12 +31,13 @@ type SurfaceFacts struct {
 
 // SurfaceReport 只读，不调和。缺证据的格子保持 Unknown。
 type SurfaceReport struct {
-	Scope   p.SurfaceScope
-	At      time.Time
-	Paths   []SurfacePath
-	Indexes []p.IndexHealth
-	Blocked []p.BlockedHost
-	Issues  []p.Issue
+	Scope      p.SurfaceScope
+	At         time.Time
+	Paths      []SurfacePath
+	Collisions []NameCollision
+	Indexes    []p.IndexHealth
+	Blocked    []p.BlockedHost
+	Issues     []p.Issue
 }
 
 // SurfacePath 是一个物理目录。同名两份检出各占一行，不按名称合并。
@@ -42,7 +46,26 @@ type SurfacePath struct {
 	Name     string
 	ID       p.SkillID
 	Readers  []p.Reach
+	Routes   []SurfaceRoute
+	Residue  []projection.HostResidue
 	Hosts    []SurfaceHost
+}
+
+// SurfaceRoute 保留原见路径的实际工作区。写入受限不取消读者身份。
+type SurfaceRoute struct {
+	p.Reach
+	Workspace p.CanonicalPath
+	Installed bool
+	Support   p.Support
+	Blocked   *p.BlockedHost
+}
+
+// NameCollision 中 Shadows 为真时，个人 First 遮蔽项目 Second，否则两处存在同名歧义。
+type NameCollision struct {
+	Host          p.Host
+	Name          string
+	First, Second p.Location
+	Shadows       bool
 }
 
 // SurfaceHost 分列期望档位、盘面读回与三维度会话证据。
@@ -80,7 +103,18 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 		if slices.ContainsFunc(report.Paths, func(x SurfacePath) bool { return x.Location.Dir == loc.Dir }) {
 			return
 		}
-		report.Paths = append(report.Paths, SurfacePath{Location: loc, Name: name, ID: id, Readers: facts.Reach[loc.Dir]})
+		path := SurfacePath{Location: loc, Name: name, ID: id, Routes: facts.Reach[loc.Dir]}
+		for _, route := range path.Routes {
+			path.Readers = append(path.Readers, route.Reach)
+		}
+		if scope.Workspace == "" {
+			for _, h := range facts.Residue[loc.Dir] {
+				if scope.Host == "" || scope.Host == h.Host {
+					path.Residue = append(path.Residue, h)
+				}
+			}
+		}
+		report.Paths = append(report.Paths, path)
 	}
 	for _, s := range catalog.Skills {
 		if s.Workspace != scope.Workspace {
@@ -121,7 +155,7 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 	}
 	// 只有读者或候选的入口也列出，不可写宿主和项目候选不会从核对中消失。
 	for _, entry := range catalog.Installations {
-		if entry.Workspace != "" && scope.Workspace == "" && len(facts.Reach[entry.Dir]) > 0 {
+		if (scope.Workspace == "" || entry.Workspace == scope.Workspace) && len(facts.Reach[entry.Dir]) > 0 {
 			add(p.Location{Workspace: entry.Workspace, RowID: entry.RowID, Dir: entry.Dir}, entry.Name, p.SkillID{})
 		}
 	}
@@ -133,6 +167,7 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 	slices.SortStableFunc(report.Paths, func(a, b SurfacePath) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Location.Dir, b.Location.Dir))
 	})
+	report.Collisions = nameCollisions(catalog.Installations, scope)
 	sessions := map[string]int{}
 	for _, s := range samples {
 		if s.Workspace == scope.Workspace && s.Session != "" {
@@ -166,6 +201,44 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 		}
 	}
 	return report
+}
+
+// 同一宿主、同一工作区内的别名只计一个实际目录。不同项目彼此不可见。
+func nameCollisions(entries []p.Installation, scope p.SurfaceScope) []NameCollision {
+	type key struct {
+		host p.Host
+		name string
+	}
+	groups := map[key][]p.Location{}
+	var pairs []NameCollision
+	for _, entry := range entries {
+		if scope.Workspace != "" && entry.Workspace != "" && entry.Workspace != scope.Workspace {
+			continue
+		}
+		name := cmp.Or(strings.TrimSpace(entry.Name), filepath.Base(entry.AsFound))
+		loc := p.Location{Workspace: entry.Workspace, RowID: entry.RowID, Dir: entry.Dir}
+		for _, host := range entry.Hosts {
+			if scope.Host != "" && host != scope.Host {
+				continue
+			}
+			k := key{host, strings.ToLower(name)}
+			if slices.ContainsFunc(groups[k], func(x p.Location) bool { return x.Dir == loc.Dir && x.Workspace == loc.Workspace }) {
+				continue
+			}
+			for _, prior := range groups[k] {
+				if prior.Dir == loc.Dir || prior.Workspace != "" && loc.Workspace != "" && prior.Workspace != loc.Workspace {
+					continue
+				}
+				first, second := prior, loc
+				if second.Workspace == "" && first.Workspace != "" {
+					first, second = second, first
+				}
+				pairs = append(pairs, NameCollision{Host: host, Name: name, First: first, Second: second, Shadows: host == p.Claude && first.Workspace != second.Workspace})
+			}
+			groups[k] = append(groups[k], loc)
+		}
+	}
+	return pairs
 }
 
 func sameDir(a, b p.CanonicalPath) bool {

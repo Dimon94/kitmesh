@@ -27,6 +27,8 @@ repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。
 
 ## Go 桌面读合同
 
+repo://internal/app/surface.go 按本轮目录采集 HostProfile 读者、工作区能力与 Projection 失联残留。repo://internal/readmodel/surface.go 按实际目录保留独立入口和原见路径，按宿主与工作区并列同名歧义和遮蔽。个人残留只关联登记检出，不进入项目核对。登记受限时 App 清空旧核对和会话证据。
+
 `go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test ./...` 核对版本与样本。样本通过只证明隔离目录和本地 Git 历史可用。
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败指出未保存的动作，放弃后按盘面重读。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。

@@ -133,3 +133,51 @@ func TestIdleShutdownRejectsWrite(t *testing.T) {
 		}
 	})
 }
+
+// EditReady 等模态层释放背景按钮。保存读回后，背景文字可以早于最短停留结束出现。
+func EditReady(view *ui.Tester, label string) bool {
+	button, ok := view.AccessByRole(ui.RoleButton, label)
+	return ok && !button.Disabled && view.HasText(label)
+}
+
+func TestRenameWaitsForModalDismissal(t *testing.T) {
+	api := fixture(t)
+	api.delay = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		view := mounted(api, NewController(), ui.NewSignal(true))
+		defer view.Close()
+		frame(view)
+		view.Advance(time.Second)
+		if err := view.Focus("编辑 alpha"); err != nil {
+			t.Fatal(err)
+		}
+		view.Key(0, ui.KeySpace)
+		view.Advance(time.Second)
+		click(t, view, "名称")
+		view.Key(ui.Cmd, ui.KeyA)
+		view.Type("green")
+		click(t, view, "保存")
+		frame(view)
+		tick(view, uimotion.DelayShow)
+		tick(view, api.delay-uimotion.DelayShow)
+		const label = "编辑 green"
+		if !view.HasText(label) || !view.HasText("正在保存") {
+			t.Fatal("未进入背景行已读回且弹窗仍等待的窗口")
+		}
+		if EditReady(view, label) {
+			t.Error("提交后 200ms，背景行仍被模态弹窗遮挡却提前放行")
+		}
+		tick(view, uimotion.DelayShow+uimotion.MinDwell-api.delay-time.Millisecond)
+		if EditReady(view, label) || !view.HasText("正在保存") {
+			t.Error("最短停留结束前误放行")
+		}
+		tick(view, time.Millisecond)
+		if !EditReady(view, label) || !view.Focused(label) {
+			t.Fatal("关窗后未恢复原编辑入口焦点")
+		}
+		click(t, view, label)
+		if !view.HasText("编辑方式") {
+			t.Fatal("关窗后未能立即重新编辑")
+		}
+	})
+}

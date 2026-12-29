@@ -56,6 +56,9 @@ func readMarker(dir, name string) (*personal.Projection, error) {
 
 var quotedField = regexp.MustCompile(`^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:[ \t]+#.*)?$`)
 
+// Metadata 读取 SKILL.md 文件头的 name 与 description，规则与扫描相同。
+func Metadata(path string) (string, string, error) { return metadata(path) }
+
 func metadata(path string) (string, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

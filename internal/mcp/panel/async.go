@@ -121,8 +121,8 @@ func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, 
 		r := newResult(snapshot, err)
 		disk := r
 		if err != nil {
+			// 回调保留本次提交的待办，磁盘上可能已有另一窗口的待办。
 			disk = newResult(v.api.Reload())
-			r.Snapshot = disk.Snapshot
 		}
 		if v.ctrl.router != nil {
 			if key == routeBusyKey && err != nil && r.problem.Field == "routeStart" {

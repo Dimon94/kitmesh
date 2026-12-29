@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -143,7 +145,7 @@ func checkoutResult(a *app.App, root p.CanonicalPath) {
 			m := a.Model()
 			v := m.ByRoot[root]
 			if err := m.Errors[root]; err != nil {
-				return strings.TrimRight(err.Error(), "。") + "。处理后请重新检查。"
+				return checkFailure(err)
 			}
 			return v.Reason + v.Recovery
 		}).Style(muted).Selectable()
@@ -181,4 +183,11 @@ func checkoutResult(a *app.App, root p.CanonicalPath) {
 			}).Style(muted).Selectable()
 		})
 	})
+}
+
+func checkFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "检查上游版本超时。请确认网络连接后重新检查。"
+	}
+	return strings.TrimRight(err.Error(), "。") + "。处理后请重新检查。"
 }

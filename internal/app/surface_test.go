@@ -270,6 +270,11 @@ func TestSurfaceReadersA5(t *testing.T) {
 	if !reach(filepath.Join("skills", "cand"), p.Codex, p.ReachCandidate) {
 		t.Fatalf("个人核对应列出项目候选：%+v", r.Paths)
 	}
+	if !slices.ContainsFunc(r.Paths, func(path readmodel.SurfacePath) bool {
+		return path.Location.Workspace == p.CanonicalPath(project) && path.Location.Dir == p.CanonicalPath(filepath.Join(project, ".agents", "skills", "cand"))
+	}) {
+		t.Fatal("项目候选缺少实际工作区", r.Paths)
+	}
 	if !slices.ContainsFunc(r.Indexes, func(h p.IndexHealth) bool { return h.Host == p.Pi }) {
 		t.Fatalf("不可写宿主的索引健康也应列出：%+v", r.Indexes)
 	}

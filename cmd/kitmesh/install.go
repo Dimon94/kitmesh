@@ -124,6 +124,10 @@ func installImpact(plan *app.InstallReview) {
 		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。保留原有用法和停用状态，并在以下位置保留一份原文件。", plan.Version))
 		readable(plan.MigrationPath)
 	}
+	if plan.Impact.Operation == p.ProjectLevel {
+		readable("工作区　" + string(plan.Impact.Scope.Workspace))
+		ui.Text("只更改本机宿主设置，保留项目文件。").Style(muted)
+	}
 	if len(plan.Impact.Targets) == 0 {
 		ui.Text("仅将所选原件加入个人库，不修改宿主或安装偏好。")
 	}
@@ -133,6 +137,10 @@ func installImpact(plan *app.InstallReview) {
 	for _, target := range plan.Impact.Targets {
 		ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {
 			ui.Text(hostNames([]p.Host{target.Claim.Host}) + "　·　" + levelNames[target.Claim.Level]).Style(s.FontWeight(s.Semibold))
+			if plan.Impact.Operation == p.ProjectLevel {
+				readable("项目技能　" + target.Path)
+				return
+			}
 			readable("安装位置　" + target.Path)
 			for _, path := range target.Work.EntryFiles {
 				if target.Claim.Level == p.Disabled {
@@ -171,6 +179,7 @@ func installImpact(plan *app.InstallReview) {
 			for _, entry := range target.Preserved {
 				label := "保留个人入口"
 				if entry.Workspace != "" {
+					readable("项目候选工作区　" + string(entry.Workspace))
 					label = "保留项目入口"
 				}
 				readable(label + "　" + hostNames(entry.Hosts) + "　" + entry.AsFound)

@@ -109,6 +109,7 @@ func TestRoutePanelLifecycle(t *testing.T) {
 	u.click("管理路由")
 	u.click("重试")
 	waitText(t, u.view, "运行中 · "+u.addr)
+	waitText(t, u.view, "停用路由后可修改端口")
 	u.click("复制配置")
 	for _, part := range []string{`[mcp_servers."kitmesh"]`, `"mcpServers"`, `"serverUrl"`, u.addr + mcp.RoutePrefix + "pi"} {
 		if !strings.Contains(u.view.Clipboard(), part) {
@@ -192,6 +193,7 @@ func TestRoutePanelConflictRecovery(t *testing.T) {
 	testkit.Write(t, path, changed)
 	u.toggle("接入 Codex", true)
 	waitText(t, u.view, "路由接入部分完成")
+	waitText(t, u.view, "Codex、Pi 已生效；Claude Code 上次写入结果尚未确认")
 	if got := u.read(); got.RouteHosts[personal.Codex].State != mcp.RouteVerified || got.RouteHosts[personal.Claude].State != mcp.RouteUncertain {
 		t.Fatal("分组部分交付未保留成功宿主")
 	}
@@ -225,9 +227,12 @@ func TestRoutePanelDirect(t *testing.T) {
 		}
 	}
 	check(true)
+	waitText(t, u.view, "直连时工具开关和默认值不生效")
 	u.click("编辑 sample")
 	u.toggle("单项直连 sample", false)
 	check(false)
+	u.click("取消")
+	waitText(t, u.view, "经共享路由")
 }
 
 func TestRouteConfirmedDisconnect(t *testing.T) {

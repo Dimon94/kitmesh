@@ -3,6 +3,7 @@
 package transport_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,15 @@ def term(*args):
     note("term")
 if mode == "ignore":
     signal.signal(signal.SIGTERM, term)
+if mode == "relay":
+    note(str(os.getpgrp()))
+    if os.fork() == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            if os.fork():
+                os._exit(0)
+        os._exit(0)
 if mode == "pipe":
     child = subprocess.Popen(["/bin/sleep", "15"])
     note(str(child.pid))
@@ -43,7 +53,7 @@ func TestStdioShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"normal", "ignore", "pipe"} {
+	for _, mode := range []string{"normal", "ignore", "pipe", "relay"} {
 		t.Run(mode, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "events")
 			d := definition.Definition{Name: mode, Link: definition.Stdio{Command: py, Args: []string{"-I", "-B", "-c", stopPeer, mode, path}}}
@@ -69,12 +79,15 @@ func TestStdioShutdown(t *testing.T) {
 			if mode == "ignore" {
 				want += "term\n"
 			}
-			if mode == "pipe" {
+			if mode == "pipe" || mode == "relay" {
 				pid, err := strconv.Atoi(strings.Split(string(data), "\n")[0])
 				if err != nil || pid <= 1 {
 					t.Fatal(err)
 				}
-				if alive(pid) {
+				if mode == "relay" && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+					t.Fatal("接力派生的同组进程仍存活")
+				}
+				if mode == "pipe" && alive(pid) {
 					syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatal("同组持管道进程仍存活")
 				}

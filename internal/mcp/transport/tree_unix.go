@@ -5,6 +5,7 @@ package transport
 import (
 	"errors"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -34,9 +35,25 @@ func (t *tree) signal(sig syscall.Signal) error {
 }
 
 func (t *tree) stop() {
-	if !errors.Is(t.signal(syscall.SIGTERM), syscall.ESRCH) {
-		time.Sleep(stopGrace)
+	if errors.Is(t.signal(syscall.SIGTERM), syscall.ESRCH) {
+		return
+	}
+	time.Sleep(stopGrace)
+	// Linux 未回收的组长仍计入组，沿用一次强杀和 Wait 后的空组检查。
+	if runtime.GOOS != "darwin" {
 		_ = t.signal(syscall.SIGKILL)
+		return
+	}
+	// macOS 可能漏掉正在 fork 的同组成员。每 2ms 补发，含首次最多 250 次，
+	// 总计不超过 500ms。任一上限到达即停止发信号，未确认组空则报“清理未完成”。
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for attempt := 0; attempt < 250; attempt++ {
+		if attempt > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !time.Now().Before(deadline) || t.signal(syscall.SIGKILL) != nil {
+			return
+		}
 	}
 }
 

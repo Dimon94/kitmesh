@@ -311,7 +311,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			if g.project && (i == 0 || !list[i-1].project) {
 				ui.Text("项目技能，只在各自的项目里用").Style(muted)
 			} else if i == 0 && !g.project && m.Query != "" {
-				ui.Text("个人技能，所有项目都能用").Style(muted, s.Height(15))
+				ui.Text("个人技能，所有项目都能用").Style(muted, s.Height(13), s.FontWeight(s.Medium))
 			}
 			slices.SortStableFunc(g.visible, func(a, b member) int { return cmp.Compare(a.Name, b.Name) })
 			single := len(g.all) == 1 && !g.local && !g.project

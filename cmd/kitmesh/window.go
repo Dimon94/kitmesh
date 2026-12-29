@@ -120,6 +120,7 @@ func mainWindow(a *app.App, loc p.Locations, avatars *avatarStore) {
 }
 
 func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui.Signal[bool]) {
+	state.home = loc.Home
 	edit := exposureDialog(a)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
@@ -156,16 +157,16 @@ func segmented(v segments) {
 	ctx := ui.Current()
 	active := ctx.WindowActive()
 	text, mutedText, background := controlText(), controlMuted(), pop()
-	height, width := 28, 44
+	height, widths := 28, [2]int{55, 47}
 	if v.accent {
-		height, width = 24, 60
+		height, widths = 24, [2]int{60, 60}
 	}
 	ui.Row().Style(s.Height(height), s.Background(inset()), s.Radius(7), s.When(!v.accent, s.Padding(2), s.Gap(2))).Children(func() {
 		for i, label := range v.labels {
 			selected := func() bool { return v.selected() == i }
 			ui.ButtonBase().Key(v.keys[i]).AccessSelected(selected).
 				OnClick(func() { v.change(i) }).Style(
-				s.Width(width), s.Height(24), s.Radius(5), s.FontSize(12), s.Dynamic(func() s.Attr {
+				s.Width(widths[i]), s.Height(24), s.Radius(5), s.FontSize(12), s.Dynamic(func() s.Attr {
 					t := ctx.Theme()
 					if !selected() {
 						if v.accent {
@@ -198,6 +199,7 @@ type windowScope struct {
 }
 
 type windowState struct {
+	home     string
 	tab      *ui.Signal[int]
 	scope    *ui.Signal[windowScope]
 	query    *ui.Signal[string]

@@ -357,7 +357,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 				header.controls(g.all, m.InstalledHosts, edit)
 				if g.project {
 					header.project = true
-					footer = string(g.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
+					footer = window.projectPath(g.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
 				} else {
 					footer = header.detail + "来自 " + g.title
 					if window.avatars != nil {

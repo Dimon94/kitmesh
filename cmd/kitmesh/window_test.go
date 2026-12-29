@@ -49,15 +49,35 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	const personal = "范围：个人"
 	project := "范围：" + long
 	expect(personal, total)
+	anchor, _ := view.AccessNamed(personal)
+	search, _ := view.AccessNamed(total)
+	filter, _ := view.AccessNamed("全部")
+	if search.Bounds.X != anchor.Bounds.X+104 || filter.Bounds.X != search.Bounds.X+248 {
+		t.Fatal(anchor.Bounds, search.Bounds, filter.Bounds)
+	}
 	click(personal)
 	expect("个人 · 1 个技能", "全部项目 · 2 个技能")
+	popup, ok := view.AccessByRole(ui.RolePopup, "")
+	if !ok || popup.Bounds.X != anchor.Bounds.X || popup.Bounds.Y != anchor.Bounds.Y+31 || popup.Bounds.W != 250 || popup.Bounds.H != 196 {
+		t.Fatal(anchor.Bounds, popup.Bounds)
+	}
+	first, _ := view.AccessByRole(ui.RoleButton, "个人 · 1 个技能")
+	if first.Bounds.X != anchor.Bounds.X+5 || first.Bounds.Y != anchor.Bounds.Y+37 || first.Bounds.W != 240 || !first.Selected {
+		t.Fatal(anchor.Bounds, first)
+	}
+	for _, text := range []string{"1 个技能", "2 个技能", filepath.Join("~", "Atlas"), filepath.Join("~", long)} {
+		if !view.HasExactText(text) {
+			t.Fatal(text, view.Texts())
+		}
+	}
 	click("全部项目 · 2 个技能")
 	expect(all, total, "Atlas　1 个技能", long+"　1 个技能")
+	expect(filepath.Join("~", "Atlas") + " · 文件留在项目里，用法只在你的电脑上生效")
 	click(all)
 	click(long + " · 1 个技能")
 	expect(project, total, "全部", "可更新", long+"　1 个技能")
 	picker, _ := view.AccessNamed(project)
-	if picker.Bounds.W != 132 || picker.Bounds.H != 28 || picker.Description != long+"\n"+filepath.Join(loc.Home, long) || view.HasExactText("Atlas　1 个技能") {
+	if picker.Bounds.W != 96 || picker.Bounds.H != 28 || picker.Description != long+"\n"+filepath.Join(loc.Home, long) || view.HasExactText("Atlas　1 个技能") {
 		t.Fatal(picker, view.Texts())
 	}
 	click("可更新")

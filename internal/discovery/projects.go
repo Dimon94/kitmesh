@@ -100,6 +100,7 @@ func ScanProjectsContext(ctx context.Context, home string, manual []p.Registered
 		}
 	}
 	s.selectProjects(candidates)
+	s.canceled(home)
 	s.Outcome = p.Complete
 	if len(s.Issues) > 0 {
 		s.Outcome = p.Partial

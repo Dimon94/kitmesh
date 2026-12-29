@@ -17,16 +17,26 @@ var (
 
 // ScanSource 接收整个检出根或非 Git 目录。检出的版本和干净状态由调用方按根用 Git.Inspect 核对。
 func ScanSource(root p.CanonicalPath) p.ScanResult {
+	return ScanSourceContext(context.Background(), root)
+}
+
+// ScanSourceContext 让本轮取消信号到达工作树来源读取的 Git 子进程。
+func ScanSourceContext(ctx context.Context, root p.CanonicalPath) p.ScanResult {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return sourceFailure(string(root), "无法定位用户主目录。请检查用户目录设置后重试。"+err.Error())
 	}
-	return scanSource(home, string(root), false)
+	return scanSource(ctx, home, string(root), false)
 }
 
 // ScanLocalSource 用于本机路径和选择器。即使工作树有公开 origin，也不能当作本机原件。
 func ScanLocalSource(home, path string) p.ScanResult {
-	return scanSource(home, path, true)
+	return ScanLocalSourceContext(context.Background(), home, path)
+}
+
+// ScanLocalSourceContext 与 ScanLocalSource 相同，并随本轮上下文结束 Git 子进程。
+func ScanLocalSourceContext(ctx context.Context, home, path string) p.ScanResult {
+	return scanSource(ctx, home, path, true)
 }
 
 func sourceFailure(path, reason string) p.ScanResult {
@@ -35,7 +45,7 @@ func sourceFailure(path, reason string) p.ScanResult {
 
 const localGitReason = "所选目录属于 Git 工作树。请使用仓库地址或已有项目范围。"
 
-func scanSource(home, path string, local bool) p.ScanResult {
+func scanSource(ctx context.Context, home, path string, local bool) p.ScanResult {
 	root, err := ProjectRoot(home, path)
 	if err != nil {
 		return sourceFailure(path, err.Error())
@@ -48,9 +58,10 @@ func scanSource(home, path string, local bool) p.ScanResult {
 	if tree != "" && (local || tree != root.Path) {
 		return sourceFailure(path, localGitReason)
 	}
-	s := scan{ctx: context.Background(), sourceRoot: dir, worktrees: make(map[string]bool)}
+	s := scan{ctx: ctx, sourceRoot: dir, worktrees: make(map[string]bool)}
 	r := rootScan{scan: &s, root: p.PersonalRoot{Path: dir}, seen: make(map[p.FileID]bool)}
 	r.visit(dir, os.ModeDir, "", 0)
+	s.canceled(dir)
 	if len(s.Issues) != 0 {
 		return p.ScanResult{Outcome: p.Failed, Issues: s.Issues}
 	}

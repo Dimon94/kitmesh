@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -92,6 +93,7 @@ func sameOriginal(a, b p.Original) bool {
 }
 
 type sources struct {
+	ctx context.Context
 	git map[p.CanonicalPath]p.ScanResult
 }
 
@@ -101,7 +103,7 @@ func (s *sources) entry(o p.Original, root p.CanonicalPath, id p.SkillID) (p.Ent
 		if root != o.Path || id != (p.SkillID{Source: p.SourceKey(o.Path)}) {
 			return p.Entry{}, blocked(string(o.Path), "本机原件与安装身份不符。请重新选择原件。")
 		}
-		scan = discovery.Scan(nil, []p.Original{o})
+		scan = discovery.ScanContext(s.ctx, nil, []p.Original{o})
 	} else {
 		if !filepath.IsAbs(string(root)) || filepath.Join(string(root), filepath.FromSlash(id.RelativeDir)) != string(o.Path) {
 			return p.Entry{}, blocked(string(o.Path), "原件不在所选物理检出中。请重新选择原件。")
@@ -109,7 +111,7 @@ func (s *sources) entry(o p.Original, root p.CanonicalPath, id p.SkillID) (p.Ent
 		var found bool
 		scan, found = s.git[root]
 		if !found {
-			scan = discovery.ScanSource(root)
+			scan = discovery.ScanSourceContext(s.ctx, root)
 			s.git[root] = scan
 		}
 		if scan.Outcome == p.Complete {
@@ -147,14 +149,19 @@ func (s *Projection) profiles() map[p.Host]p.Profile {
 
 // PreviewInstallation 只读本次目标。任一入口冲突都使整批影响不可执行。
 func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Catalog, records p.Records) (p.Impact, error) {
+	return s.PreviewInstallationContext(context.Background(), selected, catalog, records)
+}
+
+// PreviewInstallationContext 与 PreviewInstallation 相同，扫描的 Git 子进程随本轮上下文结束。
+func (s *Projection) PreviewInstallationContext(ctx context.Context, selected []p.Registration, catalog p.Catalog, records p.Records) (p.Impact, error) {
 	var impact p.Impact
 	if !slices.ContainsFunc(selected, func(item p.Registration) bool { return item.Install != nil }) {
 		return impact, nil
 	}
 	var conflicts []error
 	profiles := s.profiles()
-	scan := discovery.Scan(discovery.Roots(s.locations.Home), nil)
-	origins := sources{make(map[p.CanonicalPath]p.ScanResult)}
+	scan := discovery.ScanContext(ctx, discovery.Roots(s.locations.Home), nil)
+	origins := sources{ctx, make(map[p.CanonicalPath]p.ScanResult)}
 	seen := make(map[string]bool)
 	batch := make(map[p.SkillID]p.FirstInstall)
 	var selectedRoots []p.CanonicalPath
@@ -240,6 +247,9 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 			}
 			impact.Targets = append(impact.Targets, t)
 		}
+	}
+	if ctx.Err() != nil {
+		return p.Impact{}, errors.New(canceledReason)
 	}
 	if len(conflicts) != 0 {
 		return p.Impact{}, errors.Join(conflicts...)

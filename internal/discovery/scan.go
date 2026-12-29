@@ -67,6 +67,7 @@ func ScanContext(ctx context.Context, roots personal.PersonalRoots, originals []
 			readable = true
 		}
 	}
+	s.canceled("")
 	switch {
 	case len(s.Issues) == 0:
 		s.Outcome = personal.Complete
@@ -76,6 +77,13 @@ func ScanContext(ctx context.Context, roots personal.PersonalRoots, originals []
 		s.Outcome = personal.Failed
 	}
 	return s.ScanResult
+}
+
+// canceled 把被取消的扫描记为问题，使其不报 Complete。visit 遇到取消直接返回，不逐项记录。
+func (s *scan) canceled(path string) {
+	if s.ctx.Err() != nil {
+		s.issue(path, "扫描已取消，结果不完整。请重新扫描。")
+	}
 }
 
 func (s *scan) issue(path, reason string) {

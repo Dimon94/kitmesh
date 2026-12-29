@@ -54,3 +54,27 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 样例中的状态与操作 ID 是夹具。真实回执归 Projection 并绑定实际替换，#286 向 #278 交付验证提交、复跑命令和脱敏的 `Read` 结果。
 
 在仓库根使用隔离 HOME、配置与工作目录运行 `go test -v ./internal/mcp -run TestIsolatedContract` 和 `go test -run '^$' ./internal/mcp/...`。前者核对四宿主签名、三种写入证据、明确拒绝、配置原文不变、应用目录空和零命令启动。场景行为与真实调用归各实现票验证。
+
+## M04 扫描已有配置的来源合同
+
+#306 在 `discovery.go` 冻结 M04 签名，基线 619f97e。新方法放在独立接口 `SourceProjection`、`Discovery`、`SourceLibrary`、`SourcePanel` 中，原 `Projection`、`Library`、`Panel` 及其实现不变。各实现票接入时把对应接口并入原实现，签名不变。
+
+1. 逐端事实：`SourceProjection.Enumerate(AgentHost) (PersonalEntries, error)` 只读一个宿主的个人配置。`State` 区分未配置、读取失败和已列出。`PersonalEntry.Definition` 仅在可无损还原时非 nil，引用保留原文。`Digest` 只供进程内复核。`Problem` 非 nil 的行只读。
+2. 复核组：`Discovery.Sources(PersonalScope) Report` 汇总并分组，`Confirm(SelectionID)` 换出本轮 `ConfirmedGroup`。组绑定范围、定义、各宿主的位置、键、来源、摘要和扫描时的同名登记 `Before`。重扫后旧选择返回错误。
+3. 视图摘要：`Report` 只有 `HostRead` 和 `SourceRow`。行只含显示名、来源宿主、来源种类、传输类型、参数、引用和请求头数量、能力、原因与临时选择标识，不含原文、摘要或凭据。只有 `Importable` 行带 `Selection`。
+4. 逐组结果：`SourceLibrary.Import` 与 `SourcePanel.Import` 一次一组。`Created`、`Existing` 带稳定 `ServerID` 且错误为 nil。`Rejected`、`Busy` 无 ID 并返回错误。视图只填 `ConfirmedGroup.Selection`，Panel 经 `Discovery.Confirm` 补全后交给 Library。
+
+| 场景 | 公开入口 | 后续写者 |
+| --- | --- | --- |
+| S1 四端个人项与项目项 | `Discovery.Sources`、`SourcePanel.Sources`，文件与进程哨点 | #288 Enumerate，#287 Discovery，#289/#290 Panel |
+| S2 Codex 个人直连仅复制定义 | `Import`、`Library.Read`、`Sources` | #287 Import，#289/#290 确认框 |
+| S3 双窗口与跨进程争锁 | `Import` 返回、`Read`、登记写入计数 | #287 |
+| S4 受管、漂移、管理器与插件 | `Sources`、`Projection.Inspect` | #288 来源判定，#287 分组 |
+| S5 同名异参、等价名、异名同连接 | `Sources`、`Read`、各端 `Inspect` | #287 |
+| S6 坏文件、缺文件与外改 | `Import`、`Panel.Reload` | #288、#287 |
+| S7 引用保留与明文凭据 | `Sources`、`Read`、脱敏断言 | #288 |
+| S8 待办、暂停、争议与替换失败 | `Import`、`Read`、`Inspect` | #287 |
+| S9 仅入库后显式分配原键 | `Panel.Submit`、`Library.Resolve`、`Read` | #289/#290 |
+| S10 缺证样本与确认前变更 | `Sources`、`Import`、`Read`、启动哨点 | #288、#287 |
+
+`go test -v ./internal/mcp -run TestIsolatedContract` 另核对四端样本、空参数、同名引用和缺证样本经公开签名原样传递，视图类型与展示值不含命令、参数、引用、摘要和凭据，拒绝桩上的正例断言全部失败。

@@ -8,6 +8,7 @@ package projection
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -41,7 +42,7 @@ type exposureRun struct {
 func (s *Projection) run() *exposureRun {
 	return &exposureRun{
 		s: s, profiles: s.profiles(), scan: discovery.Scan(discovery.Roots(s.locations.Home), nil),
-		origins: sources{make(map[p.CanonicalPath]p.ScanResult)},
+		origins: sources{context.Background(), make(map[p.CanonicalPath]p.ScanResult)},
 	}
 }
 

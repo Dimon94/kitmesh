@@ -23,24 +23,34 @@ func Available(locations p.Locations) []p.Profile {
 
 func InstallOptions(locations p.Locations) ([]p.Profile, []p.BlockedHost) {
 	home := locations.Home
-	roots := discovery.Roots(home)
 	var profiles []p.Profile
 	var blocked []p.BlockedHost
-	for _, root := range roots {
-		if len(root.Hosts) != 1 {
-			continue
-		}
-		host := root.Hosts[0]
+	for _, profile := range Routes(home) {
+		host := profile.Host
 		if !installed(home, host) {
 			if path := unexecutable(home, host); path != "" {
 				blocked = append(blocked, p.BlockedHost{Host: host, Issue: p.Issue{Path: path, Reason: "此程序没有执行权限。请恢复执行权限后重新检测。"}})
 			}
 			continue
 		}
-		if issue := rootIssue(home, root.Path); issue.Path != "" {
+		if issue := rootIssue(home, profile.Root); issue.Path != "" {
 			blocked = append(blocked, p.BlockedHost{Host: host, Issue: issue})
 			continue
 		}
+		profiles = append(profiles, profile)
+	}
+	return profiles, blocked
+}
+
+// Routes 按宿主读取路由列出全部宿主，不检查程序与写权限。只读核对用它枚举读者，写资格另由 InstallOptions 判定。
+func Routes(home string) []p.Profile {
+	roots := discovery.Roots(home)
+	var profiles []p.Profile
+	for _, root := range roots {
+		if len(root.Hosts) != 1 {
+			continue
+		}
+		host := root.Hosts[0]
 		profile := p.Profile{
 			Host: host, Root: root.Path,
 			Levels: []p.ExposureLevel{p.Indexed, p.Direct, p.ManualOnly},
@@ -55,7 +65,7 @@ func InstallOptions(locations p.Locations) ([]p.Profile, []p.BlockedHost) {
 		}
 		profiles = append(profiles, profile)
 	}
-	return profiles, blocked
+	return profiles
 }
 
 func commands(host p.Host) []string {

@@ -3,8 +3,10 @@ package app_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -16,6 +18,12 @@ import (
 func surfaceSample(t *testing.T) (testkit.Exposure, *app.App) {
 	t.Helper()
 	x := testkit.NewExposure(t)
+	return x, surfaceOpen(t, x)
+}
+
+// surfaceOpen 改写 x 的登记后打开应用。projects 追加为手动项目根。
+func surfaceOpen(t *testing.T, x testkit.Exposure, projects ...string) *app.App {
+	t.Helper()
 	file := filepath.Join(x.Locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -23,9 +31,12 @@ func surfaceSample(t *testing.T) (testkit.Exposure, *app.App) {
 	}
 	claim := `{"skillSourceKey":"` + string(x.ID.Source) + `","repositoryRelativePath":"demo","host":"codex","exposureLevel":"indexed"},`
 	root := `{"canonicalPath":"` + x.MainDir + `","asFoundPath":"` + x.MainDir + `"}`
+	for _, dir := range projects {
+		root += `,{"canonicalPath":"` + dir + `","asFoundPath":"` + dir + `"}`
+	}
 	doc := strings.Replace(string(data), `"visibilityClaims":[`, `"visibilityClaims":[`+claim, 1)
 	testkit.Write(t, file, strings.Replace(doc, `"projectScanRoots":[]`, `"projectScanRoots":[`+root+`]`, 1))
-	return x, app.Open(x.Locations)
+	return app.Open(x.Locations)
 }
 
 func surfaceHost(t *testing.T, r readmodel.SurfaceReport, dir string, host p.Host) readmodel.SurfaceHost {
@@ -184,5 +195,113 @@ func TestSurfaceLoadReportS23S26(t *testing.T) {
 	}
 	if c.Model().Library.Count == 0 && len(c.Model().Catalog.Skills) == 0 {
 		t.Fatal("历史损坏不应影响读技能")
+	}
+}
+
+// A3：平台、宿主版本、运行形态或时间任一缺失，样本不判通过或失败。
+func TestSurfaceMissingTraceA3(t *testing.T) {
+	x, a := surfaceSample(t)
+	for name, clear := range map[string]func(*p.SessionObservation){
+		"平台":   func(s *p.SessionObservation) { s.Platform = "" },
+		"宿主版本": func(s *p.SessionObservation) { s.HostVersion = "" },
+		"运行形态": func(s *p.SessionObservation) { s.Runtime = "" },
+		"时间":   func(s *p.SessionObservation) { s.At = time.Time{} },
+	} {
+		a.CloseInspection()
+		a.InspectSurface(p.SurfaceScope{})
+		s := x.Sessions[1]
+		clear(&s)
+		a.ReviewSession(s)
+		for _, c := range surfaceHost(t, a.Model().Inspection.Report, x.MainDir, p.Codex).Cells {
+			if c.Dimension == p.OnDemand && (c.Verdict != p.Unknown || c.Reason == "") {
+				t.Fatalf("缺少%s的样本应为 Unknown 并给原因：%+v", name, c)
+			}
+		}
+	}
+}
+
+// A4：期望按物理目标匹配。同源未接管的 Linked 与同名旁路路径不继承 Main 的主张。
+func TestSurfacePhysicalTargetA4(t *testing.T) {
+	x, a := surfaceSample(t)
+	a.InspectSurface(p.SurfaceScope{})
+	other := filepath.Join(t.TempDir(), "demo")
+	stray := x.Sessions[3]
+	stray.Session, stray.Target = "stray", p.Location{Dir: p.CanonicalPath(other)}
+	a.ReviewSession(x.Sessions[3])
+	a.ReviewSession(stray)
+	r := a.Model().Inspection.Report
+	if h := surfaceHost(t, r, x.MainDir, p.Codex); h.Expected != p.Indexed {
+		t.Fatalf("Main 应读到按需主张：%+v", h)
+	}
+	for _, dir := range []string{x.LinkedDir, other} {
+		if h := surfaceHost(t, r, dir, p.Codex); h.Expected != p.Unselected {
+			t.Fatalf("%s 不是主张的物理目标，应为未选：%+v", dir, h)
+		}
+	}
+	i := slices.IndexFunc(r.Paths, func(path readmodel.SurfacePath) bool { return string(path.Location.Dir) == other })
+	if r.Paths[i].ID != (p.SkillID{}) {
+		t.Fatalf("旁路路径不应按同名继承身份：%+v", r.Paths[i])
+	}
+}
+
+// A5：不可写宿主的共享读者、项目候选与残留索引仍出现在核对中，并单列不可用原因。
+func TestSurfaceReadersA5(t *testing.T) {
+	x := testkit.NewExposure(t)
+	if err := os.Remove(filepath.Join(x.Locations.Home, "bin", "pi")); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(x.Locations.Home, "work", "proj")
+	testkit.Write(t, filepath.Join(project, ".agents", "skills", "cand", "SKILL.md"), "---\nname: cand\ndescription: 项目候选\n---\n候选。\n")
+	a := surfaceOpen(t, x, project)
+	a.InspectSurface(p.SurfaceScope{})
+	r := a.Model().Inspection.Report
+	reach := func(dir string, host p.Host, kind p.ReachKind) bool {
+		for _, path := range r.Paths {
+			if strings.HasSuffix(string(path.Location.Dir), dir) &&
+				slices.ContainsFunc(path.Readers, func(x p.Reach) bool { return x.Host == host && x.Kind == kind }) {
+				return true
+			}
+		}
+		return false
+	}
+	if !reach(string(filepath.Separator)+"shared", p.Pi, p.ReachReader) {
+		t.Fatalf("不可写的 Pi 仍应列为共享入口读者：%+v", r.Paths)
+	}
+	if !reach(filepath.Join("skills", "cand"), p.Codex, p.ReachCandidate) {
+		t.Fatalf("个人核对应列出项目候选：%+v", r.Paths)
+	}
+	if !slices.ContainsFunc(r.Indexes, func(h p.IndexHealth) bool { return h.Host == p.Pi }) {
+		t.Fatalf("不可写宿主的索引健康也应列出：%+v", r.Indexes)
+	}
+	if !slices.ContainsFunc(r.Blocked, func(b p.BlockedHost) bool { return b.Host == p.Pi && b.Reason != "" }) {
+		t.Fatalf("应单列 Pi 不可用原因：%+v", r.Blocked)
+	}
+	if h := surfaceHost(t, r, x.MainDir, p.Pi); h.Expected != p.Disabled {
+		t.Fatalf("不可写宿主仍应显示期望：%+v", h)
+	}
+}
+
+// A6：Antigravity 请求绑定范围、运行形态与模式；范围不符不采用，重查不复用旧观察。
+func TestSurfaceAntigravityBindingA6(t *testing.T) {
+	_, a := surfaceSample(t)
+	db := filepath.Join(t.TempDir(), "missing.db")
+	a.InspectSurface(p.SurfaceScope{Host: p.Codex})
+	a.ObserveAntigravity(db, "cli")
+	g := a.Model().Inspection
+	if g.Antigravity == nil || g.Antigravity.Issue == nil || !strings.Contains(g.Antigravity.Issue.Reason, "codex") {
+		t.Fatalf("Codex 范围不应采用 Antigravity 请求：%+v", g.Antigravity)
+	}
+	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
+	a.ObserveAntigravity(db, "")
+	if g := a.Model().Inspection.Antigravity; g == nil || g.Issue == nil || !strings.Contains(g.Issue.Reason, "运行形态") {
+		t.Fatalf("未选运行形态不应采用请求：%+v", g)
+	}
+	a.ObserveAntigravity(db, "app")
+	if g := a.Model().Inspection; g.AntigravityRuntime != "app" || g.AntigravityMode != p.StaticIndex {
+		t.Fatalf("请求应绑定运行形态与模式：%+v", g)
+	}
+	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
+	if g := a.Model().Inspection.Antigravity; g != nil {
+		t.Fatalf("同一范围重查不应复用旧观察：%+v", g)
 	}
 }

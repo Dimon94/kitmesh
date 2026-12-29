@@ -16,10 +16,12 @@ import (
 // Inspection 是主窗口的只读核对。它不调和，只列期望、读回与会话证据。
 type Inspection struct {
 	Report readmodel.SurfaceReport
-	// Antigravity 只在用户选定请求库时读取，关闭核对即释放。
-	Antigravity *projection.AntigravityRequest
-	facts       readmodel.SurfaceFacts
-	samples     []p.SessionObservation
+	// Antigravity 只在用户选定请求库时读取，绑定观察时的范围、运行形态与索引模式；重查或关闭核对即释放。
+	Antigravity        *projection.AntigravityRequest
+	AntigravityRuntime string
+	AntigravityMode    p.IndexMode
+	facts              readmodel.SurfaceFacts
+	samples            []p.SessionObservation
 }
 
 // LoadView 是启动时刷新的用法报表。Err 非空时 Report 为零值，不沿用旧合计。
@@ -32,17 +34,27 @@ type LoadView struct {
 func (a *App) InspectSurface(scope p.SurfaceScope) {
 	m := a.model.Peek()
 	proj := a.projector()
-	profiles, blocked := hostprofile.InstallOptions(a.locations)
+	// 读者、候选和残留索引按完整宿主路由列出；写资格只决定 Blocked，不让宿主从核对中消失。
+	routes := hostprofile.Routes(a.locations.Home)
+	writable, blocked := hostprofile.InstallOptions(a.locations)
+	for _, route := range routes {
+		listed := func(h p.Host) bool { return h == route.Host }
+		if !slices.ContainsFunc(writable, func(w p.Profile) bool { return listed(w.Host) }) &&
+			!slices.ContainsFunc(blocked, func(b p.BlockedHost) bool { return listed(b.Host) }) {
+			blocked = append(blocked, p.BlockedHost{Host: route.Host, Issue: p.Issue{Path: route.Root, Reason: "未检测到该宿主程序，只读列出预期入口，不可写入。安装宿主后重新核对。"}})
+		}
+	}
 	facts := readmodel.SurfaceFacts{
-		Records: m.Records, Profiles: profiles, Blocked: blocked, At: a.now(),
+		Records: m.Records, Profiles: routes, Blocked: blocked, At: a.now(),
 		Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]p.Reach{},
 		Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
 	}
-	for _, profile := range profiles {
+	for _, profile := range routes {
 		facts.Support[profile.Host] = hostprofile.Support(profile, scope)
 		facts.Indexes = append(facts.Indexes, proj.InspectIndex(profile.Host, indexMode(m.Records, profile.Host)))
 		for _, entry := range m.Catalog.Installations {
-			if entry.Workspace == scope.Workspace {
+			// 个人核对也列项目入口，Readers 将其标为候选；项目核对只列本项目。
+			if scope.Workspace == "" || entry.Workspace == scope.Workspace {
 				facts.Reach[entry.Dir] = append(facts.Reach[entry.Dir], hostprofile.Readers(profile, entry)...)
 			}
 		}
@@ -56,7 +68,7 @@ func (a *App) InspectSurface(scope p.SurfaceScope) {
 	}
 	next := &Inspection{facts: facts}
 	if m.Inspection != nil && m.Inspection.Report.Scope == scope {
-		next.samples, next.Antigravity = m.Inspection.samples, m.Inspection.Antigravity
+		next.samples = m.Inspection.samples
 	}
 	next.Report = readmodel.Surface(m.Catalog, scope, facts, next.samples)
 	m.Inspection = next
@@ -83,14 +95,24 @@ func (a *App) ReviewSession(observation p.SessionObservation) {
 	a.model.Set(m)
 }
 
-// ObserveAntigravity 只读用户选定的请求库中最近的完整请求，不保存正文。
-func (a *App) ObserveAntigravity(path string) {
+// ObserveAntigravity 只读用户选定的请求库中最近的完整请求，不保存正文。请求绑定当前范围、所选运行形态和
+// Antigravity 索引模式；范围不含 Antigravity 或未选运行形态时不采用请求，只给原因。
+func (a *App) ObserveAntigravity(path, runtime string) {
 	m := a.model.Peek()
 	if m.Inspection == nil {
 		return
 	}
 	next := *m.Inspection
-	request := a.projector().ObserveAntigravityRequest(path)
+	next.AntigravityRuntime, next.AntigravityMode = runtime, indexMode(m.Records, p.Antigravity)
+	var request projection.AntigravityRequest
+	switch scope := next.Report.Scope; {
+	case scope.Host != "" && scope.Host != p.Antigravity:
+		request = projection.AntigravityRequest{Source: path, Issue: &p.Issue{Path: path, Reason: "当前核对范围是 " + string(scope.Host) + "，不采用 Antigravity 请求。请切换到 Antigravity 或全部宿主后重查。"}}
+	case runtime == "":
+		request = projection.AntigravityRequest{Source: path, Issue: &p.Issue{Path: path, Reason: "未选择 Antigravity 运行形态，不采用请求。请选择形态后重查。"}}
+	default:
+		request = a.projector().ObserveAntigravityRequest(path)
+	}
 	next.Antigravity = &request
 	m.Inspection = &next
 	a.model.Set(m)

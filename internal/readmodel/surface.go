@@ -2,6 +2,7 @@ package readmodel
 
 import (
 	"cmp"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
@@ -112,12 +113,16 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 			add(p.Location{Workspace: r.Workspace, RowID: r.RowID, Dir: r.Dir, DirectoryID: r.DirectoryID}, r.Name, p.SkillID{})
 		}
 	}
-	// 会话实际读到的旁路路径单列，好让反证落在真实位置上。
+	// 会话实际读到的旁路路径单列，好让反证落在真实位置上。无法归因的路径不按名称继承身份，期望保持未选。
 	for _, o := range samples {
-		name := filepath.Base(string(o.Target.Dir))
-		i := slices.IndexFunc(report.Paths, func(x SurfacePath) bool { return x.Name == name })
-		if o.Workspace == scope.Workspace && o.Deviation != "" && i >= 0 {
-			add(o.Target, name, report.Paths[i].ID)
+		if o.Workspace == scope.Workspace && o.Deviation != "" {
+			add(o.Target, filepath.Base(string(o.Target.Dir)), p.SkillID{})
+		}
+	}
+	// 只有读者或候选的入口也列出，不可写宿主和项目候选不会从核对中消失。
+	for _, dir := range slices.Sorted(maps.Keys(facts.Reach)) {
+		if len(facts.Reach[dir]) > 0 {
+			add(p.Location{Dir: dir}, filepath.Base(string(dir)), p.SkillID{})
 		}
 	}
 	slices.SortStableFunc(report.Paths, func(a, b SurfacePath) int {
@@ -174,15 +179,21 @@ func expected(records p.Records, scope p.SurfaceScope, path SurfacePath, host p.
 	if path.ID == (p.SkillID{}) {
 		return p.Unselected
 	}
-	for _, c := range records.Claims {
-		if c.ID == path.ID && c.Host == host {
-			return c.Level
+	// 个人主张按物理目标匹配：只有受管记录的检出根下的目录继承主张，同源的其他检出各自未选。
+	for _, m := range records.Managed {
+		if m.ID != path.ID || !sameDir(p.CanonicalPath(filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir))), path.Location.Dir) {
+			continue
+		}
+		for _, c := range records.Claims {
+			if c.ID == path.ID && c.Host == host {
+				return c.Level
+			}
 		}
 	}
 	return p.Unselected
 }
 
-// cell 只采用目标、宿主、档位与模式都与当前一致、证据位置非空且会话独立的样本。
+// cell 只采用目标、宿主、档位与模式都与当前一致，证据位置、平台、版本、运行形态和时间齐全且会话独立的样本。
 func cell(d p.Dimension, scope p.SurfaceScope, path SurfacePath, host SurfaceHost, samples []p.SessionObservation, sessions map[string]int) SurfaceCell {
 	c := SurfaceCell{Dimension: d}
 	var stale, missing, duplicate bool
@@ -195,7 +206,7 @@ func cell(d p.Dimension, scope p.SurfaceScope, path SurfacePath, host SurfaceHos
 			c.Counter = append(c.Counter, s)
 		case s.Level != host.Expected || host.Expected == p.Indexed && s.Mode != host.Mode:
 			stale = true
-		case s.Evidence == "" || s.Session == "":
+		case s.Evidence == "" || s.Session == "" || s.Platform == "" || s.HostVersion == "" || s.Runtime == "" || s.At.IsZero():
 			missing = true
 		case sessions[s.Session] > 1:
 			duplicate = true
@@ -216,7 +227,7 @@ func cell(d p.Dimension, scope p.SurfaceScope, path SurfacePath, host SurfaceHos
 	case stale:
 		c.Reason = "证据记录的档位或索引模式与当前不符，已过期。请按当前设置新开会话。"
 	case missing:
-		c.Reason = "缺少会话轨迹，不判通过或失败。"
+		c.Reason = "缺少会话轨迹、平台、宿主版本、运行形态或时间，不判通过或失败。"
 	default:
 		c.Reason = "尚无独立新会话证据。"
 	}

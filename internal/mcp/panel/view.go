@@ -22,13 +22,40 @@ import (
 var (
 	line          = s.Of(s.Align(s.Center), s.Gap(10))
 	card          = s.Of(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(1), s.Radius(10), s.NoShrink(true))
-	muted         = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
+	muted         = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(11))
 	heading       = s.Of(s.FontSize(18), s.FontWeight(s.Bold), s.BreakAll(true))
-	avatarBox     = s.Of(s.Width(32), s.Height(32), s.Radius(8), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
-	hostBtnOn     = s.Of(s.Width(32), s.Height(32), s.Padding(0), s.Radius(8), s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
-	hostBtnOff    = s.Of(s.Width(32), s.Height(32), s.Padding(0), s.Radius(8), s.Background(s.RGBA(0, 0, 0, 0)), s.BorderWidth(0), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
-	chevronButton = s.Of(s.Width(28), s.Height(32), s.Padding(0), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	chevronButton = s.Of(s.Width(22), s.Height(28), s.Padding(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 )
+
+func tone(light, dark s.Color) func() s.Color {
+	c := ui.Current()
+	return func() s.Color {
+		if c.Theme().Dark {
+			return dark
+		}
+		return light
+	}
+}
+
+func insetColor() func() s.Color {
+	return tone(s.RGBA(0, 0, 0, 13.0/255), s.RGBA(255, 255, 255, 20.0/255))
+}
+
+func popColor() func() s.Color {
+	return tone(s.Hex("#ffffff"), s.Hex("#2c2c30"))
+}
+
+func hostOnBorder() func() s.Color {
+	return tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255))
+}
+
+func avatarTextColor() func() s.Color {
+	return tone(s.Palette.TextMuted, s.Hex("#a2a2a3"))
+}
+
+func controlTextColor() func() s.Color {
+	return tone(s.Palette.Text, s.Hex("#dfdfe0"))
+}
 
 type result struct {
 	mcp.Snapshot
@@ -108,7 +135,7 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 		})
 	}
 
-	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(2, 2, 24)).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.Gap(8), s.Padding(2, 2, 24)).Children(func() {
 		ui.DynamicOn(func() renderKey {
 			return renderKey{
 				res:    v.current.Get(),
@@ -348,9 +375,12 @@ func (v *screen) list(state renderKey) {
 	if r.LastWrite != nil && r.Pending == nil {
 		last := r.LastWrite
 		asking := ui.NewSignal(false)
-		ui.Row().Style(card, s.Padding(10, 14), s.Align(s.Center), s.Gap(10)).Children(func() {
-			ui.Text("上次写入 · "+names(last)).Style(muted, s.Grow(1), s.BreakAll(true))
-			ui.Button("恢复到上次写入前").Key("mcp-restore").OnClick(func() { asking.Set(true) })
+		ui.Row().Style(card, s.MinHeight(50), s.Padding(6, 9, 6, 9), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Text("上次写入 · "+names(last)).Style(muted, s.FontSize(12), s.Grow(1), s.BreakAll(true))
+			ui.ButtonBase().Label("恢复到上次写入前").Key("mcp-restore").
+				Style(s.Height(26), s.Padding(0, 11), s.Radius(7), s.Background(insetColor()), s.TextColor(controlTextColor()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				OnClick(func() { asking.Set(true) }).
+				Children(func() { ui.Text("恢复到上次写入前") })
 		})
 		scope := hostNames(last.Targets)
 		if len(last.Targets) == 0 {
@@ -551,26 +581,35 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 		}
 	}
 
-	ui.Column().Role(ui.RoleListItem).Style(card, s.Padding(11, 14), s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
-			ui.Box().Style(avatarBox).Children(func() {
-				ui.Text(serverInitial(server.Name)).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-			})
-			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2), s.Align(s.Start)).Children(func() {
-				ui.Text(server.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.BreakAll(true))
-				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
-					ui.Text(transportSubtitle(server.Link)).Style(muted)
-					if statusText != "" {
-						ui.Text("·").Style(muted)
-						st := muted
-						if statusErr {
-							st = s.Of(s.TextColor(s.Palette.Danger), s.FontSize(12))
+	ui.Column().Role(ui.RoleListItem).Style(card).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(12), s.MinHeight(50), s.Padding(6, 9, 6, 9)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Basis(0)).Children(func() {
+				ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(insetColor()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Text(serverInitial(server.Name)).Style(s.TextColor(avatarTextColor()), s.FontWeight(s.Medium))
+				})
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2), s.Align(s.Start)).Children(func() {
+					ui.Text(server.Name).Style(
+						s.FontSize(13),
+						s.When(utf8.RuneCountInString(server.Name) == len(server.Name), s.LetterSpacing(0.44)),
+						s.Translate(0, -0.5),
+						s.FontWeight(s.Medium),
+						s.Height(16),
+						s.MaxLines(1),
+					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
+						ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
+						if statusText != "" {
+							ui.Text("·").Style(muted)
+							st := s.Of(muted, s.MaxLines(1))
+							if statusErr {
+								st = s.Of(s.TextColor(s.Palette.Danger), s.FontSize(11), s.MaxLines(1))
+							}
+							ui.Text(statusText).Role(ui.RoleStatus).Style(st)
 						}
-						ui.Text(statusText).Role(ui.RoleStatus).Style(st)
-					}
+					})
 				})
 			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				for _, h := range hosts {
 					h := h
 					fact := e.Hosts[h.id]
@@ -582,33 +621,40 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 					} else if assigned {
 						kind = mcp.Revoke
 					}
-					btnStyle := hostBtnOff
-					iconOpacity := 0.30
-					if assigned {
-						btnStyle = hostBtnOn
-						iconOpacity = 1.0
-					}
-					toggle := ui.Toggle(ui.NewSignal(assigned), "").Label(label + h.name + " · " + server.Name).Key("mcp-assign-" + server.ID + "-" + string(h.id))
-					toggle.Style(btnStyle).Disabled(pending != nil || fact.Problem != nil && !fact.Unverified).OnChange(func() {
-						apply(kind, h.id)
-					}).Children(func() {
-						if h.id == personal.Pi {
-							ui.Icon(h.icon).Style(s.Width(18), s.Height(18), s.Opacity(iconOpacity))
-						} else {
-							ui.Image(h.icon).Style(s.Width(18), s.Height(18), s.Opacity(iconOpacity))
-						}
-					})
+					ui.ButtonBase().
+						Checked(assigned).
+						Label(label+h.name+" · "+server.Name).
+						Key("mcp-assign-"+server.ID+"-"+string(h.id)).
+						Disabled(pending != nil || fact.Problem != nil && !fact.Unverified).
+						Style(
+							s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
+							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+							s.When(assigned, s.Background(popColor()), s.BorderWidth(1), s.BorderColor(hostOnBorder())),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						).
+						OnClick(func() { apply(kind, h.id) }).
+						Children(func() {
+							c := ui.Current()
+							scale := c.Scale()
+							ui.Image(func() ui.ImageSource {
+								name := h.key
+								if scale.Get() > 1 {
+									name += "@2x"
+								}
+								return hostLogo(name, !assigned, c.Theme().Dark && h.key == "pi")
+							}).Style(s.Width(18), s.Height(18), s.When(!assigned, s.Opacity(0.3)))
+						})
 				}
-				ui.ButtonBase().Label("编辑 " + server.Name).Key("mcp-edit-" + server.ID).Disabled(globalBlocked).Style(chevronButton).OnClick(func() {
-					copyEntry := e
-					v.editing.Set(&copyEntry)
-				}).Children(func() {
-					ui.Text("›").Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
-				})
+			})
+			ui.ButtonBase().Label("编辑 " + server.Name).Key("mcp-edit-" + server.ID).Disabled(globalBlocked).Style(chevronButton).OnClick(func() {
+				copyEntry := e
+				v.editing.Set(&copyEntry)
+			}).Children(func() {
+				ui.Icon(chevronRightIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 		if len(hostIssues) > 0 {
-			ui.Column().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 0, 0, 0), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 9, 8, 9), s.Gap(4)).Children(func() {
 				for _, item := range hostIssues {
 					_, assigned := server.Assignments[item.host.id]
 					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {

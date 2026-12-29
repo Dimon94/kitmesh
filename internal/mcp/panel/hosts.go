@@ -1,8 +1,12 @@
 package panel
 
 import (
-	_ "embed"
+	"embed"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
+	"sync"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -11,27 +15,62 @@ import (
 
 type hostChoice struct {
 	id   mcp.AgentHost
+	key  string
 	name string
-	icon *ui.SVG
 }
 
-//go:embed icons/claude.svg
-var claudeIcon []byte
+//go:embed icons
+var iconFS embed.FS
 
-//go:embed icons/codex.svg
-var codexIcon []byte
+//go:embed icons/chevron-right.svg
+var chevronRightSVG []byte
 
-//go:embed icons/pi.svg
-var piIcon []byte
-
-//go:embed icons/antigravity.svg
-var antigravityIcon []byte
+var chevronRightIcon = ui.MustParseSVG(chevronRightSVG)
 
 var hosts = []hostChoice{
-	{personal.Claude, "Claude Code", ui.MustParseSVG(claudeIcon)},
-	{personal.Codex, "Codex", ui.MustParseSVG(codexIcon)},
-	{personal.Pi, "Pi", ui.MustParseSVG(piIcon)},
-	{personal.Antigravity, "Antigravity", ui.MustParseSVG(antigravityIcon)},
+	{personal.Claude, "claude", "Claude Code"},
+	{personal.Codex, "codex", "Codex"},
+	{personal.Pi, "pi", "Pi"},
+	{personal.Antigravity, "antigravity", "Antigravity"},
+}
+
+var hostLogos sync.Map
+
+// hostLogo 加载与技能页同款的透明底宿主 PNG；未分配时转灰度，深色模式下 Pi 取反色。
+func hostLogo(name string, off, negative bool) *ui.Bitmap {
+	key := struct {
+		name          string
+		off, negative bool
+	}{name, off, negative}
+	if b, ok := hostLogos.Load(key); ok {
+		return b.(*ui.Bitmap)
+	}
+	file, err := iconFS.Open("icons/host-" + name + ".png")
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	src, err := png.Decode(file)
+	if err != nil {
+		panic(err)
+	}
+	if off || negative {
+		dst := image.NewNRGBA(src.Bounds())
+		for y := 0; y < dst.Bounds().Dy(); y++ {
+			for x := 0; x < dst.Bounds().Dx(); x++ {
+				rgb := color.NRGBAModel.Convert(src.At(x, y)).(color.NRGBA)
+				v := uint8((2126*int(rgb.R) + 7152*int(rgb.G) + 722*int(rgb.B)) / 10000)
+				if negative {
+					v = 255
+				}
+				dst.SetNRGBA(x, y, color.NRGBA{v, v, v, rgb.A})
+			}
+		}
+		src = dst
+	}
+	b := ui.NewBitmap(src)
+	hostLogos.Store(key, b)
+	return b
 }
 
 func hostNames[T any](selected map[mcp.AgentHost]T) string {

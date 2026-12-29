@@ -387,6 +387,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 
 func library(a *app.App, state *windowState, edit editExposure) {
 	readerDialog(a)
+	surfaceDialog(a)
 	checkStatus(a)
 	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(transition(uimotion.Segment), s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
 		maintenance(a)

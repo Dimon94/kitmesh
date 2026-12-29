@@ -105,6 +105,9 @@ func (a *App) WindowOpened() {
 
 func (a *App) WindowClosed() {
 	a.windowOpen, a.pendingOpen = false, false
+	if a.model.Peek().Inspection != nil {
+		a.CloseInspection()
+	}
 	if r := a.model.Peek().Reader; r != nil && r.ReadingFile {
 		a.CloseReader()
 	}

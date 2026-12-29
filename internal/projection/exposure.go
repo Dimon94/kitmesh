@@ -82,7 +82,7 @@ func (s *Projection) PreviewExposure(selection p.SelectionSet, catalog p.Catalog
 				continue
 			} else {
 				t.Work.EntryFiles = plan.paths()
-				s.remember(t, plan)
+				t.Work.EntryDigest = plan.digest()
 				s.previewIndex(&t, rowFor(t, entry), records)
 			}
 			impact.Targets = append(impact.Targets, t)
@@ -176,7 +176,7 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 		return t, err
 	}
 	t.Work.EntryFiles = plan.paths()
-	x.s.remember(t, plan)
+	t.Work.EntryDigest = plan.digest()
 	if t.Claim.Level == p.Indexed {
 		x.s.previewIndex(&t, rowFor(t, entry), records)
 	}
@@ -317,18 +317,6 @@ func (e entryPlan) digest() string {
 	}
 	return bodyHash(b.Bytes())
 }
-
-// remember 记下预览时的入口写入摘要；确认时没有记录或摘要不同都拒绝旧影响。
-func (s *Projection) remember(t p.InstallTarget, plan entryPlan) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.plans == nil {
-		s.plans = make(map[string]string)
-	}
-	s.plans[planKey(t)] = plan.digest()
-}
-
-func planKey(t p.InstallTarget) string { return t.Path + "\x00" + string(t.Claim.Level) }
 
 func boolInt(b bool) int {
 	if b {
@@ -642,10 +630,7 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 	if err != nil {
 		return row, nil, err
 	}
-	x.s.mu.Lock()
-	confirmed, ok := x.s.plans[planKey(t)]
-	x.s.mu.Unlock()
-	if !ok || confirmed != plan.digest() || !slices.Equal(plan.paths(), t.Work.EntryFiles) {
+	if t.Work.EntryDigest != plan.digest() || !slices.Equal(plan.paths(), t.Work.EntryFiles) {
 		return row, nil, blocked(t.Path, "入口或原件在确认后已变化。请重新预览后确认。")
 	}
 	return row, func() error {

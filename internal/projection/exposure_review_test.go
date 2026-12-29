@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -149,4 +150,66 @@ func TestS15FailedSyncKeepsEntry(t *testing.T) {
 	if !present(filepath.Join(codex, "agents", "openai.yaml")) || !present(filepath.Join(index, "notes.txt")) {
 		t.Fatal("同步失败仍撤了隔离或改了索引目录")
 	}
+}
+
+// S6：确认只写用户看过的那份内容。摘要随 Impact 传递，与实例无关。
+func TestS6ConfirmBindsPreviewedBody(t *testing.T) {
+	previewPi := func(r *exposureRig, s *projection.Projection) p.Impact {
+		t.Helper()
+		catalog := r.catalog(t, r.records)
+		impact, err := s.PreviewExposure(r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Pi: p.ManualOnly}), catalog, r.records)
+		if err != nil || len(impact.Targets) != 1 {
+			t.Fatalf("预览失败 %v %+v", err, impact.Skipped)
+		}
+		return impact
+	}
+	commitPi := func(r *exposureRig, impact p.Impact) p.Records {
+		t.Helper()
+		committed, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return committed
+	}
+	t.Run("同实例二次预览后旧确认被拒", func(t *testing.T) {
+		r := newExposureRig(t)
+		old := previewPi(r, r.projector)
+		body := filepath.Join(r.x.MainDir, "SKILL.md")
+		testkit.Write(t, body, read(t, body)+"确认后改动\n")
+		previewPi(r, r.projector)
+		rb := r.projector.Reconcile(old, commitPi(r, old))[0]
+		if rb.Entry != p.VerificationFailed || present(entryOf(r, p.Pi)) {
+			t.Fatalf("旧确认写入了新正文 %+v", rb)
+		}
+	})
+	t.Run("新实例确认仍有效的预览", func(t *testing.T) {
+		r := newExposureRig(t)
+		impact := previewPi(r, r.projector)
+		fresh := projection.New(r.x.Locations, r.x.Helper)
+		exposureVerified(t, fresh.Reconcile(impact, commitPi(r, impact)))
+		if !present(entryOf(r, p.Pi)) {
+			t.Fatal("有效预览未写入")
+		}
+	})
+	t.Run("预览后正文改动零写入", func(t *testing.T) {
+		r := newExposureRig(t)
+		impact := previewPi(r, r.projector)
+		body := filepath.Join(r.x.MainDir, "SKILL.md")
+		testkit.Write(t, body, read(t, body)+"确认后改动\n")
+		committed := commitPi(r, impact)
+		before := mtimes(t, r.x.Locations.Home)
+		rb := projection.New(r.x.Locations, r.x.Helper).Reconcile(impact, committed)[0]
+		if rb.Entry != p.VerificationFailed || !strings.Contains(rb.Issues[0].Reason, "重新预览") {
+			t.Fatalf("正文改动未拒绝 %+v", rb)
+		}
+		after := mtimes(t, r.x.Locations.Home)
+		if len(after) != len(before) {
+			t.Fatalf("拒绝后仍有写入")
+		}
+		for path, at := range after {
+			if !before[path].Equal(at) {
+				t.Fatalf("拒绝后写入了 %s", path)
+			}
+		}
+	})
 }

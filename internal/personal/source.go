@@ -68,6 +68,8 @@ type InstallWork struct {
 	EntryFiles, IndexFiles  []string
 	AddIndexRow, AppendRule bool
 	IndexIssue, RuleIssue   *Issue
+	// EntryDigest 是预览时入口待写内容的摘要，确认时重算比对，随 Impact 传递。
+	EntryDigest string
 }
 
 type Readback struct {

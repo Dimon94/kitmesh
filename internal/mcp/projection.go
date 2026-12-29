@@ -81,6 +81,8 @@ const (
 )
 
 type RouteGroup struct {
+	// Direct 按服务器 ID 返回本组核实的直连归属，供登记后续核对。
+	Direct  map[string]PersonalTarget
 	State   RouteState
 	Problem *Failure
 }

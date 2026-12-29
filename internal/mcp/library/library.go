@@ -90,6 +90,14 @@ func (l *library) Read() (mcp.Snapshot, error) {
 func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 	operations.Lock()
 	defer operations.Unlock()
+	s, err := l.save(c)
+	if l.router != nil && s.Route.On && (err == nil || c.Kind == mcp.SetRoute || s.Pending != nil) {
+		l.router.Reload(s)
+	}
+	return s, err
+}
+
+func (l *library) save(c mcp.Change) (mcp.Snapshot, error) {
 	var added definition.Definition
 	var invalid *mcp.Failure
 	if c.Kind == mcp.Add {
@@ -135,11 +143,7 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 				return db.entries(), fieldError("route", "总路由未开启。", "请先开启总路由。")
 			}
 		}
-		if err := l.syncRoutes(db, c.Route, nil); err != nil {
-			return db.entries(), err
-		}
-		db.Route = c.Route
-		return l.flush(db, nil)
+		return l.setRoute(db, c.Route)
 	}
 	change, f := db.plan(c, added)
 	if f != nil {
@@ -155,17 +159,20 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 			return l.snapshot(db)
 		}
 	}
-	if c.Kind == mcp.SetServerRoute && before.Server.Direct != after.Server.Direct && db.Route.On && len(db.Route.Connected) > 0 {
-		if err := l.syncRoutes(db, db.Route, after); err != nil {
-			return db.entries(), err
-		}
-	}
 	plan := planIntent(db, change)
 	for _, host := range hostOrder {
 		if plan.Hosts[host] != nil && wants(after, host) {
 			if issue := mcp.HostDefinitionFailure(host, after.Server.Definition); issue != nil {
 				return db.entries(), issue
 			}
+		}
+	}
+	if plan.Grouped {
+		if f := l.syncChange(db, plan); f != nil {
+			return l.blocked(db, f)
+		}
+		if len(plan.Hosts) == 0 {
+			return l.flush(db, nil)
 		}
 	}
 	db.Pending = plan
@@ -179,40 +186,6 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 		return l.flush(db, nil)
 	}
 	return l.deliver(db, hostOrder[:], false)
-}
-
-// 先按原登记核实直连归属。只有各组都达到目标状态，Save 才提交新登记。
-func (l *library) syncRoutes(db *registry, route mcp.RouteSettings, after *mcp.Entry) error {
-	projection, ok := l.host.(mcp.RouteProjection)
-	if !ok || route.On && len(route.Connected) > 0 && l.router == nil {
-		return fieldError("route", "共享路由尚未接入。", "请启动路由后重新连接。")
-	}
-	s, _ := l.snapshot(db)
-	s.Route = route
-	if after != nil {
-		for i := range s.Entries {
-			if s.Entries[i].Server.ID == after.Server.ID {
-				s.Entries[i].Server = after.Server
-				s.Entries[i].Version = after.Version
-				break
-			}
-		}
-	}
-	groups := projection.SyncRoutes(s, l.router)
-	for _, host := range hostOrder {
-		group := groups[host]
-		if group.Problem != nil {
-			return group.Problem
-		}
-		expected := mcp.RouteDisconnected
-		if _, connected := route.Connected[host]; route.On && connected {
-			expected = mcp.RouteVerified
-		}
-		if group.State != expected {
-			return &mcp.Failure{Code: mcp.ReceiptFailed, Field: string(host), Reason: "无法核实宿主的共享路由配置。", Remedy: "请重新检查宿主配置。"}
-		}
-	}
-	return nil
 }
 
 func (l *library) verifyDisputes(r *record, c mcp.Change) error {
@@ -284,7 +257,7 @@ func (l *library) snapshot(db *registry) (mcp.Snapshot, error) {
 			if status.Unverified || !placed && !wants(e, host) {
 				continue
 			}
-			if _, connected := db.Route.Connected[host]; db.Route.On && connected && !e.Server.Direct {
+			if connected(db.Route, host) && !e.Server.Direct {
 				continue
 			}
 			req := target(e.Server, host, r.Personal[host])

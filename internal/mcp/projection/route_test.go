@@ -244,3 +244,19 @@ func TestM06EmptyRouteName(t *testing.T) {
 		}
 	}
 }
+
+func TestM06DisconnectWithoutName(t *testing.T) {
+	loc, s, r := routeFixture(t)
+	p := NewRoute(loc)
+	if g := p.SyncRoutes(s, r)[personal.Claude]; g.State != mcp.RouteVerified {
+		t.Fatal(g)
+	}
+	s.Route.On, s.Route.Name = false, ""
+	if g := p.SyncRoutes(s, nil)[personal.Claude]; g.State != mcp.RouteDisconnected || g.Problem != nil {
+		t.Fatal(g)
+	}
+	s.Route.On, s.Route.Name = true, "shared"
+	if g := p.SyncRoutes(s, nil)[personal.Claude]; g.Problem == nil || g.Problem.Code != mcp.InvalidField {
+		t.Fatal(g)
+	}
+}

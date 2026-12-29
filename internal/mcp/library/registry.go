@@ -54,6 +54,7 @@ type registry struct {
 type registrationChange mcp.RegistrationChange
 
 type intent struct {
+	Grouped  bool `json:",omitempty"`
 	Change   registrationChange
 	Expected *mcp.Entry
 	Hosts    map[mcp.AgentHost]*step

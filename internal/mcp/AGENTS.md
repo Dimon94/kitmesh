@@ -82,7 +82,7 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 ## M06 共享路由
 
 1. `library.go` 定义 `RouteSettings`、`Router` 与 `NewRouter`。`library/` 用原登记锁和登记文件保存设置。旧登记默认关闭路由与厂商遥测，端口 3426，名称 kitmesh。`Save(SetRoute)` 核对 `BeforeRoute`，四宿主共享路由使用专用编码。`Save(SetServerRoute)` 核对 `Before`，按稳定 ID 更新 `Direct` 和 `KeepAlive`。`server_record.go` 负责读写这两个字段。连接意图不证明宿主交付成功，分组交付由 Projection 核实。
-2. `router.New(library, transport.OpenRouted)` 只接线。`Start` 读取登记，只绑定 127.0.0.1 的指定端口。占用时返回错误，不另选端口。`Endpoint` 返回四个宿主各自的固定路径。登记变化后由调用方传入最新 `Reload(snapshot)`。关闭总路由或退出应用时调用 `Stop`，等全部上游释放。`transport.Open` 仍隔离面板检查。只有 `OpenRouted` 继承用户环境和登录 shell 路径。
+2. `router.New(library, transport.OpenRouted)` 只接线。`Start` 读取登记，只绑定 127.0.0.1 的指定端口。占用时返回错误，不另选端口。`Endpoint` 返回四个宿主各自的固定路径。接入 Router 的 Library 在保存后调用 `Reload(snapshot)`。关闭总路由或退出应用时调用 `Stop`，等全部上游释放。`transport.Open` 仍隔离面板检查。只有 `OpenRouted` 继承用户环境和登录 shell 路径。
 3. `router/guard.go` 检查来源地址、Host、转发头、Origin 与 Sec-Fetch-Site。单独的 Sec-Fetch-Mode 放行。**已接受的边界**：入口没有令牌，同一系统用户下的其他程序可以冒用任一宿主入口，列举和调用其获配工具，也可以抢占端口冒充路由。端口占用时 KitMesh 停止启动。
 4. `router/http.go` 按入口签发会话，未知或跨入口会话返回 HTTP 404。`mapping.go` 只公开已启用、已分配且非直连的合法唯一名称，冲突数量和原因放在列举结果的 `_meta`。`router.go` 按会话逐行核对公开名、服务器 ID 和原工具名。排序后的映射指纹只控制该入口的变更通知。所有入口按服务器 ID 共享上游，默认闲置十分钟回收，保持运行时免回收。`telemetry.go` 只改本次启动副本。
 5. `go test -race -count=1 -v ./internal/mcp/router` 运行 `router_test.go` 的 TestM06S1 至 TestM06S10。临时 HOME 中的 HTTP 客户端使用真实回环入口和合成 stdio 进程。`library/library_test.go` 的 TestM06RouteRegistration 核对关闭重开后的登记与陈旧提交拒绝。
@@ -91,11 +91,12 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 
 ### #321 按宿主交付路由与直连
 
-1. 调用方用 `library.New(loc, p)` 为 Router 提供登记读取，用 `library.NewWithRouter(loc, p, router)` 保存路由设置。连接前在登记锁外按目标端口启动 Router。保存成功后由调用方用返回的快照重载，关闭时停止 Router。断开时移除对应连接意图，关闭时传入 `On=false`。每个宿主独立返回 `verified`、`disconnected` 或 `uncertain`。待核实项显示「重新检查」，再次调用时先核对原证据。
+1. 调用方用 `library.New(loc, p)` 为 Router 提供登记读取，用 `library.NewWithRouter(loc, p, router)` 保存路由设置。连接前在登记锁外按目标端口启动 Router。总路由开启时 Library 按已保存的登记重载 Router。关闭后由调用方停止 Router。断开时移除对应连接意图，关闭时传入 `On=false`。仅连接时要求非空名称和可用的 Router。每个宿主独立返回 `verified`、`disconnected` 或 `uncertain`。待核实项显示「重新检查」，再次调用时先核对原证据。
 2. `projection/route.go` 用当前路由名称和该宿主的 `Router.Endpoint` 写固定入口。Claude Code 用 `type=http` 和 `url`，Codex 用 TOML 的 `url`，Pi 用 `url`，Antigravity 用 `serverUrl`。首次移除直连前核对登记归属和实际内容。单项直连保留路由条目。非受管同名键拒写，换名后重新连接。
 3. 每个宿主的 `route.json` 保存分组请求和直连归属。路由与直连共用一次文件替换、原有阶段、单槽和回执。断开按最新分配恢复直连。缺回执、原件失配、文件身份或摘要变化时，该组待核实，个人配置零写入。运行 `go test -race -count=1 -v ./internal/mcp/projection -run TestM06` 覆盖 S11–S14，S13 穷举四端各三种状态的 81 种组合。
-4. `Save(SetRoute)` 和已连接时切换 `Direct` 的 `Save(SetServerRoute)` 先按原登记核对归属，再把目标快照交给 `SyncRoutes`。任一组待核实或同名冲突时返回错误，登记不变。其他宿主已完成的交付保留。
-5. 总路由开启且宿主已连接时，快照对非直连项跳过个人入口核对，不据此标记受管。单项直连、断开和关闭后仍按个人入口核对。`library/route_test.go` 覆盖四端切换、改名、重开和失败后的登记。
+4. `Save(SetRoute)` 按原登记核对归属，再按分组结果保存连接集合。部分失败时返回具体错误，成功的连接或断开立即生效，失败宿主保留原状态。部分关闭时总路由继续运行，重试只需提交最新登记和目标设置。
+5. `library/operation.go` 只给未连接宿主安排普通交付。已连接宿主的增删、编辑、暂停、恢复、分配、撤回和单项直连都由 `library/route.go` 调用 `SyncRoutes`，独占分组回执和单槽。`RouteGroup.Direct` 按服务器 ID 返回直连归属。部分失败时按原登记回退成功组，回退证据不符时明确报错。混合交付已完成分组后，未连接宿主仍可逐项处理待办，不能整笔取消。
+6. 总路由开启且宿主已连接时，快照对非直连项跳过个人入口核对，不据此标记受管。单项直连、断开和关闭后仍按个人入口核对。`library/route_test.go` 覆盖四端切换、改名、重开和失败后的登记。
 
 ### 隔离 CLI 实测与恢复提示
 

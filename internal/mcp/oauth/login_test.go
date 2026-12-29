@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type MemoryStore struct{ data Credentials }
@@ -31,7 +33,7 @@ type fixture struct {
 	server                              Metadata
 	redirect, challenge, verifier       atomic.Value
 	registrations, revocations          atomic.Int32
-	reject, failRevoke, badState        bool
+	reject, failRevoke, omitPKCE        bool
 }
 
 func setup(t *testing.T) *fixture {
@@ -45,6 +47,10 @@ func setup(t *testing.T) *fixture {
 		json.NewEncoder(w).Encode(map[string]any{"resource": f.base + "/mcp", "authorization_servers": []string{f.base + "/as"}})
 	})
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server/as", func(w http.ResponseWriter, r *http.Request) {
+		if f.omitPKCE {
+			json.NewEncoder(w).Encode(map[string]string{"issuer": f.server.Issuer, "authorization_endpoint": f.server.Authorization, "token_endpoint": f.server.Token})
+			return
+		}
 		json.NewEncoder(w).Encode(f.server)
 	})
 	mux.HandleFunc("POST /register", func(w http.ResponseWriter, r *http.Request) {
@@ -72,9 +78,6 @@ func setup(t *testing.T) *fixture {
 		}
 		f.challenge.Store(q.Get("code_challenge"))
 		state := q.Get("state")
-		if f.badState {
-			state += "x"
-		}
 		http.Redirect(w, r, q.Get("redirect_uri")+"?code="+f.code+"&state="+state, 302)
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
@@ -193,10 +196,73 @@ func TestFixedPortAndCancel(t *testing.T) {
 
 func TestCallbackState(t *testing.T) {
 	f := setup(t)
-	f.badState = true
 	m := &MemoryStore{}
-	if f.session(t, m).Login(t.Context(), "", Config{}, browser) != ErrCallback || m.data.Config.ClientID != "" || f.verifier.Load() != nil {
-		t.Fatal("错误 state 未拒绝")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := f.session(t, m).Login(ctx, "", Config{}, func(raw string) error {
+		u, _ := url.Parse(raw)
+		for _, query := range []string{"?state=wrong&code=x", "?error=denied"} {
+			resp, err := http.Get(u.Query().Get("redirect_uri") + query)
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 400 {
+				t.Fatal("无效 state 未返回 400")
+			}
+		}
+		return browser(raw)
+	})
+	if err != nil || m.data.AccessToken != f.access {
+		t.Fatalf("合法回调未完成登录 %v", err)
+	}
+}
+
+func TestCallbackFailure(t *testing.T) {
+	for _, suffix := range []string{"&error=access_denied", ""} {
+		f := setup(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := f.session(t, &MemoryStore{}).Login(ctx, "", Config{}, func(raw string) error {
+			u, _ := url.Parse(raw)
+			q := u.Query()
+			return browser(q.Get("redirect_uri") + "?state=" + q.Get("state") + suffix)
+		})
+		cancel()
+		if err != ErrCallback || f.verifier.Load() != nil {
+			t.Fatal("合法 state 的失败回调未终止登录")
+		}
+	}
+}
+
+type responseHook func(*http.Response)
+
+func (hook responseHook) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		hook(resp)
+	}
+	return resp, err
+}
+
+func TestResponseLimit(t *testing.T) {
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server/as", "/register", "/token"} {
+		t.Run(path, func(t *testing.T) {
+			f := setup(t)
+			m := &MemoryStore{}
+			defer func() { client.Transport = nil }()
+			client.Transport = responseHook(func(resp *http.Response) {
+				if resp.Request.URL.Path == path {
+					resp.Body = struct {
+						io.Reader
+						io.Closer
+					}{io.MultiReader(resp.Body, strings.NewReader(strings.Repeat(" ", 1<<20))), resp.Body}
+				}
+			})
+			err := f.session(t, m).Login(t.Context(), "", Config{}, browser)
+			if err == nil || !strings.Contains(err.Error(), "1 MiB") || m.data.AccessToken != "" {
+				t.Fatalf("超限响应未明确拒绝 %v", err)
+			}
+		})
 	}
 }
 
@@ -219,7 +285,7 @@ func TestRedaction(t *testing.T) {
 }
 
 func TestDiscoveryRejected(t *testing.T) {
-	for _, field := range []string{"issuer", "authorization", "token", "resource", "pkce"} {
+	for _, field := range []string{"issuer", "authorization", "token", "resource", "pkce", "missingPKCE"} {
 		t.Run(field, func(t *testing.T) {
 			f := setup(t)
 			resource := f.base + "/mcp"
@@ -232,6 +298,8 @@ func TestDiscoveryRejected(t *testing.T) {
 				f.server.Token = "http://example.invalid/"
 			case "resource":
 				resource += "/other"
+			case "missingPKCE":
+				f.omitPKCE = true
 			case "pkce":
 				f.server.Challenges = []string{"plain"}
 			}

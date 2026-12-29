@@ -136,19 +136,37 @@ type flight struct {
 
 // 常规调用传空串。收到 401 时传入该次请求使用的访问令牌。
 func (s *Session) Access(ctx context.Context, rejected string) (string, error) {
-	s.mu.Lock()
-	if p := s.pending[rejected]; p != nil {
+	var p *flight
+	for {
+		s.mu.Lock()
+		p = s.pending[rejected]
+		if p == nil {
+			p = &flight{done: make(chan struct{}), err: ErrStore}
+			s.pending[rejected] = p
+			s.mu.Unlock()
+			break
+		}
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-p.done:
-			return p.token, p.err
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			// 仅在上一位发起者取消或超时时重新竞争。每轮等待不同的请求。
+			if p.err != context.Canceled && p.err != context.DeadlineExceeded {
+				return p.token, p.err
+			}
 		}
 	}
-	p := &flight{done: make(chan struct{})}
-	s.pending[rejected] = p
-	s.mu.Unlock()
+	// 异常退出时保留初始错误，唤醒等待者并让 panic 继续传播。
+	defer func() {
+		s.mu.Lock()
+		delete(s.pending, rejected)
+		close(p.done)
+		s.mu.Unlock()
+	}()
 	p.err = s.update(ctx, func(c *Credentials) error {
 		if c.AccessToken == "" {
 			return ErrLogin
@@ -162,10 +180,6 @@ func (s *Session) Access(ctx context.Context, rejected string) (string, error) {
 		p.token = c.AccessToken
 		return nil
 	})
-	s.mu.Lock()
-	delete(s.pending, rejected)
-	close(p.done)
-	s.mu.Unlock()
 	return p.token, p.err
 }
 
@@ -175,11 +189,12 @@ func (s *Session) refresh(ctx context.Context, c *Credentials) error {
 		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {c.RefreshToken}}
 		err = s.grant(ctx, c, form)
 	}
+	// 服务端已轮换或判定授权失效，调用方取消也要完成本地写入。
 	switch err {
 	case nil:
 		return s.save(context.WithoutCancel(ctx), *c)
 	case ErrLogin:
-		if saveErr := s.save(ctx, c.signedOut()); saveErr != nil {
+		if saveErr := s.save(context.WithoutCancel(ctx), c.signedOut()); saveErr != nil {
 			return saveErr
 		}
 	}

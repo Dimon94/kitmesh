@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -54,8 +55,13 @@ func callback(ctx context.Context, l net.Listener, state, issuer string) <-chan 
 			return
 		}
 		q, err := url.ParseQuery(r.URL.RawQuery)
+		// 只有匹配本次登录的回调才能结束等待。
+		if len(q["state"]) != 1 || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		code := q.Get("code")
-		if err != nil || len(q["state"]) != 1 || q.Get("state") != state || len(q["code"]) != 1 || q.Has("error") ||
+		if err != nil || len(q["code"]) != 1 || q.Has("error") ||
 			(q.Has("iss") && (len(q["iss"]) != 1 || q.Get("iss") != issuer)) {
 			code = ""
 		}

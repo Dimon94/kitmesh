@@ -54,6 +54,19 @@ func request(ctx context.Context, method, raw, content string, body io.Reader) (
 	return req, nil
 }
 
+// 所有 OAuth JSON 响应最多 1 MiB。多读一个字节，拒绝完整 JSON 后的超限内容。
+func readResponse(body io.Reader) ([]byte, error) {
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if len(data) > limit {
+		return nil, errors.New("OAuth 响应超过 1 MiB，请检查服务器配置")
+	}
+	if err != nil {
+		return nil, ErrProtocol
+	}
+	return data, nil
+}
+
 // 响应正文、重定向地址与底层网络错误都可能包含凭据。
 func exchange(req *http.Request, out any) error {
 	resp, err := client.Do(req)
@@ -64,16 +77,26 @@ func exchange(req *http.Request, out any) error {
 		return ErrProtocol
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 200 && out == nil {
+		return nil
+	}
+	data, err := readResponse(resp.Body)
+	if err != nil {
+		if req.Context().Err() != nil {
+			return req.Context().Err()
+		}
+		return err
+	}
 	if resp.StatusCode == 400 {
 		var e struct{ Error string }
-		if json.NewDecoder(resp.Body).Decode(&e) == nil && e.Error == "invalid_grant" {
+		if json.Unmarshal(data, &e) == nil && e.Error == "invalid_grant" {
 			return ErrLogin
 		}
 	}
 	if resp.StatusCode != 200 && !(resp.StatusCode == 201 && req.Header.Get("Content-Type") == "application/json") {
 		return ErrProtocol
 	}
-	if out != nil && json.NewDecoder(resp.Body).Decode(out) != nil {
+	if out != nil && json.Unmarshal(data, out) != nil {
 		return ErrProtocol
 	}
 	return nil
@@ -101,6 +124,7 @@ func get(ctx context.Context, raw string, out any) error {
 	return exchange(req, out)
 }
 
+// MCP Authorization 2025-11-25 要求先验证 PKCE。授权服务器未声明 S256 时拒绝登录。
 // metadataURL 接受 Bearer 挑战中的 resource_metadata。缺省按资源路径发现。
 func Discover(ctx context.Context, resource, metadataURL string) (Metadata, error) {
 	u, err := endpoint(resource)
@@ -128,7 +152,7 @@ func Discover(ctx context.Context, resource, metadataURL string) (Metadata, erro
 	if err := get(ctx, wellKnown(issuer, "oauth-authorization-server"), &m); err != nil {
 		return Metadata{}, err
 	}
-	if m.Authorization == "" || m.Token == "" || m.Issuer != doc.Servers[0] || (m.Challenges != nil && !slices.Contains(m.Challenges, "S256")) {
+	if m.Authorization == "" || m.Token == "" || m.Issuer != doc.Servers[0] || !slices.Contains(m.Challenges, "S256") {
 		return Metadata{}, ErrProtocol
 	}
 	for _, raw := range []string{m.Authorization, m.Token, m.Registration, m.Revocation} {

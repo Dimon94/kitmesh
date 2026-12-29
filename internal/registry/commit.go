@@ -193,7 +193,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		}
 		migrateFrom = version
 	} else if change.exposure != nil {
-		version, err := doc.expose(*change.exposure)
+		version, err := doc.expose(*change.exposure, r.home)
 		if err == ErrNoChange {
 			return empty, r.noChange()
 		} else if err != nil {

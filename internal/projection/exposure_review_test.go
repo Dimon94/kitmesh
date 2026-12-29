@@ -344,3 +344,32 @@ func TestS8LateResidueAfterPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestS8UnclaimedLateIndex(t *testing.T) {
+	r := newExposureRig(t)
+	_, rb := r.apply(t, map[p.Host]p.ExposureLevel{p.Codex: p.Disabled, p.Claude: p.Disabled})
+	exposureVerified(t, rb)
+	if err := os.RemoveAll(string(r.x.Main.Root)); err != nil {
+		t.Fatal(err)
+	}
+	impact, err := r.projector.PreviewExposure(p.SelectionSet{Operation: p.ReleaseManaged, Items: []p.Selection{{ID: r.x.ID}}}, p.Catalog{}, r.records)
+	if err != nil || len(impact.Targets) != 0 {
+		t.Fatalf("应为零目标预览 %v %+v", err, impact)
+	}
+	entry := entryOf(r, p.Antigravity)
+	dir := filepath.Join(filepath.Dir(entry), "kitmesh-skill-index")
+	index := filepath.Join(dir, "catalog.tsv")
+	row := "demo\t" + filepath.Join(entry, "SKILL.md") + "\n"
+	testkit.Write(t, index, row)
+	file := filepath.Join(r.x.Locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	before := read(t, file)
+	scope := p.ExitScope{ID: r.x.ID, Claims: r.records.Claims, Release: true}
+	w := r.projector.Withdraw(scope)
+	_, err = r.reg.Commit(registry.FinishExit(scope, w))
+	if len(w.Failed) == 0 || w.Failed[0].Path != filepath.Join(dir, ".kitmesh-managed.json") || !strings.Contains(w.Failed[0].Reason, "归属") || err == nil || !strings.Contains(err.Error(), w.Failed[0].Path) || !strings.Contains(err.Error(), w.Failed[0].Reason) {
+		t.Errorf("未报告首项缺口 %+v %v", w, err)
+	}
+	if read(t, file) != before || read(t, index) != row {
+		t.Fatal("失联解除改动登记或未授权索引")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -212,7 +213,7 @@ func TestFinishExitS7S9(t *testing.T) {
 	claude := p.Claim{ID: id(demo), Host: p.Claude, Level: p.Indexed}
 	codex := p.Claim{ID: id(demo), Host: p.Codex, Level: p.Direct}
 	pi := p.Claim{ID: id(demo), Host: p.Pi, Level: p.Disabled, PreviousLevel: p.ManualOnly}
-	scope := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude}, Targets: []p.InstallTarget{{Path: target}}}
+	scope := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude}, Targets: []p.InstallTarget{{Claim: claude, Path: target}}}
 	r := registry.New(l)
 	load(t, r)
 	for _, c := range []struct {
@@ -232,7 +233,7 @@ func TestFinishExitS7S9(t *testing.T) {
 		checkOnlyRegistry(t, registryPath(l), raw)
 	}
 
-	commit(t, r, registry.FinishExit(scope, p.Withdrawal{Missing: []string{target}}))
+	commit(t, r, registry.FinishExit(scope, projection.New(l, "").Withdraw(scope)))
 	got := reopen(t, l)
 	if c := claimsOf(got, demo); c[p.Claude].Level != p.Disabled || c[p.Claude].PreviousLevel != p.Indexed || c[p.Codex] != codex || len(got.Managed) != 2 {
 		t.Fatalf("单宿主停用后不符 %+v", got)
@@ -241,7 +242,7 @@ func TestFinishExitS7S9(t *testing.T) {
 
 	release := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude, codex, pi}, Release: true}
 	rejected(t, r, registry.FinishExit(release, p.Withdrawal{}), "撤回结果为空")
-	commit(t, r, registry.FinishExit(release, p.Withdrawal{Missing: []string{target}}))
+	commit(t, r, registry.FinishExit(release, projection.New(l, "").Withdraw(release)))
 	got = reopen(t, l)
 	if len(claimsOf(got, demo)) != 0 || len(got.Managed) != 1 || got.Managed[0].ID != id(other) || len(got.Originals) != 2 ||
 		claimsOf(got, other)[p.Antigravity].Level != p.Indexed {
@@ -265,15 +266,17 @@ func TestFinishExitLostOriginalS8(t *testing.T) {
 	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}, Release: true}, p.Withdrawal{}), "仍有启用的宿主")
 	checkFile(t, registryPath(l), before)
 
-	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}}, p.Withdrawal{Missing: []string{"entry"}}))
+	stop := p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}}
+	commit(t, r, registry.FinishExit(stop, projection.New(l, "").Withdraw(stop)))
 	disabled := p.Claim{ID: id(other), Host: p.Antigravity, Level: p.Disabled, PreviousLevel: p.Indexed}
-	target := filepath.Join(l.Home, ".gemini", "skills", "other")
+	target := filepath.Join(l.Home, ".gemini", "config", "skills", "other")
 	before = disk(t, l)
 	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{disabled}, Release: true, Targets: []p.InstallTarget{{Path: target}}},
 		p.Withdrawal{Missing: []string{target}}), "仍有待撤产物")
 	checkFile(t, registryPath(l), before)
 
-	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{disabled}, Release: true}, p.Withdrawal{Missing: []string{target}}))
+	release := p.ExitScope{ID: id(other), Claims: []p.Claim{disabled}, Release: true}
+	commit(t, r, registry.FinishExit(release, projection.New(l, "").Withdraw(release)))
 	got := reopen(t, l)
 	if len(got.Managed) != 1 || len(claimsOf(got, other)) != 0 || len(got.Originals) != 2 {
 		t.Fatalf("失联解除后不符 %+v", got)
@@ -285,7 +288,7 @@ func TestSetExposureS6DisableNeedsExit(t *testing.T) {
 	l, demo, other, raw := exposureHome(t)
 	target := filepath.Join(l.Home, ".claude", "skills", "demo")
 	claude := p.Claim{ID: id(demo), Host: p.Claude, Level: p.Indexed}
-	stop := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude}, Targets: []p.InstallTarget{{Path: target}}}
+	stop := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude}, Targets: []p.InstallTarget{{Claim: claude, Path: target}}}
 	r := registry.New(l)
 	before := load(t, r)
 	rejected(t, r, registry.FinishExit(stop, p.Withdrawal{NotRun: []string{target}}), "撤回未完成")
@@ -299,7 +302,7 @@ func TestSetExposureS6DisableNeedsExit(t *testing.T) {
 		t.Fatalf("被拒后重开不是原档 %+v", got.Claims)
 	}
 
-	commit(t, r, registry.FinishExit(stop, p.Withdrawal{Removed: []string{target}}))
+	commit(t, r, registry.FinishExit(stop, projection.New(l, "").Withdraw(stop)))
 	commit(t, r, registry.SetExposure([]p.Claim{{ID: id(demo), Host: p.Codex, Level: p.Indexed}}))
 	c := claimsOf(reopen(t, l), demo)
 	if c[p.Claude].Level != p.Disabled || c[p.Claude].PreviousLevel != p.Indexed || c[p.Codex].Level != p.Indexed || c[p.Pi].PreviousLevel != p.ManualOnly {
@@ -318,7 +321,8 @@ func TestSetExposureS5Restore(t *testing.T) {
 		{ID: id(other), Host: p.Antigravity, Level: p.Direct},
 	} {
 		commit(t, r, registry.SetExposure([]p.Claim{c}))
-		commit(t, r, registry.FinishExit(p.ExitScope{ID: c.ID, Claims: []p.Claim{c}}, p.Withdrawal{Missing: []string{"entry"}}))
+		stop := p.ExitScope{ID: c.ID, Claims: []p.Claim{c}}
+		commit(t, r, registry.FinishExit(stop, projection.New(l, "").Withdraw(stop)))
 	}
 	commit(t, r, registry.SetExposure([]p.Claim{
 		{ID: id(demo), Host: p.Claude}, {ID: id(demo), Host: p.Codex}, {ID: id(demo), Host: p.Pi}, {ID: id(other), Host: p.Antigravity},
@@ -354,7 +358,7 @@ func TestFinishExitHandoffS8(t *testing.T) {
 	testkit.Write(t, registryPath(l), raw)
 	r := registry.New(l)
 	before := load(t, r)
-	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(demo), Claims: claimSlice(before, demo), Release: true}, p.Withdrawal{Missing: []string{"entry"}}), "待交接")
+	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(demo), Claims: claimSlice(before, demo), Release: true}, p.Withdrawal{}), "待交接")
 	checkOnlyRegistry(t, registryPath(l), raw)
 }
 
@@ -366,4 +370,27 @@ func claimSlice(records p.Records, dir string) []p.Claim {
 		}
 	}
 	return out
+}
+
+func TestFinishExitSlotCoverage(t *testing.T) {
+	for _, name := range []string{"wrongHost", "partial"} {
+		t.Run(name, func(t *testing.T) {
+			l, demo, _, raw := exposureHome(t)
+			r := registry.New(l)
+			claims := claimsOf(load(t, r), demo)
+			scope := p.ExitScope{ID: id(demo), Claims: []p.Claim{claims[p.Claude]}}
+			codex := p.ExitScope{ID: id(demo), Claims: []p.Claim{claims[p.Codex]}}
+			w := projection.New(l, "").Withdraw(codex)
+			if len(w.Failed) != 0 || !reflect.DeepEqual(w.Missing, []string{filepath.Join(l.Home, ".codex/skills/demo")}) {
+				t.Fatalf("Codex 缺失回执不符 %+v", w)
+			}
+			if name == "partial" {
+				scope.Claims = append(scope.Claims, claims[p.Codex])
+			}
+			if _, err := r.Commit(registry.FinishExit(scope, w)); err == nil {
+				t.Error("缺少 Claude 回执仍提交成功")
+			}
+			checkOnlyRegistry(t, registryPath(l), raw)
+		})
+	}
 }

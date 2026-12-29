@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
@@ -53,7 +54,7 @@ func FinishExit(approved p.ExitScope, result p.Withdrawal) Change {
 }
 
 // expose 在需要 v3 字段时沿用首装的升级路径，返回迁移来源版本。
-func (d *document) expose(e exposureChange) (int, error) {
+func (d *document) expose(e exposureChange, home string) (int, error) {
 	s, err := prepareInstall(d.Other)
 	if err != nil {
 		return 0, err
@@ -61,7 +62,7 @@ func (d *document) expose(e exposureChange) (int, error) {
 	var changed bool
 	switch {
 	case e.exit != nil:
-		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots)
+		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots, home)
 	case e.claims != nil:
 		changed, err = s.setClaims(e.claims, false)
 	case e.projects != nil:
@@ -268,7 +269,7 @@ func (s *installRecords) setMode(host p.Host, mode p.IndexMode) (bool, error) {
 	return true, err
 }
 
-func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value) (bool, error) {
+func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value, home string) (bool, error) {
 	id := scope.ID
 	if scope.Scope.Workspace != "" {
 		return false, fmt.Errorf("%s 是项目范围。请在项目设置中调整。", scope.Scope.Workspace)
@@ -318,36 +319,37 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		approved[slot] = true
 		disabled = disabled && c.Level == p.Disabled
 	}
-	// 零值不表示撤回已执行：至少要有一项按实物核实的移除或缺失。
-	empty := len(w.Removed)+len(w.Missing) == 0
-	if !scope.Release {
+	if scope.Release {
 		switch {
-		case len(approved) == 0:
-			return false, errors.New("没有选中要停用的宿主。请重新预览后确认。")
-		case empty:
-			return false, fmt.Errorf("%s 的撤回结果为空，未核实宿主入口。请重查后重新选择。", id.Source)
+		case len(approved) != len(owned):
+			return false, fmt.Errorf("解除须包含 %s 的全部宿主主张。请重新预览后确认。", id.Source)
+		case managed.Handoff != nil:
+			return false, fmt.Errorf("%s 有待交接的分发记录。请先完成交接后再解除。", id.Source)
 		}
+		if _, err := os.Lstat(string(managed.CheckoutRoot)); errors.Is(err, os.ErrNotExist) {
+			if err := lostRelease(managed.CheckoutRoot, len(owned), disabled, len(scope.Targets), roots); err != nil {
+				return false, err
+			}
+		} else if err != nil {
+			return false, fmt.Errorf("无法核实原件 %s。请检查权限后重新预览。%w", managed.CheckoutRoot, err)
+		}
+	} else if len(approved) == 0 {
+		return false, errors.New("没有选中要停用的宿主。请重新预览后确认。")
+	}
+	if len(done) == 0 {
+		return false, fmt.Errorf("%s 的撤回结果为空，未核实宿主入口。请重查后重新选择。", id.Source)
+	}
+	for _, entry := range scope.Entries(discovery.Roots(home), managed.Slug) {
+		if !slices.Contains(w.Verified, entry) || !slices.Contains(done, entry.Path) {
+			return false, fmt.Errorf("%s 的撤回结果未核实。登记保持原状，请重查后重新选择。", entry.Path)
+		}
+	}
+	if !scope.Release {
 		claims := slices.Clone(scope.Claims)
 		for i := range claims {
 			claims[i].Level = p.Disabled
 		}
 		return s.setClaims(claims, true)
-	}
-	switch {
-	case len(approved) != len(owned):
-		return false, fmt.Errorf("解除须包含 %s 的全部宿主主张。请重新预览后确认。", id.Source)
-	case managed.Handoff != nil:
-		return false, fmt.Errorf("%s 有待交接的分发记录。请先完成交接后再解除。", id.Source)
-	}
-	if _, err := os.Lstat(string(managed.CheckoutRoot)); errors.Is(err, os.ErrNotExist) {
-		if err := lostRelease(managed.CheckoutRoot, len(owned), disabled, len(scope.Targets), roots); err != nil {
-			return false, err
-		}
-	} else if err != nil {
-		return false, fmt.Errorf("无法核实原件 %s。请检查权限后重新预览。%w", managed.CheckoutRoot, err)
-	}
-	if empty {
-		return false, fmt.Errorf("%s 的撤回结果为空，未核实宿主入口。请重查后重新选择。", id.Source)
 	}
 	for _, i := range slices.Backward(owned) {
 		s.claims = slices.Delete(s.claims, i, i+1)

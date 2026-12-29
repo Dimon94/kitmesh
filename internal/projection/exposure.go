@@ -750,7 +750,7 @@ func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
 	return w
 }
 
-// recheck 在退出执行点按撤后主张重新核对所选宿主的残留，不沿用预览。
+// recheck 在退出执行点按撤后主张核对残留，解除时覆盖所有宿主，不沿用预览。
 // 未列入确认范围的入口、索引行或规则，或核对失败，都记为失败并写明位置与原因；只读，不补撤。
 func (s *Projection) recheck(w *p.Withdrawal, approved p.ExitScope, after p.Records) {
 	m, owned := managed(after, approved.ID)
@@ -762,10 +762,8 @@ func (s *Projection) recheck(w *p.Withdrawal, approved p.ExitScope, after p.Reco
 	if !found {
 		o = p.Original{RegisteredRoot: p.RegisteredRoot{Path: p.CanonicalPath(filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir)))}}
 	}
-	for _, c := range after.Claims {
-		if c.ID != approved.ID || !slices.ContainsFunc(approved.Claims, func(a p.Claim) bool { return a.Host == c.Host }) {
-			continue
-		}
+	for _, entry := range approved.Entries(discovery.Roots(s.locations.Home), m.DirectorySlug) {
+		c := p.Claim{ID: entry.ID, Host: entry.Host, Level: p.Disabled}
 		t, residue, issue := s.releaseTarget(c, o, m, after)
 		switch {
 		case issue != nil:
@@ -776,8 +774,11 @@ func (s *Projection) recheck(w *p.Withdrawal, approved p.ExitScope, after p.Reco
 			w.Failed = append(w.Failed, p.Issue{Path: t.IndexPath, Reason: "撤回后索引行仍在，未列入本次确认。请重新预览后确认。"})
 		case residue:
 			w.Failed = append(w.Failed, p.Issue{Path: t.Path, Reason: "撤回后入口仍在，未列入本次确认。请重新预览后确认。"})
-		case !slices.Contains(w.Removed, t.Path) && !slices.Contains(w.Missing, t.Path):
-			w.Missing = append(w.Missing, t.Path)
+		default:
+			w.Verified = append(w.Verified, entry)
+			if !slices.Contains(w.Removed, t.Path) && !slices.Contains(w.Missing, t.Path) {
+				w.Missing = append(w.Missing, t.Path)
+			}
 		}
 	}
 }

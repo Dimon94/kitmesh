@@ -1,6 +1,10 @@
 package personal
 
-import "time"
+import (
+	"path/filepath"
+	"slices"
+	"time"
+)
 
 // M06 跨票调用约定。Change、PreviewID 与 Report 由 Registry、App 和报表各自定义。
 type PreviewExposure func(selection SelectionSet, catalog Catalog, records Records) (Impact, error)
@@ -116,8 +120,31 @@ type ExitScope struct {
 	Preserved []Reach
 }
 
-// 只有 Failed 与 NotRun 都为空，撤回才算完成。零值不表示成功。
+// WithdrawalEntry 将核实过的个人入口绑定到技能和宿主。
+type WithdrawalEntry struct {
+	ID   SkillID
+	Host Host
+	Path string
+}
+
+// Entries 列出必须核实的专属入口。解除覆盖全部宿主，未选中的位置只读。
+func (s ExitScope) Entries(roots PersonalRoots, slug string) []WithdrawalEntry {
+	var entries []WithdrawalEntry
+	for _, root := range roots {
+		if len(root.Hosts) != 1 {
+			continue
+		}
+		host := root.Hosts[0]
+		if s.Release || slices.ContainsFunc(s.Claims, func(c Claim) bool { return c.Host == host }) {
+			entries = append(entries, WithdrawalEntry{ID: s.ID, Host: host, Path: filepath.Join(root.Path, slug)})
+		}
+	}
+	return entries
+}
+
+// 只有逐槽核实且 Failed 与 NotRun 都为空，撤回才算完成。
 type Withdrawal struct {
+	Verified                    []WithdrawalEntry
 	Removed, Preserved, Missing []string
 	Failed                      []Issue
 	NotRun                      []string

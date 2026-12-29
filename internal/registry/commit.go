@@ -22,6 +22,7 @@ type Change struct {
 	observation *personal.Observation
 	mapping     *mappingChange
 	originals   *[]personal.Registration
+	exposure    *exposureChange
 }
 
 // AddProject 接受 discovery.ProjectRoot 核准的目录。
@@ -189,6 +190,14 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 				return empty, err
 			}
 			return r.decode(r.known, support)
+		}
+		migrateFrom = version
+	} else if change.exposure != nil {
+		version, err := doc.expose(*change.exposure)
+		if err == ErrNoChange {
+			return empty, r.noChange()
+		} else if err != nil {
+			return empty, err
 		}
 		migrateFrom = version
 	} else if err := doc.apply(change, support); err != nil {

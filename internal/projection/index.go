@@ -213,7 +213,9 @@ func encodeRows(rows map[string]indexRow, mode string) ([]byte, error) {
 	for _, row := range rows {
 		ordered = append(ordered, row)
 	}
-	slices.SortFunc(ordered, func(a, b indexRow) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortFunc(ordered, func(a, b indexRow) int {
+		return cmp.Or(cmp.Compare(filepath.Base(filepath.Dir(a.Path)), filepath.Base(filepath.Dir(b.Path))), cmp.Compare(a.Path, b.Path))
+	})
 	if mode == cliMode {
 		return json.Marshal(ordered)
 	}
@@ -248,7 +250,7 @@ func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
 		return marker{}, invalid
 	}
 	data, err := readRegular(policy)
-	if err != nil || string(data) != "policy:\n  allow_implicit_invocation: false\n" ||
+	if err != nil || string(data) != isolationPolicy ||
 		!strings.Contains(strings.SplitN(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n---", 2)[0], "disable-model-invocation: true") {
 		return marker{}, invalid
 	}

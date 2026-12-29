@@ -1,0 +1,200 @@
+package projection
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Dimon94/kitmesh/internal/loadreport"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
+)
+
+var _ p.InspectIndex = (*Projection)(nil).InspectIndex
+
+// suggestCLIAbove 是静态表超过后才提示改用查询的行数。只提示，不自动切换。
+const suggestCLIAbove = 50
+
+// InspectIndex 只读所选宿主的个人索引。按需主张来自同一配置目录的已提交登记。
+func (s *Projection) InspectIndex(host p.Host, selected p.IndexMode) p.IndexHealth {
+	records, err := registry.New(s.locations).Load()
+	if err != nil {
+		return p.IndexHealth{Host: host, Selected: selected, State: p.IndexFailed,
+			Issues: []p.Issue{issue(s.locations.ConfigDir, err)}}
+	}
+	return s.inspectIndex(host, selected, records)
+}
+
+// indexed 返回该宿主已提交的按需主张和对应受管记录，按目录名排序。
+func indexed(records p.Records, host p.Host) []p.ManagedSkill {
+	var out []p.ManagedSkill
+	for _, claim := range records.Claims {
+		if claim.Host != host || claim.Level != p.Indexed {
+			continue
+		}
+		if m, ok := managed(records, claim.ID); ok {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b p.ManagedSkill) int { return cmp.Compare(a.DirectorySlug, b.DirectorySlug) })
+	return out
+}
+
+func (s *Projection) indexTarget(host p.Host, mode p.IndexMode) (p.InstallTarget, error) {
+	root := s.hostRoot(host)
+	if root == s.locations.Home {
+		return p.InstallTarget{}, blocked(root, "无法确定该宿主的个人专属根。请选择已知宿主。")
+	}
+	profile := p.Profile{Host: host, Root: root}
+	if host == p.Antigravity {
+		profile.RulePath = filepath.Join(s.locations.Home, ".gemini/GEMINI.md")
+	}
+	return choice(p.Claim{Host: host, Level: p.Indexed}, p.Original{}, "", indexName, profile, string(mode)), nil
+}
+
+// entryMode 识别受管入口正文所属模式。修改过的正文返回空串。
+func entryMode(body []byte) (p.IndexMode, bool) {
+	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
+		for _, previous := range []bool{false, true} {
+			if bytes.Equal(body, indexEntry(string(mode), previous)) {
+				return mode, previous
+			}
+		}
+	}
+	return "", false
+}
+
+func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.Records) p.IndexHealth {
+	h := p.IndexHealth{Host: host, Selected: selected, Command: p.NotApplicable}
+	failed := func(path string, err error) p.IndexHealth {
+		h.Issues = append(h.Issues, issue(path, err))
+		h.State = cmp.Or(h.State, p.IndexFailed)
+		return h
+	}
+	t, err := s.indexTarget(host, selected)
+	if err != nil {
+		return failed(s.locations.Home, err)
+	}
+	want := indexed(records, host)
+	exists, err := directory(t.IndexPath)
+	if err != nil {
+		return failed(t.IndexPath, err)
+	}
+	if !exists {
+		if len(want) == 0 {
+			h.State, h.Rows, h.FirstTurn, h.OnDemand = p.IndexNotGenerated, p.Count{Known: true}, p.Count{Known: true}, p.Count{Known: true}
+			return h
+		}
+		h.State = p.IndexUnavailable
+		return failed(t.IndexPath, blocked(t.IndexPath, "已有按需技能，但索引目录缺失。请修复索引。"))
+	}
+	ownerFile := filepath.Join(t.IndexPath, markerName)
+	if got, err := readMarker(ownerFile); err != nil || got != indexOwner(host) {
+		return failed(ownerFile, blocked(ownerFile, "无法核实该索引的宿主及归属。请保留现有内容，移走占位或恢复原标记。"))
+	}
+	var present []p.IndexMode
+	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
+		file, _ := dataFiles(string(mode))
+		if _, err := os.Lstat(filepath.Join(t.IndexPath, file)); !errors.Is(err, os.ErrNotExist) {
+			present = append(present, mode)
+		}
+	}
+	switch len(present) {
+	case 0:
+		file, _ := dataFiles(string(selected))
+		return failed(filepath.Join(t.IndexPath, file), blocked(filepath.Join(t.IndexPath, file), "索引缺少数据文件。请修复索引。"))
+	case 2:
+		h.State = p.IndexMismatch
+		return failed(t.IndexPath, blocked(t.IndexPath, "索引目录同时有两种模式的数据。请修复或明确切换模式。"))
+	}
+	h.Actual = present[0]
+	entry := filepath.Join(t.IndexPath, "SKILL.md")
+	body, err := readRegular(entry)
+	if err != nil {
+		return failed(entry, err)
+	}
+	mode, previous := entryMode(body)
+	if mode != h.Actual {
+		return failed(entry, blocked(entry, "索引正文已修改或与数据模式不符。请修复索引。"))
+	}
+	description := indexDescription
+	if previous {
+		description = "在当前宿主按需查找由 KitMesh 管理的技能。"
+	}
+	h.FirstTurn = p.Count{Value: loadreport.StartupTokens(indexName, description), Known: true}
+	disk := indexDisk{rows: make(map[string]indexRow)}
+	file, _ := dataFiles(string(h.Actual))
+	disk.file = filepath.Join(t.IndexPath, file)
+	if disk.data, err = readRegular(disk.file); err == nil {
+		err = decodeRows(&disk, string(h.Actual))
+	}
+	if err != nil {
+		return failed(disk.file, err)
+	}
+	h.Rows = p.Count{Value: len(disk.rows), Known: true}
+	h.SuggestCLI = h.Actual == p.StaticIndex && len(disk.rows) > suggestCLIAbove
+	t.IndexMode = string(h.Actual)
+	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {
+		if _, err := indexRowOwner(disk.rows[path], t); err != nil {
+			h.Issues = append(h.Issues, issue(path, err))
+		}
+	}
+	for _, m := range want {
+		path := filepath.Join(filepath.Dir(t.IndexPath), m.DirectorySlug, "SKILL.md")
+		if _, ok := disk.rows[path]; !ok {
+			h.Issues = append(h.Issues, issue(path, blocked(path, "按需技能缺少索引行。请修复索引。")))
+		}
+	}
+	if h.Actual == p.CLIIndex {
+		h.Command = p.Verified
+		if err := s.searchLink(t.IndexPath); err != nil {
+			h.Command = p.VerificationFailed
+			h.Issues = append(h.Issues, issue(filepath.Join(t.IndexPath, "search"), err))
+		} else {
+			h.OnDemand = p.Count{Value: loadreport.StartupTokens(string(body), longestFive(disk.rows)), Known: true}
+		}
+	} else {
+		h.OnDemand = p.Count{Value: loadreport.StartupTokens(string(body), string(disk.data)), Known: true}
+	}
+	switch {
+	case len(h.Issues) != 0:
+		h.State = p.IndexFailed
+	case h.Actual != selected:
+		h.State = p.IndexMismatch
+		h.Issues = append(h.Issues, p.Issue{Path: t.IndexPath, Reason: "盘面索引模式与所选模式不一致。请修复索引或明确切回原模式。"})
+	default:
+		h.State = p.IndexHealthy
+		if t.RulePath != "" && len(want) != 0 {
+			if err := inspectRule(t); err != nil {
+				h.Issues = append(h.Issues, issue(t.RulePath, err))
+			}
+		}
+	}
+	return h
+}
+
+// searchLink 核对索引目录的 search 链接指向可执行的应用内查询工具。
+func (s *Projection) searchLink(dir string) error {
+	link := filepath.Join(dir, "search")
+	info, err := os.Stat(s.search)
+	if !filepath.IsAbs(s.search) || err != nil || !searchExecutable(info, s.search) {
+		return blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
+	}
+	missing, err := artifact{path: link, link: s.search}.missing()
+	if err == nil && missing {
+		err = blocked(link, "索引缺少查询链接。请修复索引。")
+	}
+	return err
+}
+
+// longestFive 是 CLI 查询最多返回的五条路径，按最长估算按需开销。
+func longestFive(rows map[string]indexRow) string {
+	paths := slices.Collect(maps.Keys(rows))
+	slices.SortFunc(paths, func(a, b string) int { return cmp.Compare(len([]rune(b)), len([]rune(a))) })
+	return strings.Join(paths[:min(5, len(paths))], "\n")
+}

@@ -146,3 +146,37 @@
 - repo://internal/app/app.go 的 `refresh` 将同一取消信号传给 `ScanProjectsContext`、`ScanContext`、`ReadEvidenceContext` 和检出检查。Discovery 与 Identity 共用 `git.CommandContext`。退出时回收正在读取配置或历史的进程，停止调度下一根。来源预览与确认安装同样把本轮 ctx 交给 `ScanSourceContext`、`ScanLocalSourceContext`、`ScanContext` 和 Projection 的 `PreviewInstallationContext`、`InstallContext`。repo://internal/app/preview_unix_test.go 的 `TestTerminateReapsPreviewSourceScan` 核对退出回收预览扫描的 Git 父子进程。被取消的扫描记一条问题，不报 `Complete`。`InstallContext` 在写入每个目标前检查取消，已取消的目标记失败且不写入口和索引；`PreviewInstallationContext` 取消时返回错误。repo://internal/projection/install_scope_test.go 的 `TestCanceledInstallWritesNothing` 与 repo://internal/app/install_cancel_test.go 的 `TestReopenAfterCanceledInstall` 核对不写入和重开后重装。
 - repo://cmd/kitmesh/main.go 通过同一窗口的显示、隐藏与关闭事件通知 App。常驻关窗用 `WindowClosed` 保留进度。实际退出由唯一的 `OnWillQuit` 调用 `TerminateInFlight`，取消并等待 Git 回收。实际退出也取消在读来源，等待本会话暂存释放，保留已落位检出。后台投递与释放不等 UI 回调。
 - repo://cmd/kitmesh/check.go 显示目录结果和恢复动作。repo://internal/app/check_test.go 核对开窗、同源多根、项目交错和副本。repo://internal/app/check_unix_test.go 读取真实传输进程。repo://script/verify_desktop.py 使用隔离的本地上游，核对搜索、检查、收起摘要、原文、关窗以及引用与文件。
+
+## 按 M06 场景定位档位、索引与用量入口
+
+#250 在 repo://internal/personal/exposure.go 定义共享值和调用签名，并为 `Impact` 增加 `Scope`、`Operation` 与 `Skipped`。Change、`PreviewID` 与报表类型由 Registry、App 和读模型各自定义，以泛型参数接入。运行 `go test -v ./internal/personal ./internal/testkit -run Exposure`，由 repo://internal/personal/exposure_test.go 核对签名与零值，由 repo://internal/testkit/exposure_test.go 经 `registry.New`、`Commit(RegisterOriginals)`、`projection.New(locations, helper)`、`PreviewInstallation`、`Install` 与 `InspectInstallation` 装入样本并读回。
+
+- 范围用 `SurfaceScope`。`Workspace == ""` 为个人，项目设置不影响个人同名技能。物理目标用 `Location`，按行、实际根、目录和文件身份区分，名称不能代选。
+- `SelectionSet.Items` 逐项授权。`Unselected` 表示本批不处理，与 `Disabled` 不同。`IndexMode` 取 `StaticIndex`（`catalog`）或 `CLIIndex`（`cliTop5`），与 `Records.IndexModes` 的字符串一致。`IndexHealth` 分列偏好 `Selected` 与盘面 `Actual`。`Count.Known` 为假时显示 Unknown。
+- `Reach` 分列实际读者 `ReachReader` 与版本候选 `ReachCandidate`，候选不授予控制。`Readback` 的入口、索引和规则三项独立。`Impact.Skipped` 与 `Withdrawal.Failed`、`NotRun` 列出可定位的排除、失败和未执行项。只有后两项都为空，撤回才算完成。
+- `SessionObservation` 只存证据位置。首轮可见、按需发现、原生点名三个维度各用独立会话，`Verdict` 零值为 Unknown。`LoadSnapshot` 存估算值，`StartupRecord` 只存宿主和时间。
+- repo://internal/testkit/exposure.go 的 `NewExposure(t)` 在登记目录 `Sources` 下建同一身份的两份工作树（`Main`、`Linked`），另建同库 `shared` 技能的共享入口 `Shared`。旧登记含 Pi 停用（原为仅手动），Codex 选静态表，Claude Code 选 CLI。`Helper` 由 `SkillSearch(t, dir)` 编译 repo://cmd/skill-search/main.go，`Sessions` 给出三维度与一份错目标样本。PATH 只含四个假宿主与 Git，不启动真实宿主。Projection 会阻断共享入口已提供的同一技能，样本因此让共享入口指向另一技能。
+
+- repo://internal/hostprofile/support.go 持有唯一宿主能力表。`Support(profile, scope)` 个人给完整四档，项目 Pi 四档、Codex 只有常驻和停用，Claude Code 与 Antigravity 返回空档位和限制原因。Registry 解码项目主张也调用它。`Readers(profile, entry)` 只回答本宿主是否读取该入口，汇总各 Profile 得到共享入口的全部读者；项目入口只是候选。`NativeCommand(host, name)` 只给复核提示。`InstallOptions` 另报命令位置存在但无执行权限的宿主。运行 `go test -v ./internal/hostprofile -run 'Readers|Support|InstallOptions'`。
+- repo://internal/registry/exposure.go 经同一 `Commit` 提交 `SetExposure`、`SetProjectExposure`、`SetIndexMode` 与 `FinishExit`。个人档位只改已接管技能的所选槽，停用记下上次启用档。项目档位按 `Support` 拒绝，常驻自动即撤掉例外。退出只接受 `Failed`、`NotRun` 为空且目标均已移除或缺失的结果，解除保留原件登记；原件失联时须锚点唯一、全部停用且无待撤产物。同值返回 `ErrNoChange`，v1/v2 首次写入 v3 字段时保留一份迁移前原字节。运行 `go test -v ./internal/registry -run 'Exposure|IndexMode|FinishExit'`。
+- repo://internal/projection/project.go 的 `ApplyProject(approved, current)` 按 ADR 0014 调和项目档位，只写用户目录与应用支持目录，不写项目。`Scope` 给项目和宿主，`Target.Path` 为项目技能规范目录，`Claim.Level` 为目标档位。宿主配置跨项目共用，故以 `current.ProjectClaims` 叠加本批得出完整期望。任一目标不在 `Support` 内则整批拒绝、零写入。Pi 写用户级扩展 `extensions/kitmesh-project-skills/index.ts`、`kitmesh-project-skills.json`，仅为含 indexed 技能的项目在 `com.dimon.kitmesh/project-indexes/pi/<hash>/` 写静态索引并清除失效索引。Codex 按 SKILL.md 绝对路径合并 `config.toml` 的 `[[skills.config]]`，恢复常驻只删内容未改的自有段，用户段只改 `enabled`；首写留单槽备份或缺失标记，替换前复核原字节，链接或漂移即拒写。逐目标从磁盘重新读回，调用方仅在全部读回无 Issues 时经 `SetProjectExposure` 与 `Commit` 保存。运行 `go test -v ./internal/projection -run ApplyProject`。
+
+| 场景 | 公开入口 |
+| --- | --- |
+| S1–S3 | `Open`、`Search`、`InspectSurface`、`Model`、`Available`、`PreviewExposure`、`InspectInstallation`、`Load` |
+| S4–S6 | `ConfirmExposure`、`SetExposure` 经 `Commit`、`Reconcile`、`InspectInstallation`、两宿主索引与入口 |
+| S7–S9 | 退出预览、`Withdraw`、`FinishExit` 经 `Commit`、`Load`、原件、规则、索引与重开 |
+| S10–S12 | `Support`、`SetProjectExposure` 经 `Commit`、`ApplyProject`、项目配置与 `git status --porcelain` |
+| S13–S15 | `InspectIndex`、`SetIndexMode` 经 `Commit`、`Reconcile`、索引目录 `./search` 的两流与退出码 |
+| S16 | 同一 `Commit`、`Load`、旧版解码与宿主目录 |
+| S17–S20 | `Surface`、`ReviewSession`、`Model`，S18、S19 另由真实宿主新会话提交 `SessionObservation` |
+| S21–S22 | `Available`、`Reconcile`、`InspectInstallation`、正式窗口脚本与 Git |
+| S23–S28 | `RefreshLoadReport`、`MakeLoadReport`、`Startups`、`StartupTokens`、`LoadHistory.Load`、`Append` 与 `Model` |
+
+- repo://internal/projection/index_health.go 的 `InspectIndex(host, selected)` 只读登记和该宿主专属根的 `kitmesh-skill-index`，不写文件。缺目录时，无按需主张为零行未生成，有主张为不可用。外来标记、正文改动、双数据文件、无法归属的行和查询链接错误都分别报告。损坏数据的行数为 Unknown。缺查询链接时保留行数和首轮估算，按需开销为 Unknown。静态表超过 50 行只给出 `SuggestCLI`，不自动切换。估算复用 `loadreport.StartupTokens`。
+- repo://internal/projection/index_sync.go 的 `SyncIndex(host, committed)` 只接收提交成功后的 Records，按 `IndexModes[host]` 生成、切换或修复该宿主索引，缺省为静态表。只有按需技能各占一行，按目录名排序，其他宿主不变。零行时只删受管文件和空目录，Antigravity 先撤回 repo://internal/projection/rule.go 的受管段。`removeRule` 原地改写，保留段外字节和文件元数据。遇外来占位、无法归属的行、目录里的其他内容、规则段冲突、硬链接或读取中变化时，整处保留并报错。CLI 模式不修改应用内查询工具的权限，工具不可执行时直接失败。
+- repo://internal/projection/exposure.go 的 `PreviewExposure` 只读个人范围，项目范围交项目调和。逐项核对目录行、受管身份、所选原件与检出、`Support` 档位、共享读者和同批重复目标，不合格项进 `Skipped`。停用时若共享入口仍供该宿主读取则排除。`Reconcile` 只接受与磁盘登记一致的 Records，复核目标、读者和待写产物后：按需目标先写入口，再逐宿主交 `SyncIndex`；常驻、仅手动与停用须等该宿主索引行撤回后才改档或删除入口。改档只换正文、标记与隔离策略。确认时复核读者（含停用），并按磁盘重算入口待写内容，与 Impact 自带的 `Work.EntryDigest` 比对，不一致即零写入并要求重新预览，不依赖 Projection 实例。摘要与写出共用 `planEntry` 产出的同一份待写清单，覆盖相对路径、生成文件字节、待删项、每个链接的指向，以及链接所指原件项的类型、可执行位、文件字节摘要或其自身链接目标；指向目录的链接只记指向，不追踪目录内后续变化。已接受残留：确认时复核与写入之间的极短窗口内，同一用户的其他程序改动原件不保证被发现，不加锁、快照或监听。复核失败的目标按磁盘保留旧索引行，索引同步失败时依赖撤行的入口不写并附同步错误。解除预览按宿主检查规则：撤后再无按需消费者时，残留或不明的规则列为待撤目标，已确认全缺的项单独列入 `Skipped`。`Withdraw` 首次写入前核对主张仍与确认一致，否则全部记为未执行；随后逐宿主先按撤后主张重建索引并在末位消费者时撤规则，再删入口；入口含外来内容即失败，同宿主余下入口记为未执行。索引模式切换与修复的预览同样带出共享读者与写入摘要，确认时复核。运行 `go test -v ./internal/projection -run 'TestS5S12S14|TestS3S4S16|TestS7S9|TestS6|TestS7S12|TestS8Lost|TestS13S15Preview|TestS4Preserves|TestS9StaleExit|TestS15FailedSync|TestS6ConfirmBinds'`。
+- repo://internal/projection/antigravity_request.go 的 `ObserveAntigravityRequest(path)` 借 `sqlite3` 以只读不可变方式读取最近一条含完整技能段的请求。请求时间、个人指引是否进入、索引列出或裁剪分列报告，不返回正文。库有 `-wal`/`-shm`、读取中变化或格式无法识别时为 Unknown，并附原因。
+- 运行 `go test -v ./internal/projection -run 'S5S13|S13Suggests|S15|S12S7|S12Antigravity|S20'`。repo://internal/projection/index_sync_test.go 在索引目录运行真实 `./search`，核对退出码 0、1、2、诊断零写、修复与撤回。repo://internal/projection/antigravity_request_test.go 用 `sqlite3` 生成合成会话库。
+- repo://internal/loadreport/history.go 的 `NewHistory(locations)` 唯一维护配置目录下 `com.dimon.kitmesh/load-history.json`，沿用旧版 JSON 数组与 UTC 整秒时间。`Append` 跳过与该宿主窗口内上一条相同的用法和索引估算，无新增不写文件。损坏或不可读时 `Load` 与 `Append` 都返回错误，原字节不变。是否追加空用法、登记受限时不写由调用方按已核实的登记决定。
+- repo://internal/loadreport/startups.go 的 `Startups(home, since)` 只读三种会话格式，每文件取首个合格启动时间。`StartupTokens` 按名称、换行和描述的字符数除四向上取整。repo://internal/loadreport/report.go 的 `MakeLoadReport` 按 `now` 的时区取 `FirstDay(now)` 起 30 天。运行 `go test -v ./internal/loadreport` 复跑 S23–S28 的隔离样本。

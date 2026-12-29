@@ -89,8 +89,10 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 		runSeq:    ui.NewSignal[uint64](0),
 		runRows:   map[string]run.Row{},
 	}
-	v.syncCount(initial)
 	ctrl.bind(v.reload, v.openCreate, v.leave)
+	if countOf(initial) != ctrl.Count.Peek() {
+		v.publish(func() { v.syncCount(v.current.Peek()) })
+	}
 
 	if standalone {
 		ui.Row().Style(line, s.NoShrink(true)).Children(func() {
@@ -133,12 +135,18 @@ func canCreate(r *result) bool {
 	return r != nil && r.Pending == nil && (r.problem == nil || len(r.Entries) > 0)
 }
 
-func (v *screen) syncCount(r *result) {
+func countOf(r *result) int {
 	if r == nil || (r.problem != nil && len(r.Entries) == 0 && r.Pending == nil) {
-		v.ctrl.Count.Set(0)
-		return
+		return 0
 	}
-	v.ctrl.Count.Set(len(r.Entries))
+	return len(r.Entries)
+}
+
+func (v *screen) syncCount(r *result) {
+	n := countOf(r)
+	if v.ctrl.Count.Peek() != n {
+		v.ctrl.Count.Set(n)
+	}
 }
 
 func (v *screen) show(snapshot mcp.Snapshot, err error) {

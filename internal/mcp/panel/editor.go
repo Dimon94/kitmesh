@@ -24,7 +24,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 	picks := map[mcp.AgentHost]*ui.Signal[bool]{}
 	var initial definition.DraftInput = definition.FormInput{Type: "stdio"}
-	mode := ui.NewSignal(0)
+	initialMode := 0
 	if editing {
 		var err error
 		initial, err = definition.Render(server.Definition, definition.Form)
@@ -35,9 +35,10 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 				ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
 				return
 			}
-			mode.Set(1)
+			initialMode = 1
 		}
 	}
+	mode := ui.NewSignal(initialMode)
 	input := ui.NewSignalFunc(initial, nil)
 	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
 	enabledSig := ui.NewSignal(server.Enabled)

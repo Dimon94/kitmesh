@@ -606,3 +606,31 @@ func TestStandaloneToolbarKeepsCreateDisabledDuringPending(t *testing.T) {
 		t.Fatal("待办态 mcp-create 按钮应处于禁用状态")
 	}
 }
+
+func TestViewWithNoSignalWriteDuringBuild(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	other := library.New(loc, projection.New(loc))
+	if _, err := other.Save(mcp.Change{
+		Kind:  mcp.Add,
+		Draft: mcp.Draft{Input: definition.FormInput{Name: "preloaded", CommandLine: "echo ok"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := panel.NewController()
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if writes := view.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("构建期不应写入外部信号: %v", writes)
+	}
+	view.Frame()
+	if ctrl.Count.Peek() != 1 {
+		t.Fatalf("构建后 Count 应同步为 1，得到 %d", ctrl.Count.Peek())
+	}
+}

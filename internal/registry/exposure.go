@@ -31,7 +31,9 @@ type exposureChange struct {
 
 // SetExposure 只改已接管技能的所选宿主槽。停用保存上次启用档，启用时清除 previousLevel。
 // 调用方传入的 PreviousLevel 不生效，由 Registry 按原登记推导。
-func SetExposure(items []p.Claim) Change { return Change{exposure: &exposureChange{claims: append([]p.Claim{}, items...)}} }
+func SetExposure(items []p.Claim) Change {
+	return Change{exposure: &exposureChange{claims: append([]p.Claim{}, items...)}}
+}
 
 // SetProjectExposure 按规范技能路径与宿主保存项目主张。常驻自动是项目缺省，提交时撤掉该例外。
 func SetProjectExposure(items []p.ProjectClaim) Change {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,7 +26,9 @@ func TestWindowScopesAndMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var popupMotion uimotion.Spec
 	view := ui.NewTester(func() {
+		popupMotion = uimotion.Dropdown.Spec()
 		windowContent(a, loc, newWindowState(a), ui.NewSignal(false))
 	}, 860, 640)
 	defer view.Close()
@@ -57,6 +60,7 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	}
 	click(personal)
 	expect("个人 · 1 个技能", "全部项目 · 2 个技能")
+	view.Advance(popupMotion.Enter)
 	popup, ok := view.AccessByRole(ui.RolePopup, "")
 	if !ok || popup.Bounds.X != anchor.Bounds.X || popup.Bounds.Y != anchor.Bounds.Y+31 || popup.Bounds.W != 250 || popup.Bounds.H != 196 {
 		t.Fatal(anchor.Bounds, popup.Bounds)
@@ -138,7 +142,9 @@ func TestWindowScopesAndMCP(t *testing.T) {
 
 func TestDarkWindowTabs(t *testing.T) {
 	a := app.Open(testkit.New(t))
+	var slide uimotion.Spec
 	view := ui.NewTester(func() {
+		slide = uimotion.Segment.Spec()
 		setTheme()
 		toolbar(a, newWindowState(a), ui.NewSignal(false))
 	}, 860, 52)
@@ -167,6 +173,7 @@ func TestDarkWindowTabs(t *testing.T) {
 				t.Fatal(err)
 			}
 			view.Frame()
+			view.Advance(slide.Enter)
 		}
 		if got := background(label); got != want {
 			t.Fatalf("%s 选中底色 %v，全部选中底色 %v", label, got, want)

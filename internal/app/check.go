@@ -48,7 +48,7 @@ func (m SkillReadModel) LastChecked() time.Time {
 }
 
 func (m SkillReadModel) Candidates() []p.Candidate {
-	if m.Loading || m.CheckBlocked != "" {
+	if m.CheckBlocked != "" {
 		return nil
 	}
 	return eligibility.Candidates(m.Outcome, m.Catalog, m.ByRoot)
@@ -105,11 +105,14 @@ func (a *App) WindowOpened() {
 
 func (a *App) WindowClosed() {
 	a.windowOpen, a.pendingOpen = false, false
+	if r := a.model.Peek().Reader; r != nil && r.ReadingFile {
+		a.CloseReader()
+	}
 }
 
 func (a *App) checkOnOpen() {
 	m := a.model.Peek()
-	if !a.pendingOpen || m.Loading {
+	if !a.pendingOpen || m.Loading || len(m.PendingExposure) > 0 {
 		return
 	}
 	a.pendingOpen = false
@@ -137,7 +140,7 @@ func (a *App) DismissCheckSummary() {
 // CheckNow 冻结全量范围。后台只投递逐项结果，不等待窗口处理回调。
 func (a *App) CheckNow() {
 	m := a.model.Peek()
-	if !a.windowOpen || a.inFlight != nil || m.Loading || m.CheckBlocked != "" {
+	if !a.windowOpen || a.inFlight != nil || len(m.PendingExposure) > 0 || m.Loading || m.CheckBlocked != "" {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -362,4 +365,7 @@ func (a *App) TerminateInFlight() {
 	}
 	a.model.Peek().Preview.discard()
 	a.previewReads.Wait()
+	if a.exposureTail != nil {
+		<-a.exposureTail
+	}
 }

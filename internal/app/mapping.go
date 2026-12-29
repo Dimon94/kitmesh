@@ -31,7 +31,7 @@ func (a *App) RemoveMapping(path p.CanonicalPath, target p.SkillID) error {
 func (a *App) commitMapping(event audit.MappingEvent) error {
 	m := a.model.Peek()
 	path, target := event.Path, event.Target
-	if m.Loading || m.Reader != nil || m.Blocked != nil {
+	if m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil || m.Blocked != nil {
 		return fmt.Errorf("当前无法修改 %s 的来源映射。请返回技能列表后重新读取。", path)
 	}
 	change := registry.RemoveMapping(path, target)

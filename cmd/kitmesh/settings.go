@@ -32,7 +32,7 @@ func projectNotices(scan discovery.ProjectScan) {
 			ui.Text(func() string { return arrow(open.Get()) })
 			ui.Text(fmt.Sprintf("已跳过 %d 个目录", len(skipped))).Style(muted)
 		})
-		ui.Show(open, func() {
+		inlineExpansion(open, func() {
 			for _, issue := range skipped {
 				ui.Text(issue.Path+"　"+issue.Reason).Style(muted, s.BreakAll(true)).Selectable()
 			}

@@ -7,13 +7,14 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func addSourceButton(a *app.App, title, key string) {
-	pill(title, false).Key(key).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.EditSource("") })
+	pill(title, false).Key(key).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.EditSource("") })
 }
 
 func retainedRows(a *app.App, row readmodel.Entry) {
@@ -21,18 +22,21 @@ func retainedRows(a *app.App, row readmodel.Entry) {
 	for _, o := range readmodel.Retained(m.Catalog, m.Records.Originals, row.RowID) {
 		ui.Row().Style(line, s.Padding(0, 16, 12, 44)).Children(func() {
 			ui.Text(string(o.Path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
+			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
 		})
 	}
 }
 
 func sourceView(a *app.App) {
 	preview := func() *app.SourcePreview { return a.Model().Preview }
-	ui.Show(func() bool { v := preview(); return v != nil && v.Result != nil }, func() {
+	saving := waiting(func() bool { v := preview(); return v != nil && v.Saving })
+	reading := waiting(func() bool { v := preview(); return v != nil && v.Reading })
+	reviewing := waiting(func() bool { v := preview(); return v != nil && v.Reviewing })
+	ui.Show(func() bool { v := preview(); return v != nil && v.Result != nil && !saving.Get() }, func() {
 		installResults(a, ui.Untrack(preview).Result)
 	}, func() {
-		ui.Show(func() bool { v := preview(); return v != nil && v.Saving }, func() {
-			ui.Text("正在保存选择并核对安装位置…").Role(ui.RoleStatus)
+		ui.Show(func() bool { v := preview(); return saving.Get() || v != nil && v.Saving }, func() {
+			ui.Show(saving, func() { uimotion.Spinner(16, "正在保存选择并核对安装位置…") })
 		}, func() {
 			initial := ui.Untrack(preview)
 			if initial == nil {
@@ -50,12 +54,10 @@ func sourceView(a *app.App) {
 				sourceInput(a, initial.Input)
 			}
 			ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.Padding(3, 3, 24)).Children(func() {
+				ui.Show(reading, func() { uimotion.Spinner(16, "正在读取来源…") })
 				ui.DynamicOn(preview, func(v *app.SourcePreview) {
 					if v == nil {
 						return
-					}
-					if v.Reading {
-						ui.Text("正在读取来源…").Role(ui.RoleStatus).Style(muted)
 					}
 					if v.Err != nil {
 						ui.Text(v.Err.Error()).Role(ui.RoleAlert).Style(s.BreakAll(true)).Selectable()
@@ -71,7 +73,7 @@ func sourceView(a *app.App) {
 			})
 			ui.DynamicOn(preview, func(v *app.SourcePreview) {
 				if v != nil && len(v.Candidates) > 0 {
-					installAction(a, v)
+					ui.Show(reviewing, func() { uimotion.Spinner(16, "正在核对安装位置…") }, func() { installAction(a, v) })
 				}
 			})
 		})

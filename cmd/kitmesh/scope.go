@@ -9,6 +9,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -92,7 +93,7 @@ func scopePicker(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 		open.Set(!open.Peek())
 	})
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Style(s.Width(250), s.Padding(5, 4, 8), s.Radius(12), s.BorderWidth(1),
+		panel.Style(transition(uimotion.Dropdown), s.Origin(0, 0), s.Width(250), s.Padding(5, 4, 8), s.Radius(12), s.BorderWidth(1),
 			s.BorderColor(tone(s.Hex("#d9d9d9"), s.Hex("#505053"))), s.Background(tone(s.Hex("#ffffff"), s.Hex("#313134"))),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.16)}))
 		counts := scopeCounts(ui.Untrack(a.Model))

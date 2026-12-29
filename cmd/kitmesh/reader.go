@@ -6,6 +6,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -22,15 +23,18 @@ func readerDialog(a *app.App) {
 			}
 		})
 		ui.Dialog(open, func(panel ui.Element) {
-			panel.Key("reader").Label("只读阅读器").Style(s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
-			ui.Dynamic(func() {
-				readerContent(a, a.Model().Reader, func() { open.Set(false) })
+			panel.Key("reader").Label("只读阅读器").Style(transition(uimotion.Detail), s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
+			busy := waiting(func() bool { r := a.Model().Reader; return r != nil && r.ReadingFile })
+			ui.DynamicOn(func() *app.Selection { return a.Model().Reader }, func(r *app.Selection) {
+				if r != nil {
+					readerContent(a, r, busy, func() { open.Set(false) })
+				}
 			})
 		})
 	})
 }
 
-func readerContent(a *app.App, r *app.Selection, close func()) {
+func readerContent(a *app.App, r *app.Selection, busy *ui.Signal[bool], close func()) {
 	file := ui.NewSignal(r.File)
 	ui.Row().Style(line).Children(func() {
 		ui.Text(r.Name).Style(s.Grow(1), s.Basis(0), s.FontWeight(s.Bold), s.MaxLines(1))
@@ -43,18 +47,28 @@ func readerContent(a *app.App, r *app.Selection, close func()) {
 	ui.Text(r.Repository+"　·　"+r.Description).Style(muted, s.MaxLines(2))
 	ui.ScrollView().Key("body").Label("文件正文").Focusable().AutoFocus().
 		Style(s.Grow(1), s.Basis(0), s.BorderWidth(1, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 2), s.Gap(12), s.BreakAll(true)).Children(func() {
-		if r.Err != nil {
-			ui.Text(r.Err.Error()).Role(ui.RoleAlert).Selectable()
-			ui.Button("重试").Key("retry").OnClick(func() { a.Read(r.RowID, r.File) })
-			if len(r.Files) == 0 {
-				name := ui.NewSignal("")
-				ui.TextInput(name).Placeholder("输入同目录文件名，按回车打开").
-					OnSubmit(func() { a.Read(r.RowID, name.Peek()) }).Label("打开同目录文件")
+		ui.Show(busy, func() { uimotion.SkeletonBody() }, func() {
+			if r.ReadingFile {
+				return
 			}
-			return
-		}
-		document(r.Reading)
+			ui.Column().Style(transition(uimotion.Segment), s.Gap(12)).Children(func() {
+				if r.Err != nil {
+					ui.Text(r.Err.Error()).Role(ui.RoleAlert).Selectable()
+					ui.Button("重试").Key("retry").OnClick(func() { a.Read(r.RowID, r.File) })
+					if len(r.Files) == 0 {
+						name := ui.NewSignal("")
+						ui.TextInput(name).Placeholder("输入同目录文件名，按回车打开").
+							OnSubmit(func() { a.Read(r.RowID, name.Peek()) }).Label("打开同目录文件")
+					}
+					return
+				}
+				document(r.Reading)
+			})
+		})
 	})
+	if r.ReadingFile {
+		return
+	}
 	locations(r.Reading)
 	if r.Err == nil {
 		fileActions(r.Path)
@@ -91,7 +105,7 @@ func locations(r readmodel.Reading) {
 		ui.Text(func() string { return arrow(expanded.Get()) })
 		ui.Text("安装位置与来源")
 	})
-	ui.Show(expanded, func() {
+	inlineExpansion(expanded, func() {
 		ui.ScrollView().Style(s.MaxHeight(132), s.Gap(6), s.BreakAll(true), muted).Children(func() {
 			if r.ID.Source == "" {
 				ui.Text("来源不明")

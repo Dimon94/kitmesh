@@ -34,7 +34,7 @@ type Spec struct {
 func Reduced() bool { return ui.Current().Preferences().ReduceMotion }
 
 func (e Effect) Spec() Spec {
-	s := Spec{Scale: 1, EnterEase: ui.EaseOut, ExitEase: ui.EaseIn}
+	s := Spec{Scale: 1, EnterEase: ui.EaseOut, ExitEase: ui.EaseOut}
 	if Reduced() {
 		s.Enter = 100 * time.Millisecond
 		return s

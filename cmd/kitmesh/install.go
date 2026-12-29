@@ -83,7 +83,6 @@ func installChoices(a *app.App, v *app.SourcePreview) {
 func installAction(a *app.App, v *app.SourcePreview) {
 	ui.Row().Style(line, s.Padding(0, 0, 16)).Children(func() {
 		if v.Reviewing {
-			ui.Text("正在核对安装位置…").Role(ui.RoleStatus)
 			return
 		}
 		if v.Review == nil {

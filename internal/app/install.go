@@ -39,7 +39,7 @@ func Installed(r p.Readback) bool {
 // SelectInstall 的 nil 目标表示尚未决定，非 nil 空集合才是明确的仅入库。
 func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel) {
 	m := a.model.Peek()
-	if m.Loading || m.Blocked != nil || m.Preview == nil || len(m.Preview.Candidates) == 0 || m.Preview.Result != nil || a.exiting {
+	if m.Loading || len(m.PendingExposure) > 0 || m.Blocked != nil || m.Preview == nil || len(m.Preview.Candidates) == 0 || m.Preview.Result != nil || a.exiting {
 		return
 	}
 	v := *m.Preview
@@ -192,7 +192,7 @@ func (a *App) RetryInstall(index int) {
 // ConfirmInstall 在投递后台任务前消费 ID。检查与安装共享同一个运行槽。
 func (a *App) ConfirmInstall(id PreviewID) {
 	m := a.model.Peek()
-	if a.exiting || a.inFlight != nil || m.Loading || m.Blocked != nil || m.Preview == nil || m.Preview.Review == nil || m.Preview.Review.ID != id {
+	if a.exiting || a.inFlight != nil || m.Loading || len(m.PendingExposure) > 0 || m.Blocked != nil || m.Preview == nil || m.Preview.Review == nil || m.Preview.Review.ID != id {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -9,6 +9,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -63,7 +64,7 @@ func directories(m app.SkillReadModel) {
 			ui.Text("目录情况")
 			ui.Text(summary).Style(muted)
 		})
-		ui.Show(open, func() {
+		inlineExpansion(open, func() {
 			ui.Column().Style(s.Padding(0, 16, 14), s.Gap(8), s.FontSize(13), s.BreakAll(true)).Children(func() {
 				for _, issue := range m.Issues {
 					ui.Text(issue.Path + "　" + issue.Reason).Selectable()
@@ -127,21 +128,41 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 
 	edit := exposureDialog(a)
+	initialResult := ui.Untrack(a.Model).Exposure
+	ctx := ui.Current()
+	first := waiting(func() bool { m := a.Model(); return m.Loading && !m.Loaded })
+	ui.Watch(func() *app.ExposureResult { return a.Model().Exposure }, func(r, prev *app.ExposureResult) {
+		if r == nil || r == initialResult {
+			return
+		}
+		m := a.Model()
+		if state.tab.Peek() != 0 || settings.Peek() || m.Preview != nil || m.Activity != nil || m.Reader != nil {
+			t := ui.Toast{Title: "已更改技能档位", Timeout: uimotion.ToastDuration}
+			if r.Err != nil {
+				t.Title = "未能更改技能档位"
+				t.Description = r.Err.Error() + " 请核对入口后重试。"
+				t.Type = "error"
+				t.Timeout = -1
+			}
+			ctx.AddToast(t)
+		}
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
-			ui.Column().Style(s.Height(s.Fill), s.Padding(52, 24, 0), s.Gap(16)).Children(func() {
+			ui.Column().Style(transition(uimotion.Detail), s.Height(s.Fill), s.Padding(52, 24, 0), s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return a.Model().Activity != nil }, func() { historyView(a) }, func() {
 					ui.Show(settings, func() {
-						ui.Show(func() bool { return a.Model().Loading }, loading, func() { projectSettings(a, func() { settings.Set(false) }) })
+						busy := waiting(func() bool { return a.Model().Loading })
+						ui.Show(func() bool { return a.Model().Loading || busy.Get() }, func() { ui.Show(busy, loading) }, func() { projectSettings(a, func() { settings.Set(false) }) })
 					}, func() { sourceView(a) })
 				})
 			})
 		}, func() {
 			toolbar(a, state, settings)
 			ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(0, 12, 12)).Children(func() { panel.ViewWith(loc, state.ctrl) })
+				ui.Column().Style(transition(uimotion.Segment), s.Grow(1), s.Basis(0), s.Padding(0, 12, 12)).Children(func() { panel.ViewWith(loc, state.ctrl) })
 			}, func() {
-				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+				ui.Show(func() bool { return !a.Model().Loaded || first.Get() }, func() { ui.Show(first, loading) }, func() {
 					ui.Show(func() bool { return a.Model().Blocked != nil }, func() { recoveryView(a) }, func() { library(a, state, edit) })
 				})
 			})
@@ -149,7 +170,9 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 }
 
-func loading() { ui.Text("正在读取技能…").Role(ui.RoleStatus).Style(muted) }
+func loading() {
+	ui.Column().Style(s.Padding(2, 14, 0)).Children(func() { uimotion.SkeletonRows(6).Label("正在读取技能…") })
+}
 
 type segments struct {
 	labels, keys []string
@@ -167,6 +190,24 @@ func segmented(v segments) {
 		height, widths = 24, [2]int{60, 60}
 	}
 	ui.Row().Style(s.Height(height), s.Background(inset()), s.Radius(7), s.When(!v.accent, s.Padding(2), s.Gap(2))).Children(func() {
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Height(24), s.Radius(5), s.Dynamic(func() s.Attr {
+			i := v.selected()
+			x, y := float32(i*60), float32(0)
+			if !v.accent {
+				x, y = float32(2+i*(widths[0]+2)), 2
+			}
+			t := ctx.Theme()
+			bg := background()
+			if v.accent && active.Get() {
+				bg = t.Accent
+			} else if t.Dark {
+				bg = t.Text.Alpha(0.15)
+			} else if v.accent {
+				bg = t.Text.Alpha(0.17)
+			}
+			spec := uimotion.Segment.Spec()
+			return s.Of(s.Top(y), s.Left(0), s.X(x), s.Width(widths[i]), s.Background(bg), ui.Animate(&ui.Transition{Pose: true, Size: true, Animation: ui.Animation{Duration: spec.Enter, Ease: spec.EnterEase}}))
+		}))
 		for i, label := range v.labels {
 			selected := func() bool { return v.selected() == i }
 			ui.ButtonBase().Key(v.keys[i]).AccessSelected(selected).
@@ -179,16 +220,13 @@ func segmented(v segments) {
 						}
 						return s.TextColor(mutedText())
 					}
-					bg, fg := background(), text()
+					fg := text()
 					if v.accent && active.Get() {
-						bg, fg = t.Accent, t.AccentText
+						fg = t.AccentText
 					} else if t.Dark {
-						bg = t.Text.Alpha(0.15)
 						fg = s.Hex("#e3e3e3")
-					} else if v.accent {
-						bg = t.Text.Alpha(0.17)
 					}
-					return s.Of(s.Background(bg), s.TextColor(fg), s.FontWeight(s.Medium), s.When(v.accent, s.FontWeight(s.Regular)))
+					return s.Of(s.TextColor(fg), s.FontWeight(s.Medium), s.When(v.accent, s.FontWeight(s.Regular)))
 				})).Children(func() { ui.Text(label).Style(s.When(v.accent, s.FontSize(13))) })
 		}
 	})
@@ -273,20 +311,38 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 			placeholder := ui.NewMemo(func() string {
 				return fmt.Sprintf("搜索 %d 个技能", scopeCounts(a.Model()).total)
 			})
-			lookup(state.query, placeholder.Get, func() bool { return a.Model().Loading || a.Model().Blocked != nil })
+			lookup(state.query, placeholder.Get, func() bool { return !a.Model().Loaded || a.Model().Blocked != nil })
 			ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
 			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
-			ui.Show(func() bool { return a.Model().Progress != nil }, func() {
-				ui.Spinner().Style(s.Width(14), s.Height(14))
-				ui.Text(func() string { return checkMessage(a.Model()) }).Style(muted)
-			}, func() {
-				ui.ButtonBase().Label("检查更新").Key("check").Style(
-					s.Width(24), s.Height(28)).
-					Disabled(func() bool { m := a.Model(); return m.Blocked != nil || m.Loading || m.CheckBlocked != "" }).
-					OnClick(a.CheckNow).
-					Children(func() { symbol("rotate-cw", 15) })
+			refreshing := waiting(func() bool { m := a.Model(); return m.Loading && m.Loaded })
+			checking := waiting(func() bool { return a.Model().Progress != nil })
+			progress := ui.NewSignal("")
+			ui.Watch(func() string {
+				m := a.Model()
+				if m.Progress != nil {
+					return checkMessage(m)
+				}
+				return ""
+			}, func(msg, _ string) {
+				if msg != "" {
+					progress.Set(msg)
+				}
 			})
-			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
+			ui.Box().Style(s.Width(24), s.Height(28), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Show(refreshing, func() { uimotion.SpinnerIcon(15, "正在重新扫描") }, func() {
+					ui.Show(checking, func() { uimotion.SpinnerIcon(14, "正在检查更新") }, func() {
+						ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28)).
+							Disabled(func() bool {
+								m := a.Model()
+								return m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
+							}).
+							OnClick(a.CheckNow).Children(func() { symbol("rotate-cw", 15) })
+					})
+				})
+			})
+			ui.Box().DragWindow().Style(s.Grow(1), s.Basis(0), s.Height(52), s.Justify(s.Center)).Children(func() {
+				ui.Show(checking, func() { ui.Text(progress).Style(muted, s.Width(104), s.MaxWidth(s.Percent(100)), s.MaxLines(1)) })
+			})
 			ui.Show(func() bool { return len(a.Model().Candidates()) > 0 }, func() { pill("全部更新", true).Disabled(true) })
 			ui.Show(func() bool { return a.Model().Blocked == nil }, func() { addSourceButton(a, "添加", "add-source") })
 		})
@@ -296,21 +352,25 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 func library(a *app.App, state *windowState, edit editExposure) {
 	readerDialog(a)
 	checkStatus(a)
-	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
+	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(transition(uimotion.Segment), s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
 		maintenance(a)
 		currentSkill(a)
-		if m := ui.Untrack(a.Model); m.Preserved != "" {
-			ui.Text("登记已重置。原文件已保留在以下位置。").Role(ui.RoleStatus)
-			readable(m.Preserved)
-		}
-		mappingStatus(ui.Untrack(a.Model))
+		ui.Dynamic(func() {
+			m := a.Model()
+			if m.Preserved != "" {
+				ui.Text("登记已重置。原文件已保留在以下位置。").Role(ui.RoleStatus)
+				readable(m.Preserved)
+			}
+			mappingStatus(m)
+		})
 		sourceList(a, state, edit)
-		ui.Show(func() bool { return a.Model().ActiveScope() == app.Personal || a.Model().Query != "" }, func() {
-			m := ui.Untrack(a.Model)
-			if len(m.Issues) > 0 || m.Outcome != p.Complete {
+		ui.Dynamic(func() {
+			m := a.Model()
+			if m.ActiveScope() == app.Projects && m.Query == "" {
+				projectNotices(m.Projects)
+			} else if len(m.Issues) > 0 || m.Outcome != p.Complete {
 				directories(m)
 			}
 		})
-		ui.Show(func() bool { return a.Model().ActiveScope() == app.Projects && a.Model().Query == "" }, func() { projectNotices(ui.Untrack(a.Model).Projects) })
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/audit"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -16,7 +17,7 @@ import (
 func mappingPanel(a *app.App, open *ui.Signal[bool], title string, width int, content func(finish func(error))) {
 	ui.Dialog(open, func(panel ui.Element) {
 		failure := ui.NewSignal("")
-		panel.Label(title).Style(s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22))
+		panel.Label(title).Style(transition(uimotion.Dialog), s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22))
 		ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Show(func() bool { return failure.Get() != "" }, func() {
 			ui.ScrollView().Style(s.MaxHeight(300)).Children(func() {

@@ -238,7 +238,7 @@ type group struct {
 }
 
 // 只重排展示。搜索沿用 App 给出的行身份，聚合操作始终针对完整来源。
-func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
+func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelection) []*group {
 	matched := map[p.RowID]bool{}
 	for _, g := range m.Library.Groups {
 		for _, r := range g.Rows {
@@ -290,7 +290,7 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 		}
 		g.all = append(g.all, r)
 		g.update = g.update || candidates[k.ID]
-		if m.Query == "" || matched[k.RowID] {
+		if (m.Query == "" || matched[k.RowID]) && (f.source == "" || f.source == key) && f.matches(r, hosts[k.RowID], m) {
 			g.visible = append(g.visible, r)
 		}
 	}
@@ -338,23 +338,24 @@ type sourceRows struct {
 
 func sourceList(a *app.App, window *windowState, edit editExposure) {
 	type filter struct {
-		query string
-		scope windowScope
+		query     string
+		scope     windowScope
+		selection skillSelection
 	}
 	ui.DynamicOn(window.filter.Get, func(tab int) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
 			// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
-			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m)} }, func(f filter) {
-				sourceGroups(a, window, edit, f.scope, tab == 1)
+			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
+				sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
 			})
 		})
 	})
 }
 
-func sourceGroups(a *app.App, window *windowState, edit editExposure, scope windowScope, updates bool) {
+func sourceGroups(a *app.App, window *windowState, edit editExposure, scope windowScope, updates bool, selection skillSelection) {
 	data := ui.NewMemoFunc(func() sourceRows {
 		m := a.Model()
-		list := groups(m, scope, updates)
+		list := groups(m, scope, updates, selection)
 		result := sourceRows{rows: make(map[string]sourceEntry, len(list))}
 		for i, g := range list {
 			heading := ""
@@ -382,6 +383,8 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 func emptySources(a *app.App, window *windowState, updates bool) {
 	m := a.Model()
 	switch {
+	case window.skills.count() > 0:
+		emptyMessage("没有符合筛选条件的技能。")
 	case updates || m.Query != "":
 		message := "当前没有可更新的技能。"
 		if m.Query != "" {
@@ -413,7 +416,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 	var open *ui.Signal[bool]
 	if !g.local {
 		open = window.disclosure(g.key, g.project)
-		if searching && len(g.all) > 1 {
+		if (searching || ui.Untrack(window.skills.count) > 0) && len(g.all) > 1 {
 			open = ui.NewSignal(true)
 		}
 	}
@@ -428,6 +431,9 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 			first, _ := utf8.DecodeRuneInString(g.title)
 			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all)), update: g.update}
 
+			if window.skills.count() > 0 && len(g.visible) < len(g.all) {
+				header.detail = fmt.Sprintf("%d 个匹配技能", len(g.visible))
+			}
 			if g.local {
 				header.badge = "我"
 			} else {
@@ -494,6 +500,9 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					}
 					if item.project {
 						return window.projectPath(item.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
+					}
+					if window.skills.count() > 0 && len(item.visible) < len(item.all) {
+						return fmt.Sprintf("显示 %d 个，共 %d 个技能", len(item.visible), len(item.all))
 					}
 					return fmt.Sprintf("%d 个技能来自 %s", len(item.all), item.title)
 				}).Style(muted, s.Height(30), s.Padding(6, 10, 6, float32(left)), s.MaxLines(1))

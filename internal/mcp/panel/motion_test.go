@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"math"
@@ -289,7 +290,6 @@ func maxContrastInRect(img *image.RGBA, x0, y0, x1, y1 int, bg color.RGBA) float
 
 func TestSaveWaitContrast(t *testing.T) {
 	api := fixture(t)
-	api.delay = 350 * time.Millisecond
 	ctrl := NewController()
 	view := ui.NewTester(func() {
 		light, dark := *ui.LightTheme(), *ui.DarkTheme()
@@ -326,6 +326,10 @@ func TestSaveWaitContrast(t *testing.T) {
 	if err := view.Focus("保存"); err != nil {
 		t.Fatal(err)
 	}
+	// 阻住写入队列，四帧采完后再放行保存。
+	gate, release := context.WithCancel(t.Context())
+	defer release()
+	ctrl.enqueue(func() { <-gate.Done() })
 	view.Key(0, ui.KeySpace)
 	waitUntil(func() bool { return view.HasText("正在保存") })
 	if !view.Focused("保存") {
@@ -356,6 +360,9 @@ func TestSaveWaitContrast(t *testing.T) {
 		view.SetWindowActive(tc.active)
 		view.Frame()
 		img := view.Image()
+		if !view.HasText("正在保存") {
+			t.Errorf("%s: 截图时已退出保存等待态", tc.name)
+		}
 		bg := img.RGBAAt(int(btn.X)+4, int(btn.Y)+4)
 		spinnerContrast := maxContrastInRect(img, bx0, by0, midX, by1, bg)
 		textContrast := maxContrastInRect(img, midX, by0, bx1, by1, bg)
@@ -366,6 +373,7 @@ func TestSaveWaitContrast(t *testing.T) {
 			t.Errorf("%s: 切换主题/活跃态后焦点丢失", tc.name)
 		}
 	}
+	release()
 	waitUntil(func() bool { return !view.HasText("编辑方式") })
 	view.Advance(time.Second)
 	if !view.Focused("编辑 alpha") {

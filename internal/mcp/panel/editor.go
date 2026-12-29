@@ -174,6 +174,15 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		alert := ui.Text(where+f.Reason+f.Remedy).Key("mcp-error").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true), s.NoShrink(true))
 		if field, ok := editor.fields[editor.target(f)]; ok {
 			field.ErrorMessage(alert)
+			// 异步回执可能早于表单解禁。每条错误只定位一次。
+			focused := false
+			ui.Watch(saving, func(busy, _ bool) {
+				if !busy && !focused {
+					field.Focus()
+					field.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					focused = true
+				}
+			})
 		}
 	})
 

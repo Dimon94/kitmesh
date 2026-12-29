@@ -153,6 +153,20 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	if field, ok := view.AccessByRole(ui.RoleTextField, "命令"); !ok || field.Value != line {
 		t.Error("编辑回填改变了命令或参数的写法")
 	}
+	const badCommand = `echo "`
+	click("命令")
+	view.Key(ui.Cmd, ui.KeyA)
+	view.Type(badCommand)
+	click("保存")
+	const message = "命令为空或引号未闭合。请填写命令并补齐引号。"
+	waitEditorIdle(t, view, message)
+	field, ok := view.AccessByRole(ui.RoleTextField, "命令")
+	if !ok || field.Value != badCommand || !field.Invalid || !slices.Equal(field.ErrorMessage, []string{message}) || !field.Focused {
+		t.Fatalf("保存被拒后命令框 value=%q invalid=%t error=%q focused=%t", field.Value, field.Invalid, field.ErrorMessage, field.Focused)
+	}
+	view.Key(ui.Cmd, ui.KeyA)
+	view.SetClipboard(line)
+	view.Key(ui.Cmd, ui.KeyV)
 	click("名称")
 	view.Key(ui.Cmd, ui.KeyA)
 	view.Type("green")

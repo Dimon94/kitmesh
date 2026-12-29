@@ -61,6 +61,8 @@ func (db *registry) plan(c mcp.Change, added definition.Definition) (registratio
 		if !db.available(next.Server) {
 			return change, &mcp.Failure{Code: mcp.NameConflict, Field: "name", Reason: "资源库中已有同名服务器。", Remedy: "请换一个名称。"}
 		}
+	case mcp.SetServerRoute:
+		next.Server.Direct, next.Server.KeepAlive = c.Direct, c.KeepAlive
 	case mcp.Pause:
 		next.Server.Enabled = false
 	case mcp.Resume:

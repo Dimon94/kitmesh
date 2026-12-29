@@ -6,14 +6,16 @@ import (
 )
 
 type Tool struct {
-	Name, Description string
-	InputSchema       json.RawMessage
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// ToolResult 只承载本次调用的成功内容。工具错误由 CallTool 返回。
+// 路由用 ErrorResult 透传完整的 isError 结果。隔离检查仍返回 ToolError。
 type ToolResult struct {
-	Content           []json.RawMessage
-	StructuredContent json.RawMessage
+	ErrorResult       json.RawMessage   `json:"-"`
+	Content           []json.RawMessage `json:"content"`
+	StructuredContent json.RawMessage   `json:"structuredContent,omitempty"`
 }
 
 // Session 绑定一次协商后的连接。调用方在 Open 成功后负责 Close。

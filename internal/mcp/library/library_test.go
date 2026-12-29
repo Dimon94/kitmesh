@@ -201,3 +201,24 @@ func TestS11NoLaunchOrExpansion(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestM06RouteRegistration(t *testing.T) {
+	loc := isolated(t)
+	l := library.New(loc, nil)
+	initial := read(t, l).Route
+	if initial.On || initial.Telemetry || initial.Port != mcp.DefaultRoutePort || initial.Name != "kitmesh" {
+		t.Fatal(initial)
+	}
+	route := mcp.RouteSettings{On: true, Port: 12345, Name: "shared", Connected: map[mcp.AgentHost]struct{}{personal.Claude: {}}, Telemetry: true}
+	save(t, l, mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &initial, Route: route})
+	s := save(t, l, add("a", false))
+	c := action(mcp.SetServerRoute, s.Entries[0])
+	c.Direct, c.KeepAlive = true, true
+	save(t, l, c)
+	got := read(t, library.New(loc, nil))
+	if _, ok := got.Route.Connected[personal.Claude]; !ok || !got.Route.On || got.Route.Port != route.Port || got.Route.Name != route.Name || !got.Route.Telemetry || !got.Entries[0].Server.Direct || !got.Entries[0].Server.KeepAlive || got.LastWrite != nil {
+		t.Fatal("路由设置未读回或产生了个人入口写入")
+	}
+	_, err := l.Save(mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &initial, Route: initial})
+	failure(t, err, mcp.RegistrationChanged)
+}

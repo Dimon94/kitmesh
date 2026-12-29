@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -11,11 +12,33 @@ type NewProjection func(personal.Locations) Projection
 type NewLibrary func(personal.Locations, Projection) Library
 type NewPanel func(Library) Panel
 
+const DefaultRoutePort = 3426
+
+type RouteSettings struct {
+	On   bool
+	Port int
+	Name string
+	// 只记录连接意图。连接开关依赖宿主能写 HTTP 入口和分组回执核实。
+	// 应用退出或端口被占时，已连接的宿主无法使用经路由提供的工具，直连不受影响。
+	Connected map[AgentHost]struct{}
+	Telemetry bool
+}
+
+// Connected 只控制宿主配置交付。手动配置仍可访问按分配过滤的入口。
+type Router interface {
+	Start(RouteSettings) error
+	Reload(Snapshot)
+	Endpoint(AgentHost) string
+	Stop() error
+}
+type NewRouter func(Library, transport.Opener) Router
+
 type LocalServer struct {
 	ID string
 	definition.Definition
-	Enabled     bool
-	Assignments map[AgentHost]struct{}
+	Enabled           bool
+	Direct, KeepAlive bool
+	Assignments       map[AgentHost]struct{}
 }
 
 type Panel interface {
@@ -38,24 +61,29 @@ type Library interface {
 type ChangeKind string
 
 const (
-	Add    ChangeKind = "add"
-	Edit   ChangeKind = "edit"
-	Assign ChangeKind = "assign"
-	Revoke ChangeKind = "revoke"
-	Pause  ChangeKind = "pause"
-	Resume ChangeKind = "resume"
-	Remove ChangeKind = "remove"
+	SetRoute       ChangeKind = "setRoute"
+	SetServerRoute ChangeKind = "setServerRoute"
+	Add            ChangeKind = "add"
+	Edit           ChangeKind = "edit"
+	Assign         ChangeKind = "assign"
+	Revoke         ChangeKind = "revoke"
+	Pause          ChangeKind = "pause"
+	Resume         ChangeKind = "resume"
+	Remove         ChangeKind = "remove"
 )
 
-// Add 由 Library 分配 ID。其余操作必须携带列表行或编辑页打开时所见的 Before。
+// Add 由 Library 分配 ID。SetRoute 比对 BeforeRoute，其余操作比对 Before。
 // Assign、Revoke 必须指明一个 Host。登记已变化时返回 RegistrationChanged，
 // 不写待办或个人入口。
 type Change struct {
-	Kind     ChangeKind
-	ServerID string
-	Before   *Entry
-	Draft    Draft
-	Host     AgentHost
+	Kind              ChangeKind
+	BeforeRoute       *RouteSettings
+	Route             RouteSettings
+	Direct, KeepAlive bool
+	ServerID          string
+	Before            *Entry
+	Draft             Draft
+	Host              AgentHost
 }
 
 // Input 保留当前表单或 JSON 草稿。Assigned 只用于新增，空集合表示仅入库。
@@ -83,6 +111,7 @@ type Resolution struct {
 }
 
 type Snapshot struct {
+	Route     RouteSettings
 	Entries   []Entry
 	Pending   *Pending
 	LastWrite *RegistrationChange

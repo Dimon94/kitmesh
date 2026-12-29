@@ -34,6 +34,7 @@ type wire interface {
 }
 
 type session struct {
+	routed    bool
 	owner     context.Context
 	cancel    context.CancelFunc
 	wire      wire
@@ -73,6 +74,17 @@ func resolve(values map[string]string, lookup func(string) (string, bool)) (map[
 
 // Open 接收已校验定义。变量查询仅用于本次执行，缺省会话操作时限为 30 秒。
 func Open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
+	return open(ctx, d, lookup, true)
+}
+
+type Opener func(context.Context, definition.Definition, func(string) (string, bool)) (Session, error)
+
+// OpenRouted 只供共享路由使用。面板的 Open 仍强制隔离。
+func OpenRouted(ctx context.Context, d definition.Definition, lookup func(string) (string, bool)) (Session, error) {
+	return open(ctx, d, lookup, false)
+}
+
+func open(ctx context.Context, d definition.Definition, lookup func(string) (string, bool), isolated bool) (Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, failure(ctx, StageConnect, err)
 	}
@@ -90,9 +102,11 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 	var err error
 	switch link := d.Link.(type) {
 	case definition.Stdio:
-		if problem := isolationConflict(link.Env); problem != nil {
-			cancel()
-			return nil, problem
+		if isolated {
+			if problem := isolationConflict(link.Env); problem != nil {
+				cancel()
+				return nil, problem
+			}
 		}
 		values, problem := resolve(link.Env, lookup)
 		if problem != nil {
@@ -100,7 +114,7 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 			return nil, problem
 		}
 		var local *stdioWire
-		local, err = dialStdio(step, owner, cancel, link, values)
+		local, err = dialStdio(step, owner, cancel, link, values, isolated)
 		if local != nil {
 			connector = local
 		}
@@ -133,7 +147,7 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 		}
 		return nil, abandon(problem, settle(connector.close()))
 	}
-	s := &session{owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
+	s := &session{routed: !isolated, owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
 	wireResult, err := s.request(step, "initialize", map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]struct{}{},
@@ -275,6 +289,9 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 		return ToolResult{}, failure(ctx, StageCall, ProtocolError)
 	}
 	if response.IsError {
+		if s.routed {
+			return ToolResult{ErrorResult: payload}, nil
+		}
 		return ToolResult{}, failure(ctx, StageCall, ToolError)
 	}
 	if response.Content == nil && (len(response.StructuredContent) == 0 || bytes.Equal(response.StructuredContent, []byte("null"))) {
@@ -299,3 +316,6 @@ func abandon(problem *Failure, cleanup *Cleanup) error {
 	}
 	return errors.Join(problem, cleanup)
 }
+
+// Done 让路由在下一次请求前辨认已自行退出的进程，不重放工具调用。
+func (s *session) Done() <-chan struct{} { return s.owner.Done() }

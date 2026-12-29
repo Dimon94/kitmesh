@@ -9,23 +9,24 @@ import (
 
 // 登记沿用 stdio 的原字段。每笔只编码当前连接分支，分配与定义字段分开解读。
 type serverRecord struct {
-	ID, Name    string
-	Enabled     bool
-	Assignments map[AgentHost]struct{}
-	Notes       string                     `json:",omitempty"`
-	TimeoutMS   *int64                     `json:",omitempty"`
-	Extra       map[string]json.RawMessage `json:",omitempty"`
-	Type        string                     `json:",omitempty"`
-	Command     *string                    `json:",omitempty"`
-	Arguments   *[]string                  `json:",omitempty"`
-	Environment *map[string]string         `json:",omitempty"`
-	URL         *string                    `json:",omitempty"`
-	Headers     *map[string]string         `json:",omitempty"`
+	ID, Name          string
+	Enabled           bool
+	Direct, KeepAlive bool `json:",omitempty"`
+	Assignments       map[AgentHost]struct{}
+	Notes             string                     `json:",omitempty"`
+	TimeoutMS         *int64                     `json:",omitempty"`
+	Extra             map[string]json.RawMessage `json:",omitempty"`
+	Type              string                     `json:",omitempty"`
+	Command           *string                    `json:",omitempty"`
+	Arguments         *[]string                  `json:",omitempty"`
+	Environment       *map[string]string         `json:",omitempty"`
+	URL               *string                    `json:",omitempty"`
+	Headers           *map[string]string         `json:",omitempty"`
 }
 
 func (s LocalServer) MarshalJSON() ([]byte, error) {
 	wire := serverRecord{
-		ID: s.ID, Name: s.Name, Enabled: s.Enabled, Assignments: s.Assignments,
+		Direct: s.Direct, KeepAlive: s.KeepAlive, ID: s.ID, Name: s.Name, Enabled: s.Enabled, Assignments: s.Assignments,
 		Notes: s.Notes, TimeoutMS: s.TimeoutMS, Extra: s.Extra,
 	}
 	switch link := s.Link.(type) {
@@ -88,6 +89,6 @@ func (s *LocalServer) UnmarshalJSON(data []byte) error {
 		return errors.New("登记扩展与定义字段冲突")
 	}
 	parsed.Extra = wire.Extra
-	*s = LocalServer{ID: wire.ID, Definition: parsed, Enabled: wire.Enabled, Assignments: wire.Assignments}
+	*s = LocalServer{Direct: wire.Direct, KeepAlive: wire.KeepAlive, ID: wire.ID, Definition: parsed, Enabled: wire.Enabled, Assignments: wire.Assignments}
 	return nil
 }

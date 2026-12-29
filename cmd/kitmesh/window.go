@@ -86,11 +86,9 @@ func hostNames(hosts []p.Host) string {
 	return strings.Join(names, " · ")
 }
 
-func mainWindow(a *app.App, loc p.Locations, avatars *avatarStore) {
+func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 	setTheme()
 	settings, mapping := ui.NewSignal(false), ui.NewSignal(false)
-	state := newWindowState(a)
-	state.avatars = avatars
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 			m := a.Model()
@@ -121,6 +119,13 @@ func mainWindow(a *app.App, loc p.Locations, avatars *avatarStore) {
 
 func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui.Signal[bool]) {
 	state.home = loc.Home
+	ui.Watch(state.query.Get, func(value, _ string) {
+		a.Search(value)
+		if strings.TrimSpace(value) == "" && state.scope.Peek().Kind != a.Model().Scope {
+			a.SelectScope(state.scope.Peek().Kind)
+		}
+	})
+
 	edit := exposureDialog(a)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
@@ -134,7 +139,7 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 		}, func() {
 			toolbar(a, state, settings)
 			ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(16), s.Padding(2, 14, 12)).Children(func() { panel.View(loc) })
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(0, 12, 12)).Children(func() { panel.ViewWith(loc, state.ctrl) })
 			}, func() {
 				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
 					ui.Show(func() bool { return a.Model().Blocked != nil }, func() { recoveryView(a) }, func() { library(a, state, edit) })
@@ -199,6 +204,7 @@ type windowScope struct {
 }
 
 type windowState struct {
+	ctrl     *panel.Controller
 	home     string
 	tab      *ui.Signal[int]
 	scope    *ui.Signal[windowScope]
@@ -210,13 +216,7 @@ type windowState struct {
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
-	ui.Watch(state.query.Get, func(value, _ string) {
-		a.Search(value)
-		if strings.TrimSpace(value) == "" && state.scope.Peek().Kind != a.Model().Scope {
-			a.SelectScope(state.scope.Peek().Kind)
-		}
-	})
+	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
 	return state
 }
 
@@ -243,24 +243,16 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 		bar := titleBar.Get()
 		return s.Padding(0, 14+bar.Right, 0, max(float32(insetLeft), bar.Left+14))
 	})).Children(func() {
-		segmented(segments{[]string{"SKILL", "MCP"}, []string{"tab-skill", "tab-mcp"}, state.tab.Get, state.tab.Set, false})
+		segmented(segments{[]string{"SKILL", "MCP"}, []string{"tab-skill", "tab-mcp"}, state.tab.Get, func(i int) {
+			if i == 0 && state.tab.Peek() == 1 {
+				state.ctrl.Leave()
+			}
+			state.tab.Set(i)
+		}, false})
 		searchStyle := s.Of(s.PlaceholderColor(controlMuted()), s.MaxWidth(240), s.Grow(1), s.Basis(240), s.Height(28), s.Padding(0, 10), s.Radius(7), s.BorderWidth(0), s.Background(inset()))
-		ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
-			// panel.View 自持重新核对和添加操作，顶栏不触发技能命令。
-			ui.TextInput(ui.NewSignal("")).Placeholder("暂不支持搜索 MCP").Disabled(true).Style(searchStyle)
-			ui.Box().Style(s.Width(scopeWidth + 120 + 8))
-			ui.ButtonBase().Disabled(true).Label("请在下方重新核对").Tooltip("请在下方重新核对").Style(s.Width(24), s.Height(28)).Children(func() { symbol("rotate-cw", 15) })
-			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
-			pill("添加", false).Disabled(true).Tooltip("请在下方添加服务器")
-		}, func() {
-			query, filter := state.query, state.filter
-			scopePicker(a, state, settings)
-			placeholder := ui.NewMemo(func() string {
-				return fmt.Sprintf("搜索 %d 个技能", scopeCounts(a.Model()).total)
-			})
+		lookup := func(query *ui.Signal[string], placeholder func() string, disabled func() bool) {
 			search := ui.TextInput(query).Placeholder(placeholder)
-			search.Label(placeholder).Key("lookup").Style(searchStyle).
-				Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil })
+			search.Label(placeholder).Key("lookup").Style(searchStyle).Disabled(disabled)
 			search.OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
 					query.Set("")
@@ -268,8 +260,24 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				}
 				return false
 			})
-			ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
 			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
+		}
+		ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
+			ctrl := state.ctrl
+			lookup(ctrl.Query, func() string { return fmt.Sprintf("搜索 %d 个服务器", ctrl.Count.Get()) }, func() bool { return false })
+			ui.Box().DragWindow().Style(s.Width(scopeWidth+120+8), s.Height(52))
+			ui.ButtonBase().Label("重新核对").Key("mcp-reload").Style(s.Width(24), s.Height(28)).
+				OnClick(ctrl.Reload).Children(func() { symbol("rotate-cw", 15) })
+			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
+			pill("添加", false).Label("添加服务器").Key("mcp-create").OnClick(ctrl.OpenCreate)
+		}, func() {
+			filter := state.filter
+			scopePicker(a, state, settings)
+			placeholder := ui.NewMemo(func() string {
+				return fmt.Sprintf("搜索 %d 个技能", scopeCounts(a.Model()).total)
+			})
+			lookup(state.query, placeholder.Get, func() bool { return a.Model().Loading || a.Model().Blocked != nil })
+			ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
 			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
 			ui.Show(func() bool { return a.Model().Progress != nil }, func() {
 				ui.Spinner().Style(s.Width(14), s.Height(14))

@@ -29,19 +29,24 @@ func main() {
 	mygo.App.WhenReady(func() {
 		loc := personal.Locations{Home: home, ConfigDir: config}
 		a := app.Open(loc)
-		avatars := newAvatarStore(config)
+		state := newWindowState(a)
+		state.avatars = newAvatarStore(config)
 		var window *mygo.Window
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 860, Height: 640, MinWidth: 860, MinHeight: 560,
 			TitleBarStyle: mygo.TitleBarHiddenInset,
 			Content: ui.View(func() {
 				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
-				mainWindow(a, loc, avatars)
+				mainWindow(a, loc, state)
 			}),
 		})
 		window.OnShow(a.WindowOpened)
-		window.OnHide(a.WindowClosed)
-		window.OnClosed(a.WindowClosed)
+		leave := func() {
+			state.ctrl.Leave()
+			a.WindowClosed()
+		}
+		window.OnHide(leave)
+		window.OnClosed(leave)
 		tray := attachDesktop(a, window)
 		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
 			a.TerminateInFlight()

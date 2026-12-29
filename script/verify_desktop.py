@@ -719,12 +719,26 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         press("scope:" + str(auto))
         assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能", "全部", "可更新")
         press("tab-mcp")
-        expect("重新核对", "添加服务器")
+        expect("重新核对", "添加服务器", "搜索 0 个服务器")
         controls = {n["key"]: n for n in request("tree")["nodes"] if n.get("key")}
-        assert {"mcp-count", "mcp-reload", "mcp-create"} <= controls.keys()
+        assert {"lookup", "mcp-reload", "mcp-create"} <= controls.keys()
+        assert controls["lookup"]["placeholder"] == "搜索 0 个服务器"
+        assert "mcp-count" not in controls
         assert not {"scope-picker", "all", "updates"} & controls.keys()
         assert "selected" in controls["tab-mcp"]["states"]
         assert "selected" not in controls["tab-skill"].get("states", [])
+        press("mcp-reload")
+        key("CmdOrCtrl+F")
+        request("idle")
+        request("input", events=[dict(type="text", text="demo")])
+        assert next(n for n in request("tree")["nodes"] if n.get("key") == "lookup")["value"] == "demo"
+        key("Escape")
+        request("idle")
+        assert not next(n for n in request("tree")["nodes"] if n.get("key") == "lookup").get("value")
+        press("mcp-create")
+        expect("新的 MCP 服务器", "从已有配置导入")
+        press("mcp-dismiss")
+        expect("搜索 0 个服务器")
         press("tab-skill")
         assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能")
         press("scope-picker")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/router"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo/ui"
@@ -53,6 +54,7 @@ func TestKeyboardWait(t *testing.T) {
 		view.Key(0, ui.KeySpace)
 		view.Advance(time.Second)
 		check("启用 alpha", "正在更新启用状态", "MCP 更改已保存。")
+		check("单项直连 alpha", "正在更新单项直连", "MCP 更改已保存。")
 		api.fail = true
 		api.read = nil
 		check("保存", "正在保存", "写入失败。请重新核对。")
@@ -178,6 +180,43 @@ func TestRenameWaitsForModalDismissal(t *testing.T) {
 		click(t, view, label)
 		if !view.HasText("编辑方式") {
 			t.Fatal("关窗后未能立即重新编辑")
+		}
+	})
+}
+
+func TestRouteApplyWait(t *testing.T) {
+	api := fixture(t)
+	api.delay = 500 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := NewController()
+		// 只改关闭状态的名称，不能启动监听。
+		ctrl.router = router.New(nil, nil)
+		view := mounted(api, ctrl, ui.NewSignal(true))
+		defer view.Close()
+		frame(view)
+		click(t, view, "管理路由")
+		view.Advance(time.Second)
+		click(t, view, "路由名称")
+		view.Key(ui.Cmd, ui.KeyA)
+		view.Type("hub")
+		const label = "应用路由设置"
+		if err := view.Focus(label); err != nil {
+			t.Fatal(err)
+		}
+		view.Key(0, ui.KeySpace)
+		view.Key(0, ui.KeySpace)
+		frame(view)
+		if len(api.order()) != 1 || view.HasText("正在保存") {
+			t.Fatal("改名重复提交或提前显示等待")
+		}
+		tick(view, uimotion.DelayShow)
+		if !view.Focused(label) || !view.HasText("正在保存") {
+			t.Fatal("保存等待时丢失焦点或提示")
+		}
+		tick(view, api.delay-uimotion.DelayShow)
+		snap, err := api.Reload()
+		if err != nil || snap.Route.Name != "hub" || !view.Focused(label) || view.HasText("正在保存") || len(api.order()) != 1 || len(view.OwnedWrites()) != 0 {
+			t.Fatal("改名没有正确结束", err, snap.Route, view.OwnedWrites())
 		}
 	})
 }

@@ -14,3 +14,10 @@
 - `motion_test.go` 用虚拟时间检查防闪烁、读屏状态、固定尺寸、切页提示、卸载回收及减少动态效果。
 - `async_test.go` 用受控时钟与隔离资源库验证写入顺序、切页、过期结果、输入保留及并发图标解码。
 - `view_test.go` 用 MyGo 测试器操作真实面板和隔离个人目录。运行 `go test -race -count=1 ./internal/mcp/panel ./internal/mcp`。
+
+## #322 共享路由
+
+- `view.go` 首次挂载用同一组个人目录组装 Router 和 `library.NewWithRouter`。Controller 持有监听，切页不关闭。独立 View 卸载或主窗口调用 `Shutdown` 时，等已提交的启动和写入结束再停止路由。
+- `route.go` 从后台读回的 `Router.Endpoint` 和 `Snapshot.RouteHosts` 生成 44px 状态条与管理弹窗。端口停止监听后可改。接入、断开和改名提交 `SetRoute` 与 `BeforeRoute`。冲突保留输入。复制配置按宿主分段，复制地址使用实际入口。重新检查和保留现场都只读，后者关闭弹窗，未核实徽标保留。
+- `async.go` 把涉及监听的刷新与写入放在同一队列。先在登记锁外启动，再保存。部分完成后按磁盘登记核对监听。管理弹窗与 `editor.go` 的单项直连共用服务器写入守卫，以 `SetServerRoute` 保留 KeepAlive。
+- `route_test.go` 用 MyGo Tester、临时个人目录和回环端口验证四端接入、复制、冲突改名、部分完成、恢复、单项直连与退出重开。`lifecycle_test.go` 用虚拟时间验证等待期间防重入、焦点和构建期零信号写入。

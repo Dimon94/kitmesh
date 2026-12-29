@@ -16,6 +16,7 @@ type NewLibrary func(personal.Locations, Projection) Library
 type NewPanel func(Library) Panel
 
 const DefaultRoutePort = 3426
+const RoutePrefix = "/mcp/kitmesh/route/"
 
 type RouteSettings struct {
 	On   bool
@@ -155,9 +156,11 @@ type Snapshot struct {
 	// 仅本次保存返回清理结果，不写入登记。
 	OAuthCleanup *oauth.LogoutResult
 	Route        RouteSettings
-	Entries      []Entry
-	Pending      *Pending
-	LastWrite    *RegistrationChange
+	// RouteHosts 为只读核对的逐宿主共享路由状态，不写入登记。
+	RouteHosts map[AgentHost]RouteGroup `json:"-"`
+	Entries    []Entry
+	Pending    *Pending
+	LastWrite  *RegistrationChange
 }
 
 type Entry struct {

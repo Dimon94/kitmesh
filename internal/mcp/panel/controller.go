@@ -21,6 +21,7 @@ type Controller struct {
 	toastPending bool
 	toastUntil   time.Time
 
+	router     mcp.Router
 	writes     sync.WaitGroup
 	closed     bool
 	onStop     func()
@@ -93,7 +94,7 @@ func (c *Controller) Leave() {
 	}
 }
 
-// Shutdown 在退出时停止接收写入，取消连接测试，等待已提交的写入落盘。
+// Shutdown 在退出时停止接收写入，取消连接测试，等待已提交的写入和路由启动完成，再释放监听端口。
 // 可在界面线程同步调用。写入完成不依赖界面事件循环。
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
@@ -104,4 +105,7 @@ func (c *Controller) Shutdown() {
 		stop()
 	}
 	c.writes.Wait()
+	if c.router != nil {
+		_ = c.router.Stop()
+	}
 }

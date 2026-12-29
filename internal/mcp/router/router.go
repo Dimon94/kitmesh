@@ -22,7 +22,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
-const prefix = "/mcp/kitmesh/route/"
+const prefix = mcp.RoutePrefix
 
 var hosts = []mcp.AgentHost{personal.Claude, personal.Codex, personal.Pi, personal.Antigravity}
 var _ mcp.NewRouter = New

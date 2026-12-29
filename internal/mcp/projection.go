@@ -72,6 +72,11 @@ type RouteProjection interface {
 	SyncRoutes(Snapshot, Router) map[AgentHost]RouteGroup
 }
 
+// RouteInspector 只读核对各宿主共享路由分组的回执与现场状态，零写入。
+type RouteInspector interface {
+	InspectRoutes(RouteSettings) map[AgentHost]RouteGroup
+}
+
 type RouteState string
 
 const (

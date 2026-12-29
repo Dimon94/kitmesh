@@ -241,6 +241,9 @@ func (db *registry) entries() mcp.Snapshot {
 
 func (l *library) snapshot(db *registry) (mcp.Snapshot, error) {
 	s := db.entries()
+	if inspector, ok := l.host.(mcp.RouteInspector); ok {
+		s.RouteHosts = inspector.InspectRoutes(s.Route)
+	}
 	var issue error
 	if db.Pending != nil {
 		s.Pending, _ = l.assess(db)

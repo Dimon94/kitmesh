@@ -85,10 +85,11 @@ func hostNames(hosts []p.Host) string {
 	return strings.Join(names, " · ")
 }
 
-func mainWindow(a *app.App) {
+func mainWindow(a *app.App, avatars *avatarStore) {
 	setTheme()
 	settings, mapping := ui.NewSignal(false), ui.NewSignal(false)
 	state := newWindowState(a)
+	state.avatars = avatars
 	edit := exposureDialog(a)
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -145,6 +146,7 @@ type segments struct {
 func segmented(v segments) {
 	ctx := ui.Current()
 	active := ctx.WindowActive()
+	text, mutedText, background := controlText(), controlMuted(), pop()
 	height, width := 28, 44
 	if v.accent {
 		height, width = 24, 60
@@ -158,18 +160,19 @@ func segmented(v segments) {
 					t := ctx.Theme()
 					if !selected() {
 						if v.accent {
-							return s.TextColor(t.Text)
+							return s.TextColor(text())
 						}
-						return s.TextColor(t.TextMuted)
+						return s.TextColor(mutedText())
 					}
-					bg, fg := pop()(), t.Text
+					bg, fg := background(), text()
 					if v.accent {
 						if active.Get() {
 							bg, fg = t.Accent, t.AccentText
 						} else {
 							bg = t.Text.Alpha(0.17)
 							if t.Dark {
-								bg = t.Text.Alpha(0.14)
+								bg = t.Text.Alpha(0.15)
+								fg = s.Hex("#e3e3e3")
 							}
 						}
 					}
@@ -190,11 +193,12 @@ type windowState struct {
 	query    *ui.Signal[string]
 	filter   *ui.Signal[int]
 	expanded map[string]*ui.Signal[bool]
+	avatars  *avatarStore
 }
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{ui.NewSignal(windowScope{Kind: m.Scope}), ui.NewSignal(m.Query), ui.NewSignal(0), map[string]*ui.Signal[bool]{}}
+	state := &windowState{scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
 	ui.Watch(state.query.Get, func(value, _ string) {
 		a.Search(value)
 		if strings.TrimSpace(value) == "" && state.scope.Peek().Kind != a.Model().Scope {
@@ -237,7 +241,7 @@ func toolbar(a *app.App, state *windowState) {
 		}
 		search := ui.TextInput(query).Placeholder(placeholder)
 		search.Label(placeholder).Key("lookup").Style(
-			s.MaxWidth(240), s.Grow(1), s.Basis(240), s.Height(28), s.Padding(0, 10), s.Radius(7), s.BorderWidth(0), s.Background(inset())).
+			s.PlaceholderColor(controlMuted()), s.MaxWidth(240), s.Grow(1), s.Basis(240), s.Height(28), s.Padding(0, 10), s.Radius(7), s.BorderWidth(0), s.Background(inset())).
 			Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil })
 		search.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEscape {

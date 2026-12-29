@@ -29,13 +29,14 @@ func main() {
 	mygo.App.WhenReady(func() {
 		loc := personal.Locations{Home: home, ConfigDir: config}
 		a := app.Open(loc)
+		avatars := newAvatarStore(config)
 		var window *mygo.Window
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 860, Height: 640, MinWidth: 860, MinHeight: 560,
 			TitleBarStyle: mygo.TitleBarHiddenInset,
 			Content: ui.View(func() {
 				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
-				mainWindow(a)
+				mainWindow(a, avatars)
 			}),
 		})
 		window.OnShow(a.WindowOpened)

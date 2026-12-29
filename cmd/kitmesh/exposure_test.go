@@ -71,6 +71,19 @@ func TestRowExposure(t *testing.T) {
 				view.Frame()
 			}
 			click("alpha 档位 常驻自动")
+			if tc.host == p.Codex {
+				guide, ok := view.AccessNamed("四种用法怎么选？")
+				if !ok || !guide.Disabled || guide.Bounds.W == 0 {
+					t.Fatalf("指南未禁用：%+v", guide)
+				}
+				view.ClickAt(guide.Bounds.Center())
+				view.Frame()
+				if _, ok := view.AccessNamed("仅手动"); !ok {
+					t.Fatal("点击禁用指南关闭菜单")
+				}
+				verify(p.Direct)
+				t.Log("实点指南，菜单仍打开，登记与入口保留")
+			}
 			click("仅手动")
 			verify(p.Direct)
 			click("确认更改")

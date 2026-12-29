@@ -29,6 +29,7 @@ type agentButton struct {
 type listRow struct {
 	key, title, detail, badge, level string
 	menu                             []action
+	avatar                           *ui.Signal[*ui.Bitmap]
 	levels                           []levelChoice
 	agents                           []agentButton
 	update                           bool
@@ -100,11 +101,15 @@ func agentToggle(v agentButton) {
 	})
 }
 
-func rowTitle(title, detail, badge string) {
+func rowTitle(title, detail, badge string, avatar *ui.Signal[*ui.Bitmap]) {
 	if badge != "" {
-		ui.Box().Style(
-			s.Width(28), s.Height(28), s.Radius(7), s.Background(inset()), s.Align(s.Center), s.Justify(s.Center)).
-			Children(func() { ui.Text(badge).Style(s.TextColor(s.Palette.TextMuted), s.FontWeight(s.Medium)) })
+		ui.Show(func() bool { return avatar != nil && avatar.Get() != nil }, func() {
+			ui.Image(avatar.Peek()).Fit(ui.Cover).Label(title+" 头像").Style(s.Width(28), s.Height(28), s.Radius(7))
+		}, func() {
+			ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(inset()), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text(badge).Style(s.TextColor(tone(s.Palette.TextMuted, s.Hex("#a2a2a3"))), s.FontWeight(s.Medium), s.When(badge == "+", s.FontSize(16), s.FontWeight(s.Semibold), s.Translate(0, -0.5)))
+			})
+		})
 	}
 	ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 		ui.Text(title).Style(s.FontSize(13), s.When(utf8.RuneCountInString(title) == len(title), s.LetterSpacing(0.44)), s.Translate(0, -0.5), s.FontWeight(s.Medium), s.Height(16), s.MaxLines(1))
@@ -148,7 +153,7 @@ func renderRow(v listRow) {
 				return true
 			})
 		}
-		title.Children(func() { rowTitle(v.title, v.detail, v.badge) })
+		title.Children(func() { rowTitle(v.title, v.detail, v.badge, v.avatar) })
 		if len(v.menu) > 0 {
 			ui.ButtonBase().Label("更多 "+v.title).PopoverMenuButton(rowMenu(v.menu)).Style(
 				s.Width(24), s.Height(26), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Focused(s.Opacity(1))).
@@ -311,7 +316,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			if g.project && (i == 0 || !list[i-1].project) {
 				ui.Text("项目技能，只在各自的项目里用").Style(muted)
 			} else if i == 0 && !g.project && m.Query != "" {
-				ui.Text("个人技能，所有项目都能用").Style(muted, s.Height(13), s.FontWeight(s.Medium))
+				ui.Text("个人技能，所有项目都能用").Style(muted, s.TextColor(canvasMuted()), s.Height(13), s.Translate(0, -1))
 			}
 			slices.SortStableFunc(g.visible, func(a, b member) int { return cmp.Compare(a.Name, b.Name) })
 			single := len(g.all) == 1 && !g.local && !g.project
@@ -328,6 +333,9 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 				header.controls(g.all, edit)
 				if !g.project {
 					footer = header.detail + "来自 " + g.title
+					if window.avatars != nil {
+						header.avatar = window.avatars.badge(g.all)
+					}
 				}
 				if single {
 					header.detail = g.all[0].Description
@@ -378,9 +386,9 @@ func (v *listRow) actions(a *app.App, r member) {
 func welcome(a *app.App) {
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(480), s.AlignSelf(s.Center), s.Padding(96, 0, 0)).Children(func() {
 		ui.Text("还没有找到技能").Style(s.FontSize(20), s.Height(24), s.FontWeight(s.Semibold), s.LetterSpacing(-1), s.Translate(0, -2))
-		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(s.Palette.TextMuted), s.Height(16), s.LetterSpacing(-0.12), s.Margin(4, 0, 16))
+		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(canvasMuted()), s.Height(16), s.LetterSpacing(-0.12), s.Margin(4, 0, 16))
 		ui.Row().Style(card, line, s.Gap(12), s.MinHeight(52), s.Padding(6, 9)).Children(func() {
-			rowTitle("添加技能", "链接或本机文件夹", "+")
+			rowTitle("添加技能", "链接或本机文件夹", "+", nil)
 			addSourceButton(a, "添加", "empty-source")
 		})
 	})
@@ -397,26 +405,27 @@ func levelButton(v listRow) {
 		s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
-			ui.Text(v.level).Style(s.Grow(1), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
+			ui.Text(v.level).Style(s.Grow(1), s.TextColor(controlText()), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
 			symbol("chevron-down", 13)
 		})
 
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#303030"))))
 		for _, choice := range v.levels {
-			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 4, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			if choice.run != nil {
 				b.OnClick(func() { open.Set(false); choice.run() })
 			}
 			b.Children(func() {
 				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-					ui.Text(choice.title).Style(s.FontWeight(s.Medium), s.Height(16))
-					ui.Text(choice.summary).Style(muted, s.LineHeight(1.15), s.LetterSpacing(0.1))
+					ui.Text(choice.title).Style(s.TextColor(tone(s.Palette.Text, s.Hex("#ebebeb"))), s.FontWeight(s.Medium), s.Height(16))
+					ui.Text(choice.summary).Style(muted, s.FixedLineHeight(15), s.TextColor(tone(s.Palette.TextMuted, s.Hex("#bdbdbf"))), s.LetterSpacing(0.1))
 				})
 			})
 		}
+		ui.Box().Style(s.Height(1.5))
 		hairline()
-		ui.ButtonBase().Disabled(true).DimDisabled(false).Style(s.Padding(10, 8, 7, 28), s.Justify(s.Start)).Children(func() { ui.Text("四种用法怎么选？").Style(s.TextColor(s.Palette.TextMuted)) })
+		ui.ButtonBase().Label("四种用法怎么选？").Disabled(true).DimDisabled(false).Style(s.Opacity(0.72), s.Padding(10, 8, 7, 28), s.Justify(s.Start)).Children(func() { ui.Text("四种用法怎么选？").Style(s.TextColor(s.Palette.TextMuted)) })
 	}, ui.Placement{Align: s.Center, Offset: 13})
 }

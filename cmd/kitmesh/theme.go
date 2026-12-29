@@ -19,7 +19,7 @@ func setTheme() {
 	light.Background, light.Surface, light.SurfaceHover = s.Hex("#ffffff"), s.Hex("#fafafa"), s.RGBA(0, 0, 0, 20.0/255)
 	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1a1a1b"), s.Hex("#1f1f21"), s.RGBA(255, 255, 255, 30.0/255)
 	light.Text, light.TextMuted, light.Border = s.Hex("#272727"), s.Hex("#777777"), s.RGBA(0, 0, 0, 31.0/255)
-	dark.Text, dark.TextMuted, dark.Border = s.Hex("#f2f2f2"), s.Hex("#aaaaac"), s.RGBA(255, 255, 255, 33.0/255)
+	dark.Text, dark.TextMuted, dark.Border = s.Hex("#dddddd"), s.Hex("#9a9a9b"), s.RGBA(255, 255, 255, 33.0/255)
 	light.AccentText, dark.AccentText = light.Background, s.Hex("#161616")
 	for _, t := range []*ui.Theme{&light, &dark} {
 		t.Accent, t.Focus = t.Text, t.Text
@@ -40,8 +40,12 @@ func tone(light, dark s.Color) func() s.Color {
 	}
 }
 
-func inset() func() s.Color { return tone(s.RGBA(0, 0, 0, 13.0/255), s.RGBA(255, 255, 255, 20.0/255)) }
-func pop() func() s.Color   { return tone(s.Hex("#ffffff"), s.Hex("#27272a")) }
+// 深色模式下，系统前景色随控件和画布的底色变化。
+func controlText() func() s.Color  { return tone(s.Palette.Text, s.Hex("#dfdfe0")) }
+func controlMuted() func() s.Color { return tone(s.Palette.TextMuted, s.Hex("#a0a0a0")) }
+func canvasMuted() func() s.Color  { return tone(s.Palette.TextMuted, s.Hex("#989899")) }
+func inset() func() s.Color        { return tone(s.RGBA(0, 0, 0, 13.0/255), s.RGBA(255, 255, 255, 20.0/255)) }
+func pop() func() s.Color          { return tone(s.Hex("#ffffff"), s.Hex("#27272a")) }
 func hairline() {
 	scale := ui.Current().Scale()
 	ui.Box().Style(s.Height(func() float32 { return 1 / scale.Get() }), s.Background(s.Palette.Border), s.NoShrink(true))
@@ -50,7 +54,7 @@ func hairline() {
 func pill(label string, primary bool) ui.Element {
 	return ui.ButtonBase().Style(
 		s.Height(26), s.Padding(0, 11),
-		s.Radius(7), s.Background(inset()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(primary, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))).
+		s.Radius(7), s.Background(inset()), s.TextColor(controlText()), s.FontWeight(s.Regular), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(primary, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))).
 		Children(func() { ui.Text(label) })
 }
 

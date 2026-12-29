@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"encoding/json"
+
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -33,8 +35,27 @@ type Router interface {
 }
 type NewRouter func(Library, transport.Opener) Router
 
+// ToolPolicy 按原工具名配置。缺省值只能保存非凭据 JSON。
+type ToolPolicy struct {
+	ClientNameParam string              `json:",omitempty"`
+	Tools           map[string]ToolRule `json:",omitempty"`
+}
+
+type ToolRule struct {
+	Disabled        bool                       `json:",omitempty"`
+	ClientNameParam string                     `json:",omitempty"`
+	Defaults        map[string]json.RawMessage `json:",omitempty"`
+}
+
+// DirectLimited 表示宿主的直连调用不经过工具策略执行点。
+func (s LocalServer) DirectLimited(route RouteSettings, host AgentHost) bool {
+	_, connected := route.Connected[host]
+	return s.Direct || !route.On || !connected
+}
+
 type LocalServer struct {
-	ID string
+	ToolPolicy ToolPolicy
+	ID         string
 	definition.Definition
 	Enabled           bool
 	Direct, KeepAlive bool
@@ -61,6 +82,7 @@ type Library interface {
 type ChangeKind string
 
 const (
+	SetToolPolicy  ChangeKind = "setToolPolicy"
 	SetRoute       ChangeKind = "setRoute"
 	SetServerRoute ChangeKind = "setServerRoute"
 	Add            ChangeKind = "add"
@@ -76,6 +98,9 @@ const (
 // Assign、Revoke 必须指明一个 Host。登记已变化时返回 RegistrationChanged，
 // 不写待办或个人入口。
 type Change struct {
+	// SetToolPolicy 整体替换策略。InputSchemas 按原工具名提供离线校验依据，不落盘。
+	ToolPolicy        ToolPolicy
+	InputSchemas      map[string]json.RawMessage
 	Kind              ChangeKind
 	BeforeRoute       *RouteSettings
 	Route             RouteSettings

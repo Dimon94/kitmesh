@@ -37,7 +37,7 @@ func TestRoutePeer(t *testing.T) {
 		Method string
 		Params struct {
 			Name      string
-			Arguments struct{ Value string }
+			Arguments json.RawMessage
 		}
 	}
 	dec := json.NewDecoder(os.Stdin)
@@ -51,6 +51,10 @@ func TestRoutePeer(t *testing.T) {
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"synthetic-private"}}`+"\n", req.ID)
 				continue
 			}
+			if data, err := os.ReadFile(file + ".tools"); err == nil {
+				out = map[string]any{"tools": json.RawMessage(data)}
+				break
+			}
 			var tools []any
 			for _, name := range strings.Split(os.Getenv("ROUTE_TOOLS"), ",") {
 				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}})
@@ -58,6 +62,15 @@ func TestRoutePeer(t *testing.T) {
 			out = map[string]any{"tools": tools}
 		case "tools/call":
 			switch req.Params.Name {
+			case "search", "plain", "drop":
+				f, err := os.OpenFile(file+".calls", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintln(f, req.Params.Name)
+				f.Close()
+				out = map[string]any{"content": []any{}, "structuredContent": req.Params.Arguments}
+				break
 			case "rpc":
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"bad input","data":{"field":7}}}`+"\n", req.ID)
 				continue
@@ -78,7 +91,12 @@ func TestRoutePeer(t *testing.T) {
 				out = json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"synthetic failure"}],"_meta":{"detail":7}}`)
 				break
 			}
-			value := req.Params.Name + "-" + req.Params.Arguments.Value + "-" + os.Getenv("DO_NOT_TRACK") + "-" + os.Getenv("CODEGRAPH_TELEMETRY")
+			if out != nil {
+				break
+			}
+			var arg struct{ Value string }
+			json.Unmarshal(req.Params.Arguments, &arg)
+			value := req.Params.Name + "-" + arg.Value + "-" + os.Getenv("DO_NOT_TRACK") + "-" + os.Getenv("CODEGRAPH_TELEMETRY")
 			out = map[string]any{"content": []any{map[string]string{"type": "text", "text": value}}}
 		default:
 			continue
@@ -176,6 +194,10 @@ func (f *fixture) agent(h mcp.AgentHost) *agent {
 func (a *agent) rpc(method, name string, headers map[string]string, status int) string {
 	a.t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":%q,"params":{"name":%q,"arguments":{"value":"challenge"}}}`, method, name)
+	return a.post(body, headers, status)
+}
+func (a *agent) post(body string, headers map[string]string, status int) string {
+	a.t.Helper()
 	req, err := http.NewRequest("POST", a.url, strings.NewReader(body))
 	if err != nil {
 		a.t.Fatal(err)

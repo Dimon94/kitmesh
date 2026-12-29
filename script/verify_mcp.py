@@ -39,7 +39,8 @@ class Journey:
         return event["value"]
 
     def disk(self):
-        return self.take("disk", lambda: self.fixture.disk())
+        codex_target = self.scenario in ("M03-S6", "M03-S8")
+        return self.take("disk", lambda: self.fixture.disk(codex_target=codex_target))
 
     def change(self, action):
         return self.take(["external", action], lambda: self.fixture.change(action))

@@ -54,9 +54,12 @@ jobs:
           GOMODCACHE=$(go env GOMODCACHE)
           GOCACHE=$(go env GOCACHE)
           export GOMODCACHE GOCACHE
+          scratch="$RUNNER_TEMP"
           display=()
           scenarios=(S{1..7} S11 S12 M02-S{1..7} M02-S9 M02-S10 M03-S{1..8})
           if [[ "$RUNNER_OS" == Linux ]]; then
+            scratch=$(mktemp -d /tmp/mcp-panel-scratch.XXXXXX)
+            trap 'rmdir "$scratch"' EXIT
             display=(xvfb-run -a dbus-run-session --)
             # M02-S8 靠目录写权限中断登记，Windows 的 chmod 无法制造这个故障。
             scenarios+=(M02-S8)
@@ -65,7 +68,7 @@ jobs:
             for mode in run readback; do
               echo "$mode $scenario" | tee -a "$output/panel.log"
               "${display[@]}" python3 -BS script/verify_mcp.py "$mode" "$scenario" "$output" \
-                --binary "$binary" --scratch "$RUNNER_TEMP" --window-only | tee -a "$output/panel.log"
+                --binary "$binary" --scratch "$scratch" --window-only 2>&1 | tee -a "$output/panel.log"
             done
           done
       - name: 保存脱敏日志、配置证据和截图

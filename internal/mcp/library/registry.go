@@ -19,13 +19,19 @@ var _ mcp.NewLibrary = New
 var operations sync.Mutex
 
 type library struct {
-	path string
-	host mcp.Projection
+	path   string
+	host   mcp.Projection
+	router mcp.Router
 }
 
 // New 只接线。登记归 loc.ConfigDir 下的当前用户所有，个人入口只经 host 核对和更改。
 func New(loc personal.Locations, host mcp.Projection) mcp.Library {
-	return &library{path: filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json"), host: host}
+	return NewWithRouter(loc, host, nil)
+}
+
+// NewWithRouter 复用调用方启动的路由。Start 会读取登记，必须在 Save 持锁前完成。
+func NewWithRouter(loc personal.Locations, host mcp.Projection, router mcp.Router) mcp.Library {
+	return &library{path: filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json"), host: host, router: router}
 }
 
 type placement struct {
@@ -48,6 +54,7 @@ type registry struct {
 type registrationChange mcp.RegistrationChange
 
 type intent struct {
+	Grouped  bool `json:",omitempty"`
 	Change   registrationChange
 	Expected *mcp.Entry
 	Hosts    map[mcp.AgentHost]*step

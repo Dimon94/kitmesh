@@ -90,6 +90,14 @@ func (l *library) Read() (mcp.Snapshot, error) {
 func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 	operations.Lock()
 	defer operations.Unlock()
+	s, err := l.save(c)
+	if l.router != nil && s.Route.On && (err == nil || c.Kind == mcp.SetRoute || s.Pending != nil) {
+		l.router.Reload(s)
+	}
+	return s, err
+}
+
+func (l *library) save(c mcp.Change) (mcp.Snapshot, error) {
 	var added definition.Definition
 	var invalid *mcp.Failure
 	if c.Kind == mcp.Add {
@@ -127,7 +135,6 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 		if !validRoute(c.Route) {
 			return db.entries(), fieldError("route", "路由端口、名称或宿主无效。", "请核对路由设置。")
 		}
-		// 连接开关依赖 #288 的 HTTP 编码能力。此处只保存意图，分组交付归 #321。
 		for h := range c.Route.Connected {
 			if _, exists := db.Route.Connected[h]; exists {
 				continue
@@ -135,12 +142,8 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 			if !c.Route.On {
 				return db.entries(), fieldError("route", "总路由未开启。", "请先开启总路由。")
 			}
-			if problem := mcp.HostDefinitionFailure(h, definition.Definition{Link: definition.HTTP{}}); problem != nil {
-				return db.entries(), problem
-			}
 		}
-		db.Route = c.Route
-		return l.flush(db, nil)
+		return l.setRoute(db, c.Route)
 	}
 	change, f := db.plan(c, added)
 	if f != nil {
@@ -162,6 +165,14 @@ func (l *library) Save(c mcp.Change) (mcp.Snapshot, error) {
 			if issue := mcp.HostDefinitionFailure(host, after.Server.Definition); issue != nil {
 				return db.entries(), issue
 			}
+		}
+	}
+	if plan.Grouped {
+		if f := l.syncChange(db, plan); f != nil {
+			return l.blocked(db, f)
+		}
+		if len(plan.Hosts) == 0 {
+			return l.flush(db, nil)
 		}
 	}
 	db.Pending = plan
@@ -244,6 +255,9 @@ func (l *library) snapshot(db *registry) (mcp.Snapshot, error) {
 				}
 			}
 			if status.Unverified || !placed && !wants(e, host) {
+				continue
+			}
+			if connected(db.Route, host) && !e.Server.Direct {
 				continue
 			}
 			req := target(e.Server, host, r.Personal[host])

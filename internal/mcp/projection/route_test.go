@@ -187,3 +187,76 @@ func TestM06S14(t *testing.T) {
 		t.Fatal(g)
 	}
 }
+
+func TestM06ReconnectAfterCommittedDisconnect(t *testing.T) {
+	loc, s, r := routeFixture(t)
+	hosts := New(loc).(projections)
+	p := hosts[personal.Claude]
+	if g := hosts.SyncRoutes(s, r)[personal.Claude]; g.State != mcp.RouteVerified {
+		t.Fatal(g)
+	}
+	// 保存断开回执已落盘、待办尚未清除时的分组请求。
+	var pending routeWrite
+	p.at = func(step string) {
+		if step == "recorded" {
+			if err := p.load("route", &pending); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s.Route.On = false
+	if g := hosts.SyncRoutes(s, r)[personal.Claude]; g.State != mcp.RouteDisconnected || pending.Request.Operation.ID == "" {
+		t.Fatal(g)
+	}
+	if err := p.save("route", pending); err != nil {
+		t.Fatal(err)
+	}
+	hosts = New(loc).(projections)
+	p = hosts[personal.Claude]
+	p.at = func(step string) {
+		if step == "replacing" {
+			testkit.Write(t, p.path, "{}")
+		}
+	}
+	s.Route.On = true
+	s.Route.Name = "renamed"
+	g := hosts.SyncRoutes(s, r)[personal.Claude]
+	if g.State != mcp.RouteUncertain || g.Problem == nil || g.Problem.Code != mcp.FileChanged {
+		t.Fatal(g)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, "route.json")); !os.IsNotExist(err) || read(t, p.path) != "{}" {
+		t.Fatal("重连未写入时复活了已清除的断开请求或覆盖外改")
+	}
+}
+
+func TestM06EmptyRouteName(t *testing.T) {
+	loc, s, r := routeFixture(t)
+	hosts := New(loc).(projections)
+	s.Route.Name = ""
+	groups := hosts.SyncRoutes(s, r)
+	for _, h := range routeHosts {
+		g := groups[h]
+		if g.State != mcp.RouteUncertain || g.Problem == nil || g.Problem.Code != mcp.InvalidField || g.Problem.Field != "route" {
+			t.Fatal(h, g)
+		}
+		if _, err := os.Stat(hosts[h].path); !os.IsNotExist(err) {
+			t.Fatal("空名称写入个人配置", h)
+		}
+	}
+}
+
+func TestM06DisconnectWithoutName(t *testing.T) {
+	loc, s, r := routeFixture(t)
+	p := NewRoute(loc)
+	if g := p.SyncRoutes(s, r)[personal.Claude]; g.State != mcp.RouteVerified {
+		t.Fatal(g)
+	}
+	s.Route.On, s.Route.Name = false, ""
+	if g := p.SyncRoutes(s, nil)[personal.Claude]; g.State != mcp.RouteDisconnected || g.Problem != nil {
+		t.Fatal(g)
+	}
+	s.Route.On, s.Route.Name = true, "shared"
+	if g := p.SyncRoutes(s, nil)[personal.Claude]; g.Problem == nil || g.Problem.Code != mcp.InvalidField {
+		t.Fatal(g)
+	}
+}

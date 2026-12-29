@@ -32,6 +32,10 @@ func planIntent(db *registry, change registrationChange) *intent {
 	p := &intent{Change: change, Expected: change.Before, Hosts: map[mcp.AgentHost]*step{}}
 	for _, host := range hostOrder {
 		before, after := wants(change.Before, host), wants(change.After, host)
+		if connected(db.Route, host) {
+			p.Grouped = p.Grouped || before || after
+			continue
+		}
 		if !before && !after || before && after && sameHostDefinition(change.Before.Server.Definition, change.After.Server.Definition) {
 			continue
 		}
@@ -200,7 +204,7 @@ func (p *intent) finalize(db *registry) {
 		if p.Change.After == nil {
 			db.set(nil, p.id())
 		}
-		if p.Change.Operation.RestoreOf != "" {
+		if p.Change.Operation.RestoreOf != "" || p.Grouped {
 			db.LastWrite = nil
 		} else {
 			last := p.Change
@@ -260,7 +264,7 @@ func (l *library) assess(db *registry) (*mcp.Pending, map[mcp.AgentHost]mcp.Host
 	view := &mcp.Pending{Change: mcp.RegistrationChange(p.Change), Hosts: map[mcp.AgentHost]mcp.Delivery{}}
 	facts := map[mcp.AgentHost]mcp.HostFact{}
 	valid := p.matches(db)
-	cancel := valid
+	cancel := valid && !p.Grouped
 	for _, host := range hostOrder {
 		item := p.Hosts[host]
 		if item == nil {

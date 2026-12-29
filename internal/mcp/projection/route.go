@@ -26,14 +26,21 @@ func (hosts projections) SyncRoutes(s mcp.Snapshot, r mcp.Router) map[mcp.AgentH
 		_, connect := s.Route.Connected[h]
 		endpoint := ""
 		if s.Route.On && connect {
-			endpoint = r.Endpoint(h)
+			if s.Route.Name == "" {
+				out[h] = mcp.RouteGroup{State: mcp.RouteUncertain, Problem: &mcp.Failure{Code: mcp.InvalidField, Field: "route", Reason: "共享路由名称为空。", Remedy: "填写路由名称后重试。"}}
+				continue
+			}
+			if r != nil {
+				endpoint = r.Endpoint(h)
+			}
 			if endpoint == "" {
 				out[h] = mcp.RouteGroup{State: mcp.RouteUncertain, Problem: &mcp.Failure{Code: mcp.InvalidField, Field: "route", Reason: "共享路由尚未运行。", Remedy: "启动路由后重新连接。"}}
 				continue
 			}
 		}
-		state, err := p.syncRoute(s, endpoint)
-		group := mcp.RouteGroup{State: state}
+		group := mcp.RouteGroup{Direct: map[string]mcp.PersonalTarget{}}
+		state, err := p.syncRoute(s, endpoint, group.Direct)
+		group.State = state
 		if err != nil {
 			group.Problem = err.(*mcp.Failure)
 		}
@@ -42,7 +49,7 @@ func (hosts projections) SyncRoutes(s mcp.Snapshot, r mcp.Router) map[mcp.AgentH
 	return out
 }
 
-func (p *projection) syncRoute(s mcp.Snapshot, endpoint string) (mcp.RouteState, error) {
+func (p *projection) syncRoute(s mcp.Snapshot, endpoint string, direct map[string]mcp.PersonalTarget) (mcp.RouteState, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var old routeWrite
@@ -68,8 +75,10 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string) (mcp.RouteState,
 				return mcp.RouteUncertain, err
 			}
 			if endpoint == "" {
+				maps.Copy(direct, old.Direct)
 				return mcp.RouteDisconnected, nil
 			}
+			active = false
 			target.Name = s.Route.Name
 		}
 	} else {
@@ -84,7 +93,7 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string) (mcp.RouteState,
 		}
 	}
 	target.Operation = mcp.OperationID{ID: rand.Text()}
-	next := routeWrite{Request: target, Direct: map[string]mcp.PersonalTarget{}}
+	next := routeWrite{Request: target, Direct: direct}
 	raw, result, err := p.routeEntry(doc.raw, target, s.Route.Name, endpoint)
 	if err != nil {
 		return mcp.RouteUncertain, err

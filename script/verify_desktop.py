@@ -711,6 +711,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         selected("projects")
         capture("project-restart")
         press("scope-picker")
+        expect("管理项目文件夹…")
         press("scope:" + str(auto))
         assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能", "全部", "可更新")
         press("tab-mcp")

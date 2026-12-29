@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
@@ -13,14 +15,33 @@ import (
 // ExposureReview 按技能保留预览时的旧主张，供撤回时核对。
 type ExposureReview struct {
 	p.Impact
-	Origin  string
-	version uint64
-	exits   []p.ExitScope
+	Origin        string
+	MigrationPath string
+	version       uint64
+	exits         []p.ExitScope
 }
 
-// PreviewExposure 只预览已接管的个人原件。确认时只提交本次预览通过的目标。
+// PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
 func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 	m := a.model.Peek()
+	if len(items) > 0 && items[0].Location.Workspace != "" {
+		workspace := items[0].Location.Workspace
+		review := ExposureReview{Impact: p.Impact{Operation: p.ProjectLevel, Scope: p.SurfaceScope{Workspace: workspace}}}
+		for _, item := range items {
+			loc := item.Location
+			support := hostprofile.Support(p.Profile{Host: item.Host}, p.SurfaceScope{Workspace: workspace, Host: item.Host})
+			if loc.Workspace != workspace || !slices.Contains(m.InstalledHosts, item.Host) || !slices.Contains(support.Levels, item.Level) || !slices.ContainsFunc(m.Projects.Entries, func(e p.Entry) bool {
+				return e.Workspace == workspace && e.Dir == loc.Dir && slices.Contains(e.Hosts, item.Host)
+			}) {
+				return ExposureReview{}, fmt.Errorf("%s 无法在 %s 中设置此项目档位。%s请重新扫描后再选择。", loc.Dir, item.Host, support.Limit)
+			}
+			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
+		}
+		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
+			review.MigrationPath = a.registry.MigrationPath(v)
+		}
+		return review, nil
+	}
 	impact, err := a.projector().PreviewExposure(p.SelectionSet{Operation: p.PersonalLevel, Items: items}, m.Catalog, m.Records)
 	review := ExposureReview{Impact: impact}
 	for _, target := range impact.Targets {
@@ -50,6 +71,25 @@ type ExposureResult struct {
 	Err    error
 }
 
+// 项目按规范目录互斥，个人按技能身份互斥。切换同一技能的宿主也要等待上一轮完成。
+func (r *ExposureReview) Includes(id p.SkillID, dir p.CanonicalPath, project bool) bool {
+	if (r.Operation == p.ProjectLevel) != project {
+		return false
+	}
+	return slices.ContainsFunc(r.Targets, func(t p.InstallTarget) bool {
+		if project {
+			return t.Path == string(dir)
+		}
+		return t.Claim.ID == id
+	})
+}
+
+type exposureBatch struct {
+	done    chan struct{}
+	records p.Records
+	blocked error
+}
+
 func (a *App) ConfirmExposure(review ExposureReview) error {
 	m := a.model.Peek()
 	if m.Loading || m.Blocked != nil || a.inFlight != nil || m.Progress != nil || a.exiting {
@@ -57,27 +97,38 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 	}
 	for _, pending := range m.PendingExposure {
 		for _, target := range pending.Targets {
-			if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.ID == target.Claim.ID }) {
+			if review.Includes(target.Claim.ID, p.CanonicalPath(target.Path), pending.Operation == p.ProjectLevel) {
 				return nil
 			}
 		}
 	}
 	previous := a.exposureTail
-	done := make(chan struct{})
-	a.exposureTail = done
+	batch := &exposureBatch{done: make(chan struct{})}
+	a.exposureTail = batch
 	a.exposureVersion++
 	review.version = a.exposureVersion
 	m.PendingExposure = append(slices.Clone(m.PendingExposure), &review)
 	a.model.Set(m)
 	// 上一轮投递后才开始下一轮。退出时可直接等队尾，不依赖主线程继续处理消息。
 	run := func() error {
-		defer close(done)
+		defer close(batch.done)
+		records := m.Records
+		var err error
 		if previous != nil {
-			<-previous
+			<-previous.done
+			// 共用宿主配置。上一批可能已写入但窗口尚未发布，须沿用该批的磁盘读回。
+			records, err = previous.records, previous.blocked
 		}
-		err := a.writeExposure(review)
+		if err == nil {
+			if review.Operation == p.ProjectLevel {
+				err = a.applyProject(review.Impact, records)
+			} else {
+				err = a.writeExposure(review)
+			}
+		}
 		ctx := context.Background()
 		scan := a.scan(ctx, a.registry.Load)
+		batch.records, batch.blocked = scan.Records, scan.Blocked
 		view := a.inspect(ctx, scan)
 		err = errors.Join(err, scan.Blocked)
 		publish := func() {
@@ -86,6 +137,9 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 			}
 			current := a.model.Peek()
 			current.PendingExposure = slices.DeleteFunc(slices.Clone(current.PendingExposure), func(v *ExposureReview) bool { return v == &review })
+			if a.exposureTail == batch {
+				a.exposureTail = nil
+			}
 			if review.version > a.publishedExposure {
 				a.publishedExposure = review.version
 				current.Scan, current.CheckView = scan, view
@@ -128,7 +182,47 @@ func (a *App) applyExposure(review ExposureReview) error {
 	if err != nil {
 		return err
 	}
-	results := a.projector().Reconcile(impact, records)
+	return exposureErrors(a.projector().Reconcile(impact, records))
+}
+
+// ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。
+func (a *App) applyProject(impact p.Impact, records p.Records) error {
+	projector := a.projector()
+	grouped := map[p.Host][]p.InstallTarget{}
+	for _, t := range impact.Targets {
+		h := t.Claim.Host
+		grouped[h] = append(grouped[h], t)
+	}
+	var claims []p.ProjectClaim
+	for _, h := range slices.Sorted(maps.Keys(grouped)) {
+		impact.Scope.Host, impact.Targets = h, grouped[h]
+		results := projector.ApplyProject(impact, records)
+		if err := exposureErrors(results); err != nil {
+			return projectFailure(claims, err)
+		}
+		if len(results) != len(impact.Targets) {
+			return projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
+		}
+		for _, result := range results {
+			t := result.Target
+			claims = append(claims, p.ProjectClaim{Path: p.CanonicalPath(t.Path), Host: h, Level: t.Claim.Level})
+		}
+	}
+	_, err := a.registry.Commit(registry.SetProjectExposure(claims))
+	if err != nil {
+		return projectFailure(claims, err)
+	}
+	return nil
+}
+
+func projectFailure(applied []p.ProjectClaim, err error) error {
+	for _, c := range applied {
+		err = fmt.Errorf("%s 已应用本机设置（%s），请核对登记。%w", c.Host, c.Path, err)
+	}
+	return err
+}
+
+func exposureErrors(results []p.Readback) error {
 	var failures []error
 	for _, r := range results {
 		for _, issue := range r.Issues {

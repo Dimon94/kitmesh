@@ -366,6 +366,6 @@ func (a *App) TerminateInFlight() {
 	a.model.Peek().Preview.discard()
 	a.previewReads.Wait()
 	if a.exposureTail != nil {
-		<-a.exposureTail
+		<-a.exposureTail.done
 	}
 }

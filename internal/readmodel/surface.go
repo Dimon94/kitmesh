@@ -120,6 +120,11 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 		}
 	}
 	// 只有读者或候选的入口也列出，不可写宿主和项目候选不会从核对中消失。
+	for _, entry := range catalog.Installations {
+		if entry.Workspace != "" && scope.Workspace == "" && len(facts.Reach[entry.Dir]) > 0 {
+			add(p.Location{Workspace: entry.Workspace, RowID: entry.RowID, Dir: entry.Dir}, entry.Name, p.SkillID{})
+		}
+	}
 	for _, dir := range slices.Sorted(maps.Keys(facts.Reach)) {
 		if len(facts.Reach[dir]) > 0 {
 			add(p.Location{Dir: dir}, filepath.Base(string(dir)), p.SkillID{})

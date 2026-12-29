@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -314,33 +317,140 @@ func TestProjectCardReaders(t *testing.T) {
 			t.Fatal(label, view.Texts())
 		}
 	}
-	checkReadOnly := func(label string) {
-		t.Helper()
-		item, ok := view.AccessNamed(label)
-		if !ok || !item.Disabled || item.Description != "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。" {
-			t.Fatalf("%s 未说明只读状态：%+v", label, item)
+	for _, label := range []string{"demo-app 档位 常驻自动", "lint 档位 常驻自动", "demo-app · Codex", "lint · Pi"} {
+		if item, ok := view.AccessNamed(label); !ok || item.Disabled {
+			t.Fatal(label, item)
 		}
 	}
-	for _, label := range []string{"demo-app 档位 常驻自动", "lint 档位 常驻自动", "demo-app · Codex", "lint · Pi", "deploy · Claude Code"} {
-		checkReadOnly(label)
+	for _, label := range []string{"deploy · Claude Code", "lint · Antigravity", "deploy · Pi"} {
+		if item, ok := view.AccessNamed(label); !ok || !item.Disabled || item.Description == "" {
+			t.Fatal(label, item)
+		}
 	}
-	if err := view.Click("展开 lint"); err != nil {
-		t.Fatal(err)
-	}
-	view.Frame()
-	checkReadOnly("lint · Codex 档位 常驻自动")
 	if _, ok := view.AccessNamed("deploy 档位 常驻自动"); ok {
 		t.Fatal("Claude Code 不支持项目调档")
 	}
-	m := a.Model()
-	var row listRow
-	row.controls(groups(m, windowScope{Kind: app.Projects}, false)[0].all, m.InstalledHosts, nil)
-	if len(row.agents) != 4 {
-		t.Fatal(row.agents)
-	}
-	for _, b := range row.agents {
-		if b.mixed || !b.on || b.toggle != nil {
-			t.Fatal(b)
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err, view.Texts())
 		}
+		view.Frame()
+	}
+	click("展开 lint")
+	click("lint · Codex 档位 常驻自动")
+	for _, name := range []string{"按需搜索", "仅手动"} {
+		if node, ok := view.AccessNamed(name); !ok || !node.Disabled || !strings.Contains(node.Description, "Codex") {
+			t.Fatal(node)
+		}
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	click("demo-app 档位 常驻自动")
+	click("停用")
+	click("确认更改")
+	if len(a.Model().Records.ProjectClaims) != 2 {
+		t.Fatal(a.Model().Records.ProjectClaims, view.Texts())
+	}
+	click("lint · Pi")
+	click("确认更改")
+	if claims := a.Model().Records.ProjectClaims; len(claims) != 1 || claims[0].Host != p.Codex || claims[0].Level != p.Disabled {
+		t.Fatal(claims)
+	}
+	click("lint · Codex 档位 停用")
+	click("常驻自动")
+	click("确认更改")
+	if len(a.Model().Records.ProjectClaims) != 0 {
+		t.Fatal(a.Model().Records.ProjectClaims)
+	}
+}
+
+func TestProjectExposureFeedback(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "pi", "codex")
+	root := filepath.Join(l.Home, "sample")
+	dir := filepath.Join(root, ".agents/skills/lint")
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+	if err := app.Open(l).AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 4)
+	a := app.OpenWithPost(l, func(fn func()) { posted <- fn })
+	defer a.TerminateInFlight()
+	(<-posted)()
+	a.SelectScope(app.Projects)
+	view := ui.NewTester(func() { windowContent(a, l, newWindowState(a), ui.NewSignal(false)) }, 860, 640)
+	defer view.Close()
+	view.UseScreenReader()
+	enter := func(label string) ui.AccessInfo {
+		t.Helper()
+		n := focusButton(t, view, label)
+		view.Key(0, ui.KeyEnter)
+		view.Frame()
+		return n
+	}
+	for i, step := range []struct{ button, choice, after string }{
+		{"sample 档位 常驻自动", "按需搜索", "sample 档位 各不相同"},
+		{"lint · Codex", "", "lint · Codex"},
+		{"lint 档位 各不相同", "仅手动", "lint 档位 停用"},
+	} {
+		b := enter(step.button)
+		if step.choice != "" {
+			enter(step.choice)
+		}
+		if !view.Focused("取消") {
+			t.Fatal(view.Texts())
+		}
+		if i == 0 {
+			path := "项目技能　" + dir
+			if err := view.Focus(path); err != nil {
+				t.Fatal(err)
+			}
+			view.Key(ui.Cmd, ui.KeyA)
+			view.Key(ui.Cmd, ui.KeyC)
+			if view.Clipboard() != path {
+				t.Fatal(view.Clipboard())
+			}
+		}
+		if i == 2 {
+			// 模拟其他窗口已停用 Pi。失败后须读回新登记，不能恢复预览前的旧快照。
+			testkit.Write(t, filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json"), strings.Replace(string(registryBytes(t, l)), `"indexed"`, `"disabled"`, 1))
+			testkit.Write(t, filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json"), "{")
+		}
+		enter("确认更改")
+		sameButton(t, view, b, b.Name, false)
+		view.Key(0, ui.KeyEnter)
+		view.Frame()
+		if view.HasExactText("确认更改") || len(a.Model().PendingExposure) != 1 {
+			t.Fatal("重复提交", view.Texts())
+		}
+		view.Advance(uimotion.DelayShow)
+		sameButton(t, view, b, b.Name, true)
+		if !slices.Contains(view.Announcements(), "正在更改 "+strings.Split(b.Name, " 档位")[0]) {
+			t.Fatal(view.Announcements())
+		}
+		(<-posted)()
+		view.Frame()
+		sameButton(t, view, b, step.after, true)
+		view.Advance(uimotion.MinDwell)
+		sameButton(t, view, b, step.after, false)
+		result := a.Model().Exposure
+		if i == 2 {
+			if result.Err == nil || !strings.Contains(strings.Join(view.Texts(), " "), "Pi 项目配置不可解析") || !slices.Contains(view.Announcements(), "未能更改技能档位。"+result.Err.Error()) {
+				t.Fatal(result, view.Texts())
+			}
+		} else if result.Err != nil || !slices.Contains(view.Announcements(), "已更改技能档位") {
+			t.Fatal(result, view.Announcements())
+		}
+		records, err := registry.New(l).Load()
+		if err != nil || len(records.ProjectClaims) != min(i+1, 2) || records.ProjectClaims[0].Level != []p.ExposureLevel{p.Indexed, p.Indexed, p.Disabled}[i] || !slices.Equal(records.ProjectClaims, a.Model().Records.ProjectClaims) {
+			t.Fatal(err, records.ProjectClaims)
+		}
+	}
+}
+
+func TestCheckTimeoutMessage(t *testing.T) {
+	if text := checkFailure(context.DeadlineExceeded); !strings.Contains(text, "超时") || strings.Contains(text, "deadline") {
+		t.Fatal(text)
 	}
 }

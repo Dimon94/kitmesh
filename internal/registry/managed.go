@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -150,7 +152,8 @@ func (doc v3) readClaims(out *personal.Records) error {
 	projects := make(map[projectSlot]bool)
 	for _, c := range doc.ProjectClaims {
 		key := projectSlot{c.Path, c.Host}
-		supported := c.Host == personal.Pi && validLevel(c.Level) || c.Host == personal.Codex && (c.Level == personal.Direct || c.Level == personal.Disabled)
+		support := hostprofile.Support(personal.Profile{Host: c.Host}, personal.SurfaceScope{Workspace: c.Path, Host: c.Host})
+		supported := slices.Contains(support.Levels, c.Level)
 		if !absolute(string(c.Path)) || !supported || projects[key] {
 			return errors.New("projectVisibilityClaims")
 		}

@@ -32,6 +32,9 @@ func InstallOptions(locations p.Locations) ([]p.Profile, []p.BlockedHost) {
 		}
 		host := root.Hosts[0]
 		if !installed(home, host) {
+			if path := unexecutable(home, host); path != "" {
+				blocked = append(blocked, p.BlockedHost{Host: host, Issue: p.Issue{Path: path, Reason: "此程序没有执行权限。请恢复执行权限后重新检测。"}})
+			}
 			continue
 		}
 		if issue := rootIssue(home, root.Path); issue.Path != "" {
@@ -55,13 +58,33 @@ func InstallOptions(locations p.Locations) ([]p.Profile, []p.BlockedHost) {
 	return profiles, blocked
 }
 
-func installed(home string, host p.Host) bool {
-	commands := []string{string(host)}
+func commands(host p.Host) []string {
 	if host == p.Antigravity {
-		commands = append(commands, "agy")
+		return []string{string(host), "agy"}
 	}
+	return []string{string(host)}
+}
+
+// unexecutable 返回未通过执行检查、但在命令位置存在的普通文件，供说明原因。
+func unexecutable(home string, host p.Host) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	dirs := append(filepath.SplitList(os.Getenv("PATH")), filepath.Join(home, ".local/bin"))
+	for _, name := range commands(host) {
+		for _, dir := range dirs {
+			path := filepath.Join(dir, name)
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
+func installed(home string, host p.Host) bool {
 	userHome, _ := os.UserHomeDir()
-	for _, name := range commands {
+	for _, name := range commands(host) {
 		if executable(name) || executable(filepath.Join(home, ".local/bin", name)) {
 			return true
 		}

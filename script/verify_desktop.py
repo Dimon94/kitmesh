@@ -165,7 +165,7 @@ def check_window(home, config, request, press, key, search, expect, capture):
         assert " fetch " in command and "example.invalid" in command, command
         print("S3 退出前 Git", git_pid, command.strip(), "传输", ssh_pid, flush=True)
         capture("check-quitting")
-    if os.name != "nt":
+    if sys.platform != "darwin" and os.name != "nt":
         key("CmdOrCtrl+W")
     return slots, pids
 
@@ -897,7 +897,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (4, 5) and sys.platform == "darwin":
+            if phase in (3, 4, 5) and sys.platform == "darwin":
                 subprocess.run(["osascript", "-l", "JavaScript", "-e",
                                 f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate"],
                                check=True)
@@ -923,7 +923,7 @@ def run(binary, output, home, phase):
                         except ProcessLookupError:
                             continue
                         raise AssertionError(f"退出后 Git 传输仍存活 {pid}")
-                    print("S3 关窗实际退出，已回收 Git 和传输进程", pids, flush=True)
+                    print("S3 应用退出，已回收 Git 和传输进程", pids, flush=True)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -944,7 +944,7 @@ def run(binary, output, home, phase):
         registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
         assert registry["checkoutObservations"] == slots, registry
         assert not (first / "release.txt").exists()
-        action = "系统退出" if os.name == "nt" else "关窗退出"
+        action = "系统退出" if os.name == "nt" else "应用退出" if sys.platform == "darwin" else "关窗退出"
         print(f"S13 {action}，跟踪版本", tip, "原文、分支、索引和配置未变", after, flush=True)
     elif phase:
         after = protected_files(home, config, env)

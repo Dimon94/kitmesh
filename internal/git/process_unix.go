@@ -35,7 +35,8 @@ func killGroup(pgid int) error {
 		if err == syscall.ESRCH {
 			return nil
 		}
-		if err != nil {
+		// macOS 只剩僵尸组长时返回 EPERM，下一轮仍可命中迟入组的孙进程。
+		if err != nil && err != syscall.EPERM {
 			return err
 		}
 	}

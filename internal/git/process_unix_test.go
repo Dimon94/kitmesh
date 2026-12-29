@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/git"
@@ -32,6 +34,12 @@ func TestCancelDuringSpawn(t *testing.T) {
 		for os.Getppid() == parent {
 			time.Sleep(time.Millisecond)
 		}
+		if os.Getenv("KITMESH_WAIT_TO_JOIN") == "1" {
+			fmt.Fprintln(ready, parent)
+			if _, err := os.NewFile(4, "join").Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := syscall.Setpgid(0, parent); err != nil {
 			t.Fatal(err)
 		}
@@ -40,6 +48,13 @@ func TestCancelDuringSpawn(t *testing.T) {
 		return
 	}
 
+	t.Run("afterFirstKill", func(t *testing.T) { cancelDuringSpawn(t, false) })
+	if runtime.GOOS == "darwin" {
+		t.Run("afterEPERM", func(t *testing.T) { cancelDuringSpawn(t, true) })
+	}
+}
+
+func cancelDuringSpawn(t *testing.T, late bool) {
 	dir := t.TempDir()
 	script(t, dir, "git", `KITMESH_LATE_CHILD=1 "$1" -test.run=^TestCancelDuringSpawn$ &
 wait`)
@@ -54,27 +69,72 @@ wait`)
 	defer cancel()
 	cmd := git.CommandContext(ctx, os.Args[0])
 	cmd.ExtraFiles = []*os.File{w}
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	var release *os.File
+	if late {
+		gate, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Close()
+		defer writer.Close()
+		release = writer
+		t.Setenv("KITMESH_WAIT_TO_JOIN", "1")
+		cmd.ExtraFiles = append(cmd.ExtraFiles, gate)
+	} else {
+		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	}
-	w.Close()
+
 	var pid, group int
-	if _, err := fmt.Fscanln(r, &pid); err != nil {
-		t.Fatal(err)
-	}
 	start := time.Now()
-	cancel()
-	// 保留组长直到入组完成，避免测试本身先回收组长。
-	_, joined := fmt.Fscanln(r, &group)
-	err = cmd.Wait()
+	run := func(t *testing.T) {
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		if _, err := fmt.Fscanln(r, &pid); err != nil {
+			t.Fatal(err)
+		}
+		if !late {
+			start = time.Now()
+		}
+		cancel()
+		if late {
+			var parent int
+			if _, err := fmt.Fscanln(r, &parent); err != nil || parent != cmd.Process.Pid {
+				t.Fatal("未观察到组长退出", parent, err)
+			}
+			// 用虚拟时钟让第 10 ms 的信号命中僵尸组长，再放行真实孙进程。
+			probe := syscall.Kill(-parent, 0)
+			t.Logf("仅剩组长时 kill(-%d, 0) = %v", parent, probe)
+			if !errors.Is(probe, syscall.EPERM) {
+				t.Error("未复现僵尸组长的 EPERM")
+			}
+			time.Sleep(11 * time.Millisecond)
+			synctest.Wait()
+			if _, err := release.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 保留组长直到入组完成，避免测试本身先回收组长。
+		_, joined := fmt.Fscanln(r, &group)
+		if late {
+			time.Sleep(40 * time.Millisecond)
+			synctest.Wait()
+		}
+		err = cmd.Wait()
+		if joined != nil || group != cmd.Process.Pid {
+			t.Fatalf("孙进程 %d 未加入组 %d：%d，%v", pid, cmd.Process.Pid, group, joined)
+		}
+		if err == nil || !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("取消返回 %v，ctx=%v", err, ctx.Err())
+		}
+	}
+	if late {
+		synctest.Test(t, run)
+	} else {
+		run(t)
+	}
 	elapsed := time.Since(start)
-	if joined != nil || group != cmd.Process.Pid {
-		t.Fatalf("孙进程 %d 未加入组 %d：%d，%v", pid, cmd.Process.Pid, group, joined)
-	}
-	if err == nil || !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatalf("取消返回 %v，ctx=%v", err, ctx.Err())
-	}
 	for syscall.Kill(pid, 0) == nil && time.Since(start) < 2*time.Second {
 		time.Sleep(time.Millisecond)
 	}

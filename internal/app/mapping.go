@@ -37,6 +37,7 @@ func (a *App) commitMapping(event audit.MappingEvent) error {
 	change := registry.RemoveMapping(path, target)
 	if event.Outcome == audit.MappingCreated {
 		if _, claimed := m.Records.Mappings[path]; !claimed {
+			// 映射提交在 UI 线程同步完成，不占运行槽，退出无法打断它，没有可取消的本轮上下文。
 			current := a.scan(context.Background(), func() (p.Records, error) { return m.Records, nil }).Catalog
 			if !slices.ContainsFunc(current.BindableCopies, func(i p.Installation) bool { return i.Dir == path }) {
 				return fmt.Errorf("安装位置 %s 已不可用。请核对复制目录后重新读取。", path)

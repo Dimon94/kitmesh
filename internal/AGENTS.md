@@ -159,6 +159,7 @@
 
 - repo://internal/hostprofile/support.go 持有唯一宿主能力表。`Support(profile, scope)` 个人给完整四档，项目 Pi 四档、Codex 只有常驻和停用，Claude Code 与 Antigravity 返回空档位和限制原因。Registry 解码项目主张也调用它。`Readers(profile, entry)` 只回答本宿主是否读取该入口，汇总各 Profile 得到共享入口的全部读者；项目入口只是候选。`NativeCommand(host, name)` 只给复核提示。`InstallOptions` 另报命令位置存在但无执行权限的宿主。运行 `go test -v ./internal/hostprofile -run 'Readers|Support|InstallOptions'`。
 - repo://internal/registry/exposure.go 经同一 `Commit` 提交 `SetExposure`、`SetProjectExposure`、`SetIndexMode` 与 `FinishExit`。个人档位只改已接管技能的所选槽，停用记下上次启用档。项目档位按 `Support` 拒绝，常驻自动即撤掉例外。退出只接受 `Failed`、`NotRun` 为空且目标均已移除或缺失的结果，解除保留原件登记；原件失联时须锚点唯一、全部停用且无待撤产物。同值返回 `ErrNoChange`，v1/v2 首次写入 v3 字段时保留一份迁移前原字节。运行 `go test -v ./internal/registry -run 'Exposure|IndexMode|FinishExit'`。
+- repo://internal/projection/project.go 的 `ApplyProject(approved, current)` 按 ADR 0014 调和项目档位，只写用户目录与应用支持目录，不写项目。`Scope` 给项目和宿主，`Target.Path` 为项目技能规范目录，`Claim.Level` 为目标档位。宿主配置跨项目共用，故以 `current.ProjectClaims` 叠加本批得出完整期望。任一目标不在 `Support` 内则整批拒绝、零写入。Pi 写用户级扩展 `extensions/kitmesh-project-skills/index.ts`、`kitmesh-project-skills.json`，仅为含 indexed 技能的项目在 `com.dimon.kitmesh/project-indexes/pi/<hash>/` 写静态索引并清除失效索引。Codex 按 SKILL.md 绝对路径合并 `config.toml` 的 `[[skills.config]]`，恢复常驻只删内容未改的自有段，用户段只改 `enabled`；首写留单槽备份或缺失标记，替换前复核原字节，链接或漂移即拒写。逐目标从磁盘重新读回，调用方仅在全部读回无 Issues 时经 `SetProjectExposure` 与 `Commit` 保存。运行 `go test -v ./internal/projection -run ApplyProject`。
 
 | 场景 | 公开入口 |
 | --- | --- |

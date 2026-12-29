@@ -212,4 +212,51 @@ func TestS6ConfirmBindsPreviewedBody(t *testing.T) {
 			}
 		}
 	})
+	retarget := func(t *testing.T, link, dest string) {
+		t.Helper()
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dest, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("预览后只改资源字节零写入", func(t *testing.T) {
+		r := newExposureRig(t)
+		impact := previewPi(r, r.projector)
+		testkit.Write(t, filepath.Join(r.x.MainDir, "resource.txt"), "换过的资源\n")
+		committed := commitPi(r, impact)
+		before := mtimes(t, r.x.Locations.Home)
+		rb := r.projector.Reconcile(impact, committed)[0]
+		if rb.Entry != p.VerificationFailed || !strings.Contains(rb.Issues[0].Reason, "重新预览") {
+			t.Fatalf("资源改动未拒绝 %+v", rb)
+		}
+		if after := mtimes(t, r.x.Locations.Home); len(after) != len(before) || present(entryOf(r, p.Pi)) {
+			t.Fatal("拒绝后仍有写入")
+		}
+	})
+	t.Run("预览后同目录改指资源链接被拒", func(t *testing.T) {
+		r := newExposureRig(t)
+		resource := filepath.Join(r.x.MainDir, "resource.txt")
+		testkit.Write(t, resource+".alt", "另一份资源\n")
+		retarget(t, resource, "SKILL.md")
+		impact := previewPi(r, r.projector)
+		retarget(t, resource, "resource.txt.alt")
+		rb := r.projector.Reconcile(impact, commitPi(r, impact))[0]
+		if rb.Entry != p.VerificationFailed || present(entryOf(r, p.Pi)) {
+			t.Fatalf("链接改指未拒绝 %+v", rb)
+		}
+	})
+	t.Run("内容和指向不变时确认有效", func(t *testing.T) {
+		r := newExposureRig(t)
+		resource := filepath.Join(r.x.MainDir, "resource.txt")
+		retarget(t, resource, "SKILL.md")
+		impact := previewPi(r, r.projector)
+		retarget(t, resource, "SKILL.md")
+		testkit.Write(t, filepath.Join(r.x.MainDir, "SKILL.md"), read(t, filepath.Join(r.x.MainDir, "SKILL.md")))
+		exposureVerified(t, r.projector.Reconcile(impact, commitPi(r, impact)))
+		if !present(entryOf(r, p.Pi)) {
+			t.Fatal("有效预览未写入")
+		}
+	})
 }

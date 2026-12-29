@@ -305,10 +305,11 @@ func planEntry(t p.InstallTarget, files entryFiles, entry p.Entry) (entryPlan, e
 	return entryPlan{}, err
 }
 
+// digest 覆盖入口会写出的全部内容：生成文件的字节、待删项、每个链接的指向及其原件项的类型、可执行位、字节或链接目标。
 func (e entryPlan) digest() string {
 	var b bytes.Buffer
 	for _, a := range e.write {
-		b.WriteString(a.path + "\x00" + a.link + "\x00")
+		b.WriteString(a.path + "\x00" + a.link + "\x00" + a.source + "\x00")
 		b.Write(a.data)
 		b.WriteByte(0)
 	}

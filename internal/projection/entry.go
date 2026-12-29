@@ -18,6 +18,9 @@ import (
 
 const markerName = ".kitmesh-managed.json"
 
+// isolationPolicy 是非常驻档位关闭宿主隐式调用的策略文件内容。
+const isolationPolicy = "policy:\n  allow_implicit_invocation: false\n"
+
 type marker struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	Kind          string          `json:"kind"`
@@ -101,7 +104,7 @@ func filesFor(t p.InstallTarget, entry p.Entry) (entryFiles, error) {
 		out.files = append(out.files, links...)
 	}
 	if t.Claim.Level != p.Direct {
-		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte("policy:\n  allow_implicit_invocation: false\n")})
+		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte(isolationPolicy)})
 	}
 	return out, nil
 }

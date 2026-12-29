@@ -4,9 +4,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"maps"
+	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 )
 
 func fieldError(field, reason, remedy string) *mcp.Failure {
@@ -58,6 +60,20 @@ func (db *registry) plan(c mcp.Change, added definition.Definition) (registratio
 	}
 	switch c.Kind {
 	case mcp.Add, mcp.Edit:
+		if c.Draft.OAuth != nil {
+			next.Server.OAuth = *c.Draft.OAuth
+		}
+		if next.Server.OAuth.Enabled {
+			link, ok := next.Server.Link.(definition.HTTP)
+			if !ok || !oauth.ValidResource(link.URL) {
+				return change, fieldError("url", "OAuth 需要安全的 HTTP 地址。", "请使用 HTTPS 或本机回环地址。")
+			}
+			for k := range link.Headers {
+				if strings.EqualFold(k, "Authorization") {
+					return change, fieldError("headers", "OAuth 与手动授权头冲突。", "请移除 Authorization 请求头。")
+				}
+			}
+		}
 		if !db.available(next.Server) {
 			return change, &mcp.Failure{Code: mcp.NameConflict, Field: "name", Reason: "资源库中已有同名服务器。", Remedy: "请换一个名称。"}
 		}

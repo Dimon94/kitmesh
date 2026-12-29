@@ -113,6 +113,7 @@ func (l *library) syncChange(db *registry, plan *intent) *mcp.Failure {
 		return failure
 	}
 	db.Records = next.Records
+	db.retired = next.retired
 	db.LastWrite = nil
 	plan.Expected = plan.Change.After
 	if rec := db.find(plan.id()); rec != nil {

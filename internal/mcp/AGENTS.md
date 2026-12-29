@@ -113,3 +113,10 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 3. `router/mapping.go` 过滤禁用工具，策略参与各入口通知指纹。`router/policy.go` 用最新列举的 schema 计算可注入字段，列举时在字段的 `default` 标明有效值，并从 `required` 中移除。仅向 `properties` 明确声明的兼容字段传入已绑定会话的入口名。工具级 `ClientNameParam` 优先于服务器设置。显式参数优先于入口名，入口名优先于静态缺省值。
 4. `router/router.go` 转发前核对禁用状态和当前策略。列举结果的 `_meta["kitmesh/warnings"]` 按公开名列出不兼容字段，调用成功时返回该工具的跳过字段。缺失受影响的必填参数时拒绝转发。`LocalServer.DirectLimited(route, host)` 为真时须显示直连限制，单项直连、总路由关闭或宿主未连接时均不能拦截直连调用。
 5. `go test -race -count=1 -v ./internal/mcp/library ./internal/mcp/router -run TestM09` 覆盖登记重开、陈旧版本、离线拒绝、四入口合成 stdio 回显、双端通知、上游新增工具与 schema 漂移。
+
+## M07 共享 HTTP 授权
+
+1. `library.go` 和 `server_record.go` 只登记 OAuth 开关和公开 Client ID。旧登记默认关闭。新增和编辑通过 `Draft.OAuth` 提交，编辑省略时保留原值，显式零值关闭。`library/draft.go` 拒绝非 HTTP、非回环明文地址和手动 Authorization 头冲突。`library/definition.go` 将授权配置纳入陈旧版本核对。
+2. `library/registry.go` 的 `NewWithRouter` 默认接系统钥匙串。`NewWithStore` 允许测试隔离存储。调用方经 `OAuthLibrary.OAuthSession` 按登记 ID、URL、Client ID 取得同一凭据和刷新锁，登录密钥只传给 Session。移除、改源、换客户端和关闭授权在登记替换后撤销并清除整条凭据。`library/route.go` 在分组交付成功后交接旧目标。`library/library.go` 的返回快照用 `OAuthCleanup` 报告结果。LocalCleared 为假时提示检查钥匙串，RemoteMayRemainValid 为真时提示到服务端撤销。清理失败不回滚登记。
+3. `router/router.go` 按服务器共享授权会话，重连复用，配置变更时替换。列举失败在原失败表给出登录或解锁指引，调用失败返回脱敏错误。`transport/remote.go` 的 OpenOAuth 只接受 Streamable HTTP，每次发送前取令牌，401 只用遭拒令牌刷新并重发一次。拒绝重定向。`transport/session.go` 禁止透传 OAuth 上游原始错误，`transport/failure.go` 区分登录失效和存储不可用。
+4. 临时 HOME 中运行 `go test -race -count=1 ./internal/mcp/transport ./internal/mcp/router ./internal/mcp/library -run TestOAuth`。三个目录的 `oauth_test.go` 分别验证单次重发与脱敏、双宿主共享登录与并发刷新、登记重开与清理结果。

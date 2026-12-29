@@ -43,3 +43,22 @@ func TestInspectionLateResults(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectionRename(t *testing.T) {
+	l := testkit.New(t)
+	write := func(dir, name string) {
+		testkit.Write(t, filepath.Join(l.Home, ".claude/skills", dir, "SKILL.md"), "---\nname: "+name+"\ndescription: "+dir+"\n---\n")
+	}
+	write("one", "alpha")
+	a := Open(l)
+	row := a.Model().Catalog.Unattributed[0]
+	scope := p.SurfaceScope{Host: p.Claude}
+	a.InspectSkill(row, scope)
+	write("one", "beta")
+	write("two", "beta")
+	a.InspectSkill(row, scope)
+	d := a.Model().Inspection.Detail
+	if d.Command != "/beta" || len(d.Entries) != 1 || d.Entries[0].Dir != row.Dir || len(d.Conflicts) != 1 || filepath.Base(string(d.Conflicts[0].Dir)) != "two" {
+		t.Fatalf("改名后重查应仍选 one，且仅与 two 冲突。命令 %q，入口 %v，冲突 %v", d.Command, d.Entries, d.Conflicts)
+	}
+}

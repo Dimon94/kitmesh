@@ -34,9 +34,10 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	scope := r.Scope
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
+	name := row.Name
 	for _, s := range c.Skills {
 		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id = s.RowID
+			id, name = s.RowID, s.Name
 			d.Checkouts = s.Checkouts
 			if scope.Workspace == "" {
 				d.Original = s.Dir
@@ -45,7 +46,7 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	}
 	for _, s := range c.Unattributed {
 		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id = s.RowID
+			id, name = s.RowID, s.Name
 		}
 	}
 	for _, e := range c.Installations {
@@ -57,7 +58,7 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 			if slices.Contains(e.Hosts, scope.Host) {
 				d.CommandDir = e.Dir
 			}
-		} else if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(row.Name)) && slices.Contains(e.Hosts, scope.Host) {
+		} else if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(name)) && slices.Contains(e.Hosts, scope.Host) {
 			d.Conflicts = append(d.Conflicts, e)
 		}
 	}

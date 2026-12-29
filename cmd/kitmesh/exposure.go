@@ -72,9 +72,10 @@ func (v *listRow) bindControls(rows []member, hosts []p.Host, edit editExposure,
 		return
 	}
 	title, key := v.title, v.key
-	live := ui.NewMemoFunc(func() *listRow {
+	// 搜索移除行后，退场绘制仍会读取最后一帧。行卸载只停止订阅，保留快照。
+	live := ui.NewSignal[*listRow](nil)
+	ui.WatchFunc(func() []p.Claim { return edit.a.Model().Records.Claims }, func(claims, _ []p.Claim) {
 		bound := slices.Clone(rows)
-		claims := edit.a.Model().Records.Claims
 		for i, r := range bound {
 			if r.claims == nil {
 				continue
@@ -94,9 +95,9 @@ func (v *listRow) bindControls(rows []member, hosts []p.Host, edit editExposure,
 		} else {
 			next.controls(bound, hosts, edit)
 		}
-		return next
-	}, nil)
-	initial := ui.Untrack(live.Get)
+		live.Set(next)
+	}, slices.Equal)
+	initial := live.Peek()
 	v.edit, v.rows, v.level, v.levels, v.agents = initial.edit, initial.rows, initial.level, initial.levels, initial.agents
 	v.live = live.Get
 }

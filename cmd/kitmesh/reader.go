@@ -16,18 +16,24 @@ import (
 
 func readerDialog(a *app.App) {
 	ui.Show(func() bool { return a.Model().Reader != nil }, func() {
+		active := ui.Current().WindowActive()
 		open := ui.NewSignal(true)
 		ui.Watch(open.Get, func(show, _ bool) {
 			if !show {
+				// 从托盘回到原窗时，激活窗口的按下事件不应同时关闭阅读器。
+				if !active.Get() {
+					open.Set(true)
+					return
+				}
 				a.CloseReader()
 			}
 		})
 		ui.Dialog(open, func(panel ui.Element) {
-			panel.Key("reader").Label("只读阅读器").Style(transition(uimotion.Detail), s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
+			panel.OverlayShortcut(0, ui.KeyEscape, a.CloseReader).Key("reader").Label("只读阅读器").Style(transition(uimotion.Detail), s.Width(580), s.MaxWidth(s.Percent(100)), s.Height(520), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface))
 			busy := waiting(func() bool { r := a.Model().Reader; return r != nil && r.ReadingFile })
 			ui.DynamicOn(func() *app.Selection { return a.Model().Reader }, func(r *app.Selection) {
 				if r != nil {
-					readerContent(a, r, busy, func() { open.Set(false) })
+					readerContent(a, r, busy, a.CloseReader)
 				}
 			})
 		})

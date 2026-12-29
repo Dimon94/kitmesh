@@ -357,3 +357,30 @@ func TestInlineExpansionReversesDuringExit(t *testing.T) {
 		t.Fatalf("构建 %d 次，下一行位置 %v → %v → %v → %v", builds, full, partial, resumed, y())
 	}
 }
+
+func TestReaderRetainsDocumentDuringWindowActivation(t *testing.T) {
+	loc := testkit.New(t)
+	path := filepath.Join(loc.Home, ".agents/skills/alpha/SKILL.md")
+	testkit.Write(t, path, "---\nname: alpha\ndescription: 示例\n---\n正文")
+	a := app.Open(loc)
+	defer a.TerminateInFlight()
+	a.Search("alpha")
+	view := ui.NewTester(func() { readerDialog(a) }, 860, 640)
+	defer view.Close()
+	a.Read(a.Model().Catalog.Unattributed[0].RowID, "")
+	view.Frame()
+	doc := a.Model().Reader
+	view.SetFocused(false)
+	view.SetWindowActive(false)
+	view.ClickAt(ui.Point{X: 10, Y: 10})
+	view.SetWindowActive(true)
+	view.SetFocused(true)
+	if a.Model().Reader != doc || !view.HasExactText(path) || !view.HasExactText("正文") {
+		t.Fatal(view.Texts())
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if a.Model().Reader != nil || a.Model().Query != "alpha" {
+		t.Fatal("关闭后未返回搜索结果")
+	}
+}

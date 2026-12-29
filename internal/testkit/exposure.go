@@ -72,10 +72,15 @@ func SkillSearch(t testing.TB, dir string) string {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
 	out := filepath.Join(dir, "kitmesh-skill-search")
+	goPath := filepath.Join(runtime.GOROOT(), "bin", "go")
 	if runtime.GOOS == "windows" {
 		out += ".exe"
+		goPath += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-o", out, "./cmd/skill-search")
+	if _, err := os.Stat(goPath); os.IsNotExist(err) {
+		goPath = "go"
+	}
+	cmd := exec.Command(goPath, "build", "-o", out, "./cmd/skill-search")
 	cmd.Dir = filepath.Join(filepath.Dir(file), "..", "..")
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("编译 skill-search 失败 %v\n%s", err, text)

@@ -118,3 +118,16 @@ func TestExposureSessionsStayIndependent(t *testing.T) {
 		t.Fatalf("维度不全 %v", dims)
 	}
 }
+
+// TestSkillSearchWithoutGoOnPATH 验证隔离后仍能编译查询工具，且不放宽 PATH。
+func TestSkillSearchWithoutGoOnPATH(t *testing.T) {
+	isolated := t.TempDir()
+	t.Setenv("PATH", isolated)
+	helper := testkit.SkillSearch(t, t.TempDir())
+	if _, err := exec.LookPath(helper); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("PATH"); got != isolated {
+		t.Fatalf("编译后 PATH = %q，期望 %q", got, isolated)
+	}
+}

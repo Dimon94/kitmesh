@@ -283,7 +283,7 @@ var acronymBoundary = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
 func secretName(name string) bool {
 	name = camelBoundary.ReplaceAllString(name, "${1} ${2}")
 	name = acronymBoundary.ReplaceAllString(name, "${1} ${2}")
-	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == ' ' })
 	if len(words) == 0 || strings.HasPrefix(name, "--no-") {
 		return false
 	}
@@ -296,7 +296,7 @@ func secretName(name string) bool {
 
 // Gitleaks config/gitleaks.toml 的固定前缀、JWT 和 curl 认证头规则。
 // 扫描独立字段，兼收短版 GitLab、HF 与含数字的合成样本。
-var secretValue = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])(?:sk-[a-zA-Z0-9_-]{8,}|(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|glpat-[\w-]{18,}|(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99}|npm_[a-zA-Z0-9]{36}|hf_[a-zA-Z0-9]{32,}|ey[a-zA-Z0-9]{17,}\.ey[\w/-]{17,}\.[\w/-]{10,}={0,2}|(?i:basic[ \t]+[a-z0-9+/]{8,}={0,3}|bearer[ \t]+[^$\s]+))|://[^/:@\s]+:[^/@\s]+@`)
+var secretValue = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])(?:sk-[a-zA-Z0-9_-]{8,}|(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|glpat-[\w-]{18,}|(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99}|npm_[a-zA-Z0-9]{36}|hf_[a-zA-Z0-9]{32,}|ey[a-zA-Z0-9]{17,}\.ey[\w/-]{17,}\.[\w/-]{10,}={0,2}|(?i:basic[ \t]+[a-z0-9+/]{8,}={0,3}|bearer[ \t]+[^$\s]+))|://[^/:@\s]*:[^/@\s]+@`)
 
 // 无协议数据库连接串以网络地址区分用户信息和 npm 包版本、镜像摘要。
 var databaseUserInfo = regexp.MustCompile(`^[^/:@\s]+:[^/@\s]+@(?:tcp[46]?|unix)\(`)

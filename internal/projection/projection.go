@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
@@ -20,6 +21,9 @@ import (
 type Projection struct {
 	locations p.Locations
 	search    string
+	// plans 按目标与档位记下最近一次预览的入口写入摘要，确认时比对，正文变化即拒绝旧影响。
+	mu    sync.Mutex
+	plans map[string]string
 }
 
 // New 接收会话的用户目录和已打包查询工具的绝对路径。静态表不需要查询工具。

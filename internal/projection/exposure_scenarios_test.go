@@ -279,8 +279,13 @@ func TestS8LostOriginalResidueAndZeroWrite(t *testing.T) {
 
 	before := mtimes(t, home)
 	impact, err = r.projector.PreviewExposure(release, p.Catalog{}, r.records)
-	if err != nil || len(impact.Targets) != 0 || len(impact.Skipped) != 0 {
+	if err != nil || len(impact.Targets) != 0 || len(impact.Skipped) == 0 {
 		t.Fatalf("核实全空应为零写计划 %v %+v", err, impact)
+	}
+	for _, skip := range impact.Skipped {
+		if !strings.Contains(skip.Issue.Reason, "已确认缺失") {
+			t.Fatalf("确认缺失须单独列出 %+v", skip)
+		}
 	}
 	claims = claims[:0]
 	for _, c := range r.records.Claims {

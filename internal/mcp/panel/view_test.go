@@ -540,8 +540,10 @@ func TestControllerAndViewWith(t *testing.T) {
 
 func TestImportFromExistingConfig(t *testing.T) {
 	loc := testkit.New(t)
+	t.Setenv("HOME", loc.Home)
 	t.Chdir(t.TempDir())
 	codexPath := filepath.Join(loc.Home, ".codex", "config.toml")
+	t.Setenv("CODEX_HOME", filepath.Dir(codexPath))
 	if err := os.MkdirAll(filepath.Dir(codexPath), 0700); err != nil {
 		t.Fatal(err)
 	}

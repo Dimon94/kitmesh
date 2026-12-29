@@ -17,7 +17,15 @@ func observeExit(p *os.Process) bool {
 	for {
 		n, err := unix.Kevent(q, []unix.Kevent_t{change}, events[:], nil)
 		if err != unix.EINTR {
-			return err == unix.ESRCH || err == nil && n == 1 && events[0].Fflags&unix.NOTE_EXIT != 0
+			return err == unix.ESRCH || err == nil && n == 1 && exitEvent(events[0])
 		}
 	}
+}
+
+func exitEvent(event unix.Kevent_t) bool {
+	// EV_ADD 失败时仍会回传订阅的 NOTE_EXIT，只有 ESRCH 表示进程已不存在。
+	if event.Flags&unix.EV_ERROR != 0 {
+		return event.Data == int64(unix.ESRCH)
+	}
+	return event.Fflags&unix.NOTE_EXIT != 0
 }

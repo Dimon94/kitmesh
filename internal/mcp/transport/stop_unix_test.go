@@ -99,7 +99,7 @@ func TestStdioShutdown(t *testing.T) {
 					if mode == "relay" && !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
 						t.Fatalf("第 %d 轮：接力派生的同组进程仍存活", round)
 					}
-					if mode == "pipe" && alive(pid) {
+					if mode == "pipe" && alive(t, pid) {
 						syscall.Kill(pid, syscall.SIGKILL)
 						t.Fatal("同组持管道进程仍存活")
 					}

@@ -116,11 +116,20 @@ func readReport(t *testing.T, out string) report {
 	}
 }
 
+func alive(t *testing.T, pid int) bool {
+	t.Helper()
+	running, err := processAlive(pid)
+	if err != nil {
+		t.Fatalf("查询进程 %d 失败：%v", pid, err)
+	}
+	return running
+}
+
 // assertReleased 核对进程组和隔离目录均已归零，且未发生工具调用。
 func assertReleased(t *testing.T, r report, out string) {
 	t.Helper()
 	for _, pid := range []int{r.PID, r.Grandchild} {
-		if alive(pid) {
+		if alive(t, pid) {
 			t.Errorf("进程 %d 在释放后仍存活", pid)
 		}
 	}
@@ -279,7 +288,7 @@ func TestM05S11BlockedCleanup(t *testing.T) {
 			t.Fatal("重复 Close 未返回同一凭据")
 		}
 		for _, pid := range []int{r.PID, r.Grandchild} {
-			if alive(pid) {
+			if alive(t, pid) {
 				t.Errorf("进程 %d 未回收", pid)
 			}
 		}

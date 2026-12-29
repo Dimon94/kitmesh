@@ -110,7 +110,7 @@ type codexStatus struct {
 }
 
 type codexTransport struct {
-	Type    string            `json:"type" optional:"true"`
+	Type    string            `json:"type"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args" optional:"true"`
 	Env     map[string]string `json:"env" optional:"true"`

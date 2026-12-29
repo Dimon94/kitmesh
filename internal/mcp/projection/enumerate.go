@@ -1,3 +1,4 @@
+// 应用包识别改编自 yetone/magpie internal/library/mcp.go，凭据格式改编自 Gitleaks。MIT 许可见 THIRD_PARTY_LICENSES.md。
 package projection
 
 // Enumerate 只读列出一个宿主的个人 MCP 入口，供 M04 扫描使用。
@@ -14,6 +15,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
@@ -77,20 +80,27 @@ func unverifiedSource(field, reason string) *mcp.Failure {
 }
 
 func (p *projection) entries(raw []byte) ([]mcp.PersonalEntry, error) {
+	var entries []mcp.PersonalEntry
+	if p.host == personal.Codex {
+		// 只读扫描用 TOML 语义解码，不改变写入时保留原文的文档模型。
+		var doc struct {
+			Servers map[string]map[string]any `toml:"mcp_servers"`
+		}
+		if toml.Unmarshal(raw, &doc) != nil {
+			return nil, &mcp.Failure{Code: mcp.ReadFailed, Path: p.path, Reason: "个人配置有重复键或 TOML 格式错误。", Remedy: "修复个人配置后重新扫描。"}
+		}
+		for _, key := range slices.Sorted(maps.Keys(doc.Servers)) {
+			entries = append(entries, p.tomlEntry(key, doc.Servers[key]))
+		}
+		return entries, nil
+	}
 	config, err := p.decode(raw)
 	if err != nil {
 		return nil, err
 	}
-	var entries []mcp.PersonalEntry
-	switch doc := config.(type) {
-	case tomlDocument:
-		for _, key := range slices.Sorted(maps.Keys(doc.servers)) {
-			entries = append(entries, p.tomlEntry(key, doc.servers[key]))
-		}
-	case jsonConfiguration:
-		for _, key := range slices.Sorted(maps.Keys(doc.servers)) {
-			entries = append(entries, p.jsonEntry(key, doc.servers[key]))
-		}
+	doc := config.(jsonConfiguration)
+	for _, key := range slices.Sorted(maps.Keys(doc.servers)) {
+		entries = append(entries, p.jsonEntry(key, doc.servers[key]))
 	}
 	return entries, nil
 }
@@ -101,24 +111,22 @@ func (p *projection) digest(key string, content []byte) string {
 }
 
 // tomlEntry 只接受 command、args、env_vars 与 enabled。其他字段影响行为或无法往返，整行只读。
-func (p *projection) tomlEntry(key string, server *tomlServer) mcp.PersonalEntry {
-	content := server.fields.canonical()
+func (p *projection) tomlEntry(key string, server map[string]any) mcp.PersonalEntry {
+	content, err := json.Marshal(server)
 	entry := mcp.PersonalEntry{Key: key, Enabled: true, Origin: mcp.UnknownSource, Digest: p.digest(key, content)}
-	if !server.table {
-		entry.Problem = unverifiedSource(p.location(key), "入口不是独立的服务器表。")
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(content, &fields) != nil {
+		entry.Problem = unverifiedSource(p.location(key), "入口的值无法无损读取。")
 		return entry
 	}
-	fields := map[string]json.RawMessage{}
-	for field, value := range server.fields {
+	if address, ok := server["url"].(string); ok && magpieRoute(address) {
+		p.markMagpie(&entry)
+		return entry
+	}
+	for field := range fields {
 		if !slices.Contains([]string{"command", "args", "env_vars", "enabled"}, field) {
 			entry.Problem = unverifiedSource(p.location(key), "入口含本版无法保全的字段。")
-			continue
 		}
-		if !json.Valid([]byte(value)) {
-			entry.Problem = unverifiedSource(p.location(key), "入口的值无法无损读取。")
-			continue
-		}
-		fields[field] = json.RawMessage(value)
 	}
 	if raw, ok := fields["enabled"]; ok && json.Unmarshal(raw, &entry.Enabled) != nil {
 		entry.Problem = unverifiedSource(p.location(key), "入口的启用状态无法读取。")
@@ -194,11 +202,7 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 		entry.Problem = unverifiedSource(p.location(entry.Key), "入口含本版无法保全的字段。")
 	}
 	entry.Definition = &def
-	entry.Origin = origin(def)
-	if entry.Origin == mcp.PluginSource && entry.Problem == nil {
-		entry.Problem = unverifiedSource(p.location(entry.Key), "入口依赖插件运行时，声明由插件维护。")
-	}
-
+	p.classify(entry, def)
 	if reason := unsafeText(def); reason != "" && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: reason, Remedy: "请在宿主中改用受支持的 ${VAR} 引用后重新扫描。"}
 	}
@@ -210,25 +214,91 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 
 var pluginVariables = []string{"${CLAUDE_PLUGIN_ROOT}", "${extensionPath}"}
 
-func origin(def definition.Definition) mcp.SourceOrigin {
-	link, ok := def.Link.(definition.Stdio)
-	if !ok {
-		return mcp.DirectPersonal
-	}
-	words := append([]string{link.Command}, link.Args...)
-	for _, word := range words {
-		for _, variable := range pluginVariables {
-			if strings.Contains(word, variable) {
-				return mcp.PluginSource
+func (p *projection) markMagpie(entry *mcp.PersonalEntry) {
+	entry.Origin, entry.Manager = mcp.ExternalManager, "Magpie"
+	entry.Problem = unverifiedSource(p.location(entry.Key), "入口由 Magpie 管理。")
+}
+
+func (p *projection) classify(entry *mcp.PersonalEntry, def definition.Definition) {
+	entry.Origin = mcp.DirectPersonal
+	switch link := def.Link.(type) {
+	case definition.HTTP:
+		if magpieRoute(link.URL) {
+			p.markMagpie(entry)
+		}
+	case definition.SSE:
+		if magpieRoute(link.URL) {
+			p.markMagpie(entry)
+		}
+	case definition.Stdio:
+		path := strings.ToLower(strings.ReplaceAll(link.Command, `\`, "/"))
+		if strings.Contains("/"+path, "/magpie.app/contents/") || slices.ContainsFunc(link.Args, magpieRoute) {
+			p.markMagpie(entry)
+			return
+		}
+		if inAgentApp(path, p.host) {
+			entry.Origin = mcp.UnknownSource
+			entry.Problem = unverifiedSource(p.location(entry.Key), "入口随 Agent 应用提供，由应用维护。")
+			return
+		}
+		for _, word := range append([]string{link.Command}, link.Args...) {
+			for _, variable := range pluginVariables {
+				if strings.Contains(word, variable) {
+					entry.Origin = mcp.PluginSource
+					entry.Problem = unverifiedSource(p.location(entry.Key), "入口依赖插件运行时，声明由插件维护。")
+					return
+				}
 			}
 		}
 	}
-	return mcp.DirectPersonal
 }
 
-var secretName = regexp.MustCompile(`(?i)(^|[-_])(api[-_]?key|key|token|secret|pass(word|wd)?|authorization|credential|accesskey|accesstoken|clientsecret)$`)
-var secretValue = regexp.MustCompile(`(?i)(^|[^a-z0-9])((sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]+|AKIA[A-Z0-9]{16}|bearer[ \t]+[^$\s]+|[^/:@\s]+:[^/@\s]+@)`)
-var assignment = regexp.MustCompile(`(?:^|[/?&;\s])([a-zA-Z0-9_-]+)[:=]\s*([^&;\s]+)`)
+// 只认默认本机网关的 MCP 路径或 Magpie 专属路由，不根据服务器名推断归属。
+func magpieRoute(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "http" || !slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, strings.ToLower(u.Hostname())) {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/mcp/magpie/") || u.Port() == "3425" && strings.HasPrefix(u.Path, "/mcp/") && len(u.Path) > len("/mcp/")
+}
+
+func inAgentApp(path string, host personal.Host) bool {
+	if host == personal.Codex && (strings.Contains(path, "/cua_node/") || strings.Contains(path, "/openai/codex/runtimes/")) {
+		return true
+	}
+	parts := strings.Split(path, "/")
+	for i, part := range parts[:len(parts)-1] {
+		bundle := strings.HasSuffix(part, ".app") && parts[i+1] == "contents"
+		store := i > 0 && parts[i-1] == "windowsapps"
+		if (bundle || store) && (strings.Contains(part, string(host)) || host == personal.Codex && part == "chatgpt.app") {
+			return true
+		}
+	}
+	return false
+}
+
+var camelBoundary = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+var acronymBoundary = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+
+func secretName(name string) bool {
+	name = camelBoundary.ReplaceAllString(name, "${1} ${2}")
+	name = acronymBoundary.ReplaceAllString(name, "${1} ${2}")
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+	if len(words) == 0 || strings.HasPrefix(name, "--no-") {
+		return false
+	}
+	switch words[len(words)-1] {
+	case "key", "token", "secret", "password", "passwd", "pass", "passphrase", "credential", "credentials", "authorization", "apikey", "accesskey", "accesstoken", "clientsecret", "privatekey":
+		return true
+	}
+	return false
+}
+
+// Gitleaks config/gitleaks.toml 的固定前缀、JWT 和 curl 认证头规则。
+// 扫描独立字段，兼收短版 GitLab、HF 与含数字的合成样本。
+var secretValue = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])(?:sk-[a-zA-Z0-9_-]{8,}|(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|glpat-[\w-]{18,}|(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99}|npm_[a-zA-Z0-9]{36}|hf_[a-zA-Z0-9]{32,}|ey[a-zA-Z0-9]{17,}\.ey[\w/-]{17,}\.[\w/-]{10,}={0,2}|(?i:basic[ \t]+[a-z0-9+/]{8,}={0,3}|bearer[ \t]+[^$\s]+))|://[^/:@\s]+:[^/@\s]+@`)
+var assignment = regexp.MustCompile(`(?:^|[/?&;\s{,])["']?([a-zA-Z0-9_-]+)["']?\s*[:=]\s*["']?([^&;\s"']+)`)
+
 var reference = regexp.MustCompile(`^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
 var template = regexp.MustCompile(`\$[A-Za-z_{(]|\{\{|\{env:|%[A-Za-z_][A-Za-z0-9_]*%`)
 
@@ -237,25 +307,25 @@ func credential(name, value string) bool {
 	if value == "" || reference.MatchString(value) {
 		return false
 	}
-	if secretName.MatchString(name) || secretValue.MatchString(value) {
+	if secretName(name) || secretValue.MatchString(value) {
 		return true
 	}
 	// 参数值本身可能是地址或请求头，先去掉外层选项名。
 	if option, inner, ok := strings.Cut(value, "="); ok && strings.HasPrefix(option, "-") {
-		if secretName.MatchString(option) && inner != "" && !reference.MatchString(inner) {
+		if secretName(option) && inner != "" && !reference.MatchString(inner) {
 			return true
 		}
 		value = inner
 	}
 	for _, pair := range assignment.FindAllStringSubmatch(value, -1) {
-		if secretName.MatchString(pair[1]) && !reference.MatchString(pair[2]) {
+		if secretName(pair[1]) && !reference.MatchString(pair[2]) {
 			return true
 		}
 	}
 	if u, err := url.Parse(value); err == nil && u.RawQuery != "" {
 		for key, values := range u.Query() {
 			for _, v := range values {
-				if v != "" && !reference.MatchString(v) && (secretName.MatchString(key) || secretValue.MatchString(v)) {
+				if v != "" && !reference.MatchString(v) && (secretName(key) || secretValue.MatchString(v)) {
 					return true
 				}
 			}
@@ -271,6 +341,9 @@ func unsafeText(def definition.Definition) string {
 	case definition.Stdio:
 		var flag string
 		for _, word := range append([]string{link.Command}, link.Args...) {
+			if strings.HasPrefix(word, "-") {
+				flag = ""
+			}
 			if credential(flag, word) {
 				return reason
 			}

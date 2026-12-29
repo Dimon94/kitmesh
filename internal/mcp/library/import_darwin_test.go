@@ -853,3 +853,74 @@ func TestImportOptionalReadback(t *testing.T) {
 		t.Fatal("可选字段缺失或引用顺序导致导入失败")
 	}
 }
+
+func TestImportRevisedPersonalSources(t *testing.T) {
+	for _, c := range []struct {
+		name, command, args string
+		want                mcp.ImportStatus
+	}{
+		{"自带", "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl", `[]`, mcp.Rejected},
+		{"相对路径", "./Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient", `["mcp"]`, mcp.Rejected},
+		{"运行时", "/openai/codex/runtimes/node", `[]`, mcp.Rejected},
+		{"商店", "C:/WindowsApps/OpenAI.Codex_1.0_x64/client", `[]`, mcp.Rejected},
+		{"Magpie包", "/Applications/Magpie.app/Contents/MacOS/magpie", `[]`, mcp.Rejected},
+		{"Magpie地址", "runner", `["http://127.0.0.1:3425/mcp/run/demo"]`, mcp.Rejected},
+		{"同名", "magpie", `["--stdio"]`, mcp.Created},
+		{"驼峰", "demo", `["--githubToken","synthetic"]`, mcp.Rejected},
+		{"组合词", "demo", `["--openaiApiKey=synthetic"]`, mcp.Rejected},
+		{"口令", "demo", `["--passphrase","synthetic"]`, mcp.Rejected},
+		{"JSON", "demo", `["{\"token\":\"synthetic\"}"]`, mcp.Rejected},
+		{"私钥", "demo", `["--private-key","synthetic"]`, mcp.Rejected},
+		{"Google", "demo", `["AIza` + strings.Repeat("A", 35) + `"]`, mcp.Rejected},
+		{"GitLab", "demo", `["glpat-` + strings.Repeat("A", 20) + `"]`, mcp.Rejected},
+		{"Stripe", "demo", `["sk_live_` + strings.Repeat("A", 24) + `"]`, mcp.Rejected},
+		{"AWS", "demo", `["ASIA` + strings.Repeat("A", 16) + `"]`, mcp.Rejected},
+		{"npm", "demo", `["npm_` + strings.Repeat("A", 36) + `"]`, mcp.Rejected},
+		{"HF", "demo", `["hf_` + strings.Repeat("A", 34) + `"]`, mcp.Rejected},
+		{"JWT", "demo", `["eyJ` + strings.Repeat("A", 18) + ".eyJ" + strings.Repeat("B", 18) + `.syntheticdemo"]`, mcp.Rejected},
+		{"格式", "demo", `["Basic U1lOVEhFVElD"]`, mcp.Rejected},
+		{"包名", "demo", `["npm:demo-server@latest"]`, mcp.Created},
+		{"镜像", "demo", `["demo/server:1.2@sha256:0123"]`, mcp.Created},
+		{"普通值", "demo", `["demo-sk-tools"]`, mcp.Created},
+		{"开关", "demo", `["--no-token","--stdio"]`, mcp.Created},
+		{"TOML", "demo", `["blue sky",""]`, mcp.Created},
+		{"缺类型", "demo", `[]`, mcp.Rejected},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newScan(t)
+			s.sentinel = c.command
+			s.codexTable(t, c.args, "")
+			s.codex(t, "codex-cli 0.180.0", c.args)
+			switch c.name {
+			case "TOML":
+				s.write(t, filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), "[mcp_servers.local-echo]\ncommand='demo'\nargs=[\n'blue sky',\n'',\n]\nenv_vars=['TOKEN']\n")
+			case "缺类型":
+				p := filepath.Join(s.root, "get.json")
+				raw, err := os.ReadFile(p)
+				must(t, err)
+				s.write(t, p, strings.Replace(string(raw), `"type":"stdio",`, "", 1))
+			}
+			d, lib := s.discovery()
+			r := rows(d.Sources(allHosts))["local-echo"]
+			res, err := confirmAndImport(d, lib, r.Selection)
+			reg := s.registry(t)
+			if res.Status != c.want {
+				t.Fatalf("提交结果 %s", res.Status)
+			}
+			if c.want == mcp.Created {
+				must(t, err)
+				if res.ServerID == "" || !bytes.Contains(reg, []byte(res.ServerID)) || !bytes.Contains(reg, []byte(c.args)) {
+					t.Fatal("登记未保留参数或 ID")
+				}
+			} else {
+				if err == nil || r.Capability != mcp.ReadOnlySource || r.Reason == nil || len(reg) != 0 || strings.Contains(fmt.Sprint(r, err), "synthetic") {
+					t.Fatal("拒绝时泄漏、落盘或缺只读原因")
+				}
+				if strings.HasPrefix(c.name, "Magpie") && (r.Sources[0].Origin != mcp.ExternalManager || r.Sources[0].Manager != "Magpie") {
+					t.Fatal("缺少管理器来源")
+				}
+			}
+			s.untouched(t, reg)
+		})
+	}
+}

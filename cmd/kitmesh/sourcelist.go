@@ -404,12 +404,12 @@ func levelButton(v listRow) {
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#303030"))))
 		for _, choice := range v.levels {
-			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 4, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			if choice.run != nil {
 				b.OnClick(func() { open.Set(false); choice.run() })
 			}
 			b.Children(func() {
-				symbol("check", 14).Style(s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
+				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(choice.title).Style(s.FontWeight(s.Medium), s.Height(16))
 					ui.Text(choice.summary).Style(muted, s.LineHeight(1.15), s.LetterSpacing(0.1))

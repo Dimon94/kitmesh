@@ -897,7 +897,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (3, 4, 5) and sys.platform == "darwin":
+            if phase >= 3 and sys.platform == "darwin":
                 subprocess.run(["osascript", "-l", "JavaScript", "-e",
                                 f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate"],
                                check=True)

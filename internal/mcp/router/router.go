@@ -40,8 +40,8 @@ type router struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	// 请求持登记读锁直到转发完成。mu 保护会话记录和工具映射，不跨上游调用。
-	routes       sync.RWMutex
+	// routes 串行交接登记。mu 保护登记快照、会话记录和工具映射，不跨上游调用。
+	routes       sync.Mutex
 	mu           sync.Mutex
 	addr         string
 	telemetry    bool
@@ -83,6 +83,8 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 		ln.Close()
 		return err
 	}
+	r.routes.Lock()
+	defer r.routes.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ctx, r.cancel = context.WithCancel(context.Background())
@@ -120,13 +122,17 @@ func (r *router) Stop() error {
 	r.routes.Lock()
 	defer r.routes.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	pool := r.pool
 	r.addr = ""
-	for _, u := range r.pool {
-		err = errors.Join(err, u.close())
-	}
 	r.clients = nil
+	r.servers = nil
 	r.pool = nil
+	r.mu.Unlock()
+	for _, u := range pool {
+		u.mu.Lock()
+		err = errors.Join(err, u.close())
+		u.mu.Unlock()
+	}
 	return err
 }
 
@@ -145,7 +151,9 @@ func (r *router) Reload(s mcp.Snapshot) {
 }
 
 func (r *router) reload(s mcp.Snapshot) {
+	old := r.pool
 	pool := make(map[string]*upstream)
+	var rearm, preload []*upstream
 	r.servers = nil
 	for _, e := range s.Entries {
 		server := e.Server
@@ -154,35 +162,54 @@ func (r *router) reload(s mcp.Snapshot) {
 		if !server.Enabled || server.Direct || len(server.Assignments) == 0 {
 			continue
 		}
-		u := r.pool[server.ID]
+		u := old[server.ID]
 		if u == nil || !reflect.DeepEqual(u.server.Definition, server.Definition) || r.telemetry != s.Route.Telemetry {
 			u = &upstream{}
-		} else {
-			delete(r.pool, server.ID)
+			// 先发布新登记，同 ID 的新连接等旧进程树释放。
+			if old[server.ID] != nil {
+				u.mu.Lock()
+			}
+		} else if u.server.KeepAlive != server.KeepAlive {
+			rearm = append(rearm, u)
 		}
 		u.server = server
 		pool[server.ID] = u
-	}
-	for _, old := range r.pool {
-		old.close()
-	}
-	r.pool = pool
-	r.telemetry = s.Route.Telemetry
-	// 只有已有订阅的入口需要立即算出新增行。其他入口等第一次列举。
-	for _, u := range pool {
-		if u.session != nil {
-			r.arm(u)
-			continue
-		}
-		for _, h := range r.streams {
-			if eligible(u.server, h) && u.tools == nil {
-				r.mu.Unlock()
-				r.prepare(r.ctx, u, false)
-				r.mu.Lock()
-				break
+		if u.tools == nil {
+			for _, h := range r.streams {
+				if eligible(server, h) {
+					preload = append(preload, u)
+					break
+				}
 			}
 		}
 	}
+	r.pool = pool
+	r.telemetry = s.Route.Telemetry
+	r.mu.Unlock()
+	for id, u := range old {
+		if pool[id] == u {
+			continue
+		}
+		u.mu.Lock()
+		u.close()
+		u.mu.Unlock()
+		if next := pool[id]; next != nil {
+			next.mu.Unlock()
+		}
+	}
+	for _, u := range rearm {
+		u.mu.Lock()
+		if u.session != nil {
+			r.arm(u)
+		}
+		u.mu.Unlock()
+	}
+	for _, u := range preload {
+		u.mu.Lock()
+		r.prepare(r.ctx, u, false)
+		u.mu.Unlock()
+	}
+	r.mu.Lock()
 	r.notify()
 }
 
@@ -224,13 +251,14 @@ func (r *router) arm(u *upstream) {
 		u.timer.Stop()
 		u.timer = nil
 	}
-	if u.server.KeepAlive {
+	r.mu.Lock()
+	keep := u.server.KeepAlive
+	r.mu.Unlock()
+	if keep {
 		return
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(time.Until(u.last.Add(r.idle)), func() {
-		r.routes.RLock()
-		defer r.routes.RUnlock()
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		if u.timer == timer {
@@ -241,16 +269,26 @@ func (r *router) arm(u *upstream) {
 }
 
 func (r *router) prepare(ctx context.Context, u *upstream, refresh bool) error {
-	if done, ok := u.session.(interface{ Done() <-chan struct{} }); ok {
-		select {
-		case <-done.Done():
-			u.close()
-		default:
+	if u.exited() {
+		u.close()
+	}
+	// 上次应答可能先于 EOF 到达。只对复用连接上因退出失败的只读列举重新打开一次。
+	if refresh && u.session != nil {
+		err := r.list(ctx, u)
+		if err == nil {
+			return nil
+		}
+		exited := u.exited()
+		u.close()
+		if !exited || ctx.Err() != nil {
+			return err
 		}
 	}
 	if u.session == nil {
-		d := u.server.Definition
-		if !r.telemetry {
+		r.mu.Lock()
+		d, telemetry := u.server.Definition, r.telemetry
+		r.mu.Unlock()
+		if !telemetry {
 			d = optOut(d)
 		}
 		session, err := r.open(r.ctx, d, os.LookupEnv)
@@ -265,17 +303,35 @@ func (r *router) prepare(ctx context.Context, u *upstream, refresh bool) error {
 		refresh = true
 	}
 	if refresh {
-		tools, err := u.session.ListTools(ctx)
+		err := r.list(ctx, u)
 		if err != nil {
 			u.close()
-			r.mu.Lock()
-			u.tools = nil
-			r.mu.Unlock()
-			return err
 		}
-		r.mu.Lock()
-		u.tools = tools
-		r.mu.Unlock()
+		return err
+	}
+	u.last = time.Now()
+	r.arm(u)
+	return nil
+}
+
+func (u *upstream) exited() bool {
+	if done, ok := u.session.(interface{ Done() <-chan struct{} }); ok {
+		select {
+		case <-done.Done():
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+func (r *router) list(ctx context.Context, u *upstream) error {
+	tools, err := u.session.ListTools(ctx)
+	r.mu.Lock()
+	u.tools = tools
+	r.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	u.last = time.Now()
 	r.arm(u)
@@ -308,14 +364,21 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 		r.notify()
 		r.mu.Unlock()
 	}()
+	r.mu.Lock()
+	servers, pool := r.servers, r.pool
+	r.mu.Unlock()
 	if m.Method == "tools/list" {
 		failures := map[string]string{}
-		for _, s := range r.servers {
+		for _, s := range servers {
 			if !eligible(s, c.host) {
 				continue
 			}
-			u := r.pool[s.ID]
+			u := pool[s.ID]
 			u.mu.Lock()
+			if !r.assigned(u, c.host) {
+				u.mu.Unlock()
+				continue
+			}
 			err := r.prepare(ctx, u, true)
 			u.mu.Unlock()
 			if err != nil {
@@ -343,7 +406,7 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 	old, listed := c.listed[name]
 	r.mu.Unlock()
 	assigned, known := false, false
-	for _, s := range r.servers {
+	for _, s := range servers {
 		if !strings.HasPrefix(name, s.Name+"__") {
 			continue
 		}
@@ -353,25 +416,37 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 		}
 		assigned = true
 		// 只刷新可能产生该公开名的服务器。无关变更不影响这一行。
-		if listed {
-			u := r.pool[s.ID]
-			u.mu.Lock()
-			defer u.mu.Unlock()
-			if r.prepare(ctx, u, false) != nil && s.ID == old.ServerID {
-				return nil, errors.New("无法连接工具服务器，请检查连接。")
+		if listed && s.ID != old.ServerID {
+			other := pool[s.ID]
+			other.mu.Lock()
+			if r.assigned(other, c.host) {
+				r.prepare(ctx, other, false)
 			}
+			other.mu.Unlock()
 		}
 	}
 	if known && !assigned {
 		return nil, errors.New("未获配")
 	}
-	r.mu.Lock()
-	current := r.catalog(c.host).rows[name]
-	r.mu.Unlock()
-	if !listed || current != old {
+	u := pool[old.ServerID]
+	if !listed || u == nil {
 		return nil, errors.New(changed)
 	}
-	u := r.pool[old.ServerID]
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !r.assigned(u, c.host) {
+		return nil, errors.New(changed)
+	}
+	if r.prepare(ctx, u, false) != nil {
+		return nil, errors.New("无法连接工具服务器，请检查连接。")
+	}
+	// 排队或打开连接期间可能撤销分配或替换连接。通过本次核对后允许在途调用完成。
+	r.mu.Lock()
+	same := r.pool[old.ServerID] == u && c.listed[name] == old && r.catalog(c.host).rows[name] == old
+	r.mu.Unlock()
+	if !same {
+		return nil, errors.New(changed)
+	}
 	result, err := u.session.CallTool(ctx, old.Tool, m.Params.Arguments)
 	var rpc *transport.RPCError
 	if err != nil && !errors.As(err, &rpc) {
@@ -387,4 +462,10 @@ func (r *router) tools(ctx context.Context, c *client, m message) (any, error) {
 		return result.ErrorResult, nil
 	}
 	return result, nil
+}
+
+func (r *router) assigned(u *upstream, h mcp.AgentHost) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pool[u.server.ID] == u && eligible(u.server, h)
 }

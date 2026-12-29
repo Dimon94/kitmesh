@@ -137,8 +137,6 @@ func (r *router) answer(ctx context.Context, c *client, m message) reply {
 	case "ping":
 		out.Result = struct{}{}
 	case "tools/list", "tools/call":
-		r.routes.RLock()
-		defer r.routes.RUnlock()
 		if ctx.Err() != nil {
 			return out
 		}

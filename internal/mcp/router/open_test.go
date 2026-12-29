@@ -55,6 +55,11 @@ func TestM06D2(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	start := time.Now()
+	// 慢调用已发出。撤销 Claude 分配后，Codex 仍能立即列举和调用。
+	f.Entries[0].Server.Assignments["pi"] = struct{}{}
+	delete(f.Entries[0].Server.Assignments, "claude")
+	f.r.Reload(f.Snapshot)
+	a.call("a__slow", "未获配")
 	b.list("b__sum")
 	list := time.Since(start)
 	b.call("b__sum", "sum-challenge-1-0")
@@ -148,5 +153,18 @@ func TestM06D9(t *testing.T) {
 	a.call("a__echo", "echo-challenge-1-0")
 	if len(f.starts("a")) != 1 {
 		t.Fatal("普通错误关闭了进程")
+	}
+}
+
+func TestM06AnswerBeforeExit(t *testing.T) {
+	f := setup(t)
+	env := f.Entries[0].Server.Link.(definition.Stdio).Env
+	env["ROUTE_TOOLS"] = "last"
+	env["GORACE"] = "atexit_sleep_ms=0"
+	f.start()
+	a := f.agent("claude")
+	for range 30 {
+		a.list("a__last")
+		a.call("a__last", "last-challenge-1-0")
 	}
 }

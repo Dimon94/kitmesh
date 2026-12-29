@@ -138,12 +138,13 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 	}
 	w.input, w.output = in, bufio.NewReader(out)
 	w.tree, err = attachTree(cmd)
+	stopTree := sync.OnceFunc(w.tree.stop)
 	w.stop = sync.OnceFunc(func() {
 		w.streamErr = errors.Join(in.Close(), out.Close())
 		go func() {
 			if w.tree != nil {
 				time.Sleep(stopGrace)
-				w.tree.stop()
+				stopTree()
 			}
 			_ = cmd.Wait()
 			w.waited = cmd.ProcessState != nil
@@ -155,8 +156,12 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 		return w, err
 	}
 	if !isolated {
-		// 子进程可能继承管道。独立观察主进程退出，仍由 stop 独占 Wait。
-		go func() { observeExit(cmd.Process); cancel() }()
+		// 主进程退出后终止持有管道的后代，读完最后一条应答再由 EOF 取消会话。
+		go func() {
+			if observeExit(cmd.Process) {
+				stopTree()
+			}
+		}()
 		w.lines = make(chan []byte)
 		go func() {
 			defer close(w.lines)
@@ -190,6 +195,9 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	stop := context.AfterFunc(ctx, w.cancel)
 	defer stop()
 	if err := json.NewEncoder(w.input).Encode(req); err != nil {
+		if w.lines != nil {
+			w.cancel()
+		}
 		return nil, err
 	}
 	if req.ID == 0 {

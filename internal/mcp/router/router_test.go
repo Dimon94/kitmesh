@@ -85,6 +85,9 @@ func TestRoutePeer(t *testing.T) {
 			continue
 		}
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": out})
+		if req.Method == "tools/call" && req.Params.Name == "last" {
+			os.Exit(0)
+		}
 	}
 	os.Exit(0)
 }

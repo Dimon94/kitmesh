@@ -395,11 +395,12 @@ func welcome(a *app.App) {
 }
 
 type levelChoice struct {
-	title, summary string
-	run            func()
+	title, summary, example string
+	run                     func()
 }
 
 func levelButton(v listRow) {
+	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
 	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).OnClick(func() { open.Set(!open.Peek()) }).Style(
 		s.Width(96), s.Height(28), s.Padding(0, 7),
@@ -426,6 +427,39 @@ func levelButton(v listRow) {
 		}
 		ui.Box().Style(s.Height(1.5))
 		hairline()
-		ui.ButtonBase().Label("四种用法怎么选？").Disabled(true).DimDisabled(false).Style(s.Opacity(0.72), s.Padding(10, 8, 7, 28), s.Justify(s.Start)).Children(func() { ui.Text("四种用法怎么选？").Style(s.TextColor(s.Palette.TextMuted)) })
+		ui.ButtonBase().Label("四种用法怎么选？").OnClick(func() {
+			open.Set(false)
+			anchor.Focus()
+			guide.Set(true)
+		}).Style(s.Padding(10, 8, 7, 28), s.Justify(s.Start), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Children(func() {
+			ui.Text("四种用法怎么选？").Style(s.TextColor(tone(s.Palette.TextMuted, s.Hex("#a8a8aa"))))
+		})
 	}, ui.Placement{Align: s.Center, Offset: 13})
+	exposureGuide(guide, v.levels)
+}
+func exposureGuide(open *ui.Signal[bool], choices []levelChoice) {
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(s.Background(tone(s.RGBA(153, 153, 153, .5), s.RGBA(23, 24, 25, .65))))
+		secondary := tone(s.Hex("#666666"), s.Hex("#b6b6b8"))
+		panel.Label("四种用法").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center))
+		ui.Column().Style(s.Width(540), s.Radius(26), s.Padding(18), s.Gap(12), s.Background(tone(s.Hex("#f7f7f7"), s.Hex("#292c2e"))), s.TextColor(tone(s.Hex("#000000"), s.Hex("#ffffff")))).Children(func() {
+			ui.Text("四种用法").Style(s.FontSize(14), s.FontWeight(s.Medium), s.Height(17))
+			ui.Text("技能全都一直开着，AI 每次启动都要先看一遍，费 token，也容易用错。按用途给每个技能选一种用法就好。拿不准，选「按需搜索」。").Style(s.TextColor(secondary), s.FixedLineHeight(16))
+			ui.Column().Style(card, s.Background(tone(s.Hex("#fafafa"), s.Hex("#222225")))).Children(func() {
+				for i, choice := range choices {
+					if i > 0 {
+						hairline()
+					}
+					ui.Row().Style(s.Align(s.Start), s.Padding(9.75, 11), s.Gap(12)).Children(func() {
+						ui.Text(choice.title).Style(s.Width(76), s.FontWeight(s.Medium), s.Height(16))
+						ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(3)).Children(func() {
+							ui.Text(choice.summary).Style(s.FixedLineHeight(16))
+							ui.Text(choice.example).Style(s.FontSize(12), s.FixedLineHeight(15), s.TextColor(secondary))
+						})
+					})
+				}
+			})
+			pill("知道了", false).Style(s.AlignSelf(s.End), s.Margin(2, 0, 0), s.FontWeight(s.Medium), s.TextColor(tone(s.Hex("#000000"), s.Hex("#ffffff")))).AutoFocus().OnClick(func() { open.Set(false) })
+		})
+	})
 }

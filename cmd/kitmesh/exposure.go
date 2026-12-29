@@ -87,11 +87,11 @@ func (v *listRow) controls(rows []member, edit editExposure) {
 	v.levels = levels(rows, "", edit)
 }
 
-var levelUsage = map[p.ExposureLevel]string{
-	p.Indexed:    "用到时 AI 自己找，平时几乎不占 token。适合大多数技能",
-	p.Direct:     "AI 每次启动都会看到。适合每次都要守的规矩",
-	p.ManualOnly: "只有你点名才用。适合要你来决定时机的事",
-	p.Disabled:   "不给 AI 用，随时可以恢复",
+var levelUsage = map[p.ExposureLevel]struct{ summary, example string }{
+	p.Indexed:    {"用到时 AI 自己找，平时几乎不占 token。适合大多数技能", "例：处理 PDF、写周报"},
+	p.Direct:     {"AI 每次启动都会看到。适合每次都要守的规矩", "例：提交代码的规矩"},
+	p.ManualOnly: {"只有你点名才用。适合要你来决定时机的事", "例：发布上线、追问方案"},
+	p.Disabled:   {"不给 AI 用，随时可以恢复", "例：暂时用不到的技能"},
 }
 
 func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
@@ -110,7 +110,7 @@ func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
 				items = append(items, r.selection(h, l))
 			}
 		}
-		choice := levelChoice{title: levelNames[l], summary: levelUsage[l]}
+		choice := levelChoice{title: levelNames[l], summary: levelUsage[l].summary, example: levelUsage[l].example}
 		if len(items) > 0 {
 			choice.run = func() { edit(items) }
 		}

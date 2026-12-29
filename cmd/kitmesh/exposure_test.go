@@ -72,17 +72,26 @@ func TestRowExposure(t *testing.T) {
 			}
 			click("alpha 档位 常驻自动")
 			if tc.host == p.Codex {
-				guide, ok := view.AccessNamed("四种用法怎么选？")
-				if !ok || !guide.Disabled || guide.Bounds.W == 0 {
-					t.Fatalf("指南未禁用：%+v", guide)
+				for _, closeBy := range []string{"知道了", "回车", "Escape"} {
+					click("四种用法怎么选？")
+					if !view.Focused("知道了") {
+						t.Fatal("指南未聚焦默认按钮", view.Texts())
+					}
+					switch closeBy {
+					case "知道了":
+						click("知道了")
+					case "回车":
+						view.Key(0, ui.KeyEnter)
+					default:
+						view.Key(0, ui.KeyEscape)
+					}
+					view.Frame()
+					if !view.Focused("alpha 档位 常驻自动") {
+						t.Fatal("关闭后未聚焦档位", closeBy, view.Texts())
+					}
+					verify(p.Direct)
+					click("alpha 档位 常驻自动")
 				}
-				view.ClickAt(guide.Bounds.Center())
-				view.Frame()
-				if _, ok := view.AccessNamed("仅手动"); !ok {
-					t.Fatal("点击禁用指南关闭菜单")
-				}
-				verify(p.Direct)
-				t.Log("实点指南，菜单仍打开，登记与入口保留")
 			}
 			click("仅手动")
 			verify(p.Direct)

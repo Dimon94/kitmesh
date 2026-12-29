@@ -158,6 +158,7 @@
 - repo://internal/testkit/exposure.go 的 `NewExposure(t)` 在登记目录 `Sources` 下建同一身份的两份工作树（`Main`、`Linked`），另建同库 `shared` 技能的共享入口 `Shared`。旧登记含 Pi 停用（原为仅手动），Codex 选静态表，Claude Code 选 CLI。`Helper` 由 `SkillSearch(t, dir)` 编译 repo://cmd/skill-search/main.go，`Sessions` 给出三维度与一份错目标样本。PATH 只含四个假宿主与 Git，不启动真实宿主。Projection 会阻断共享入口已提供的同一技能，样本因此让共享入口指向另一技能。
 
 - repo://internal/hostprofile/support.go 持有唯一宿主能力表。`Support(profile, scope)` 个人给完整四档，项目 Pi 四档、Codex 只有常驻和停用，Claude Code 与 Antigravity 返回空档位和限制原因。Registry 解码项目主张也调用它。`Readers(profile, entry)` 只回答本宿主是否读取该入口，汇总各 Profile 得到共享入口的全部读者；项目入口只是候选。`NativeCommand(host, name)` 只给复核提示。`InstallOptions` 另报命令位置存在但无执行权限的宿主。运行 `go test -v ./internal/hostprofile -run 'Readers|Support|InstallOptions'`。
+- repo://internal/registry/exposure.go 经同一 `Commit` 提交 `SetExposure`、`SetProjectExposure`、`SetIndexMode` 与 `FinishExit`。个人档位只改已接管技能的所选槽，停用记下上次启用档。项目档位按 `Support` 拒绝，常驻自动即撤掉例外。退出只接受 `Failed`、`NotRun` 为空且目标均已移除或缺失的结果，解除保留原件登记；原件失联时须锚点唯一、全部停用且无待撤产物。同值返回 `ErrNoChange`，v1/v2 首次写入 v3 字段时保留一份迁移前原字节。运行 `go test -v ./internal/registry -run 'Exposure|IndexMode|FinishExit'`。
 
 | 场景 | 公开入口 |
 | --- | --- |

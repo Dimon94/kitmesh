@@ -164,6 +164,7 @@ def multiple(t, scene):
     ui.press("mcp-save")
     ui.screen("两端已分配", "编辑 demo", "已分配给 2 个宿主")
     initial = state()
+    require(set(initial["targets"]) == {"claude", "codex"}, "未写入两端个人入口")
     ident = initial["rows"][0]["ID"]
     ui.press("mcp-edit-"+ident)
     if scene == "S6":
@@ -176,6 +177,7 @@ def multiple(t, scene):
                 and row["Extra"] == {"extra": extra}, "备注触发写入或扩展丢失精度")
         ui.press("mcp-enable-"+ident)
         paused = state()
+        require(not paused["targets"], "暂停后仍有个人入口")
         ui.press("mcp-edit-"+ident)
         ui.fill(command='paused "blue sky" ""')
         ui.press("mcp-save")

@@ -1,7 +1,7 @@
 """python3 -BS script/verify_mcp.py run|readback S编号 外部证据目录 [--binary 自动化主窗口] [--window-only]。
-M02-S1 至 M02-S10 走四宿主实窗，M03-S1 至 M03-S8 验收单台定义与双路径会话，独立于原 Claude 场景。缺少调用证据时返回 Unknown 和非零退出码。
+M02-S1 至 M02-S10 走四宿主实窗，M03-S1 至 M03-S8 验收单台定义与双路径会话，独立于原 Claude 场景。完整模式缺少调用证据时返回 Unknown 和非零退出码。
 原 S8–S10 只用当前源码。窗口场景的运行与回查都需要同一份 --automation 构建。
---window-only 仅验证窗口和配置，证据单独存放，Claude Code 调用仍为 Unknown。
+--window-only 仅验证窗口和配置，证据单独存放，调用仍为 Unknown，退出码只反映窗口和配置结果。
 Linux 运行时用 xvfb-run -a dbus-run-session -- 启动。离线编译复用 GOMODCACHE 和 GOCACHE。
 """
 import argparse
@@ -39,7 +39,8 @@ class Journey:
         return event["value"]
 
     def disk(self):
-        return self.take("disk", lambda: self.fixture.disk())
+        codex_target = self.scenario in ("M03-S6", "M03-S8")
+        return self.take("disk", lambda: self.fixture.disk(codex_target=codex_target))
 
     def change(self, action):
         return self.take(["external", action], lambda: self.fixture.change(action))
@@ -202,7 +203,7 @@ def main():
                        sessions=[dict(version=s["version"], servers=s["servers"], results=s["results"],
                                       errors=s["errors"]) for s in sessions])
         ok = True
-        if args.scenario in ("M03-S2", "M03-S3", "M03-S7"):
+        if not args.window_only and args.scenario in ("M03-S2", "M03-S3", "M03-S7"):
             summary["calls"] = [dict(client=e["input"][1], case=e["input"][2], **e["value"])
                                 for e in events if isinstance(e["input"], list) and e["input"][0] == "call"]
             ok = bool(summary["calls"]) and not any(c.get("status") == "Unknown" for c in summary["calls"])

@@ -1,0 +1,80 @@
+name: MCP 面板窗口与配置验收
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp-panel:
+    name: MCP 面板 ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows/amd64
+          - runner: ubuntu-24.04
+            target: linux/amd64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.13'
+      - name: 安装 GTK 4、中文字体和虚拟显示服务
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-noto-cjk xvfb xauth dbus-x11
+      - name: 操作 MCP 面板并回查窗口和配置，宿主调用保留 Unknown
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          set -eo pipefail
+          output="$RUNNER_TEMP/mcp-panel"
+          mkdir -p "$output"
+          git rev-parse HEAD | tee "$output/panel.log"
+          binary=$(script/build_desktop.sh ${{ matrix.target }} --automation)
+          GOMODCACHE=$(go env GOMODCACHE)
+          GOCACHE=$(go env GOCACHE)
+          export GOMODCACHE GOCACHE
+          scratch="$RUNNER_TEMP"
+          display=()
+          scenarios=(S{1..7} S11 S12 M02-S{1..7} M02-S9 M02-S10 M03-S{1..8})
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            scratch=$(mktemp -d /tmp/mcp-panel-scratch.XXXXXX)
+            trap 'rmdir "$scratch"' EXIT
+            display=(xvfb-run -a dbus-run-session --)
+            # M02-S8 靠目录写权限中断登记，Windows 的 chmod 无法制造这个故障。
+            scenarios+=(M02-S8)
+          fi
+          for scenario in "${scenarios[@]}"; do
+            for mode in run readback; do
+              echo "$mode $scenario" | tee -a "$output/panel.log"
+              "${display[@]}" python3 -BS script/verify_mcp.py "$mode" "$scenario" "$output" \
+                --binary "$binary" --scratch "$scratch" --window-only 2>&1 | tee -a "$output/panel.log"
+            done
+          done
+      - name: 保存脱敏日志、配置证据和截图
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mcp-panel-${{ runner.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/mcp-panel
+          if-no-files-found: error

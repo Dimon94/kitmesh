@@ -209,6 +209,9 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			view.resumeCheck(next, m)
 		}
 		m.Loading, m.Loaded, m.Scan = false, true, next
+		if next.Blocked != nil {
+			m.Inspection = nil
+		}
 		m.CheckView = view
 		a.publish(m)
 		for _, publish := range a.afterScan {

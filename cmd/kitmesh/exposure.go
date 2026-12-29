@@ -121,8 +121,10 @@ func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 		b := agentButton{name: string(h), label: v.title + " · " + hostNames([]p.Host{h}), on: enabled > 0 && enabled == readable, mixed: enabled > 0 && enabled < readable}
 		switch {
 		case readable == 0:
+			b.dim = true
 			b.opacity = 0.2
 		case len(support.Levels) == 0:
+			b.dim = true
 			b.opacity = 0.45
 		case enabled == 0:
 			b.opacity = 0.35
@@ -186,7 +188,7 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	var impact p.Impact
+	var impact app.ExposureReview
 	var problem error
 	mappingPanel(a, open, "更改档位", 560, func(finish func(error)) {
 		if problem != nil {
@@ -194,7 +196,7 @@ func exposureDialog(a *app.App) editExposure {
 		}
 		ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
 			if len(impact.Targets) > 0 {
-				installImpact(&app.InstallReview{Impact: impact})
+				installImpact(&app.InstallReview{Impact: impact.Impact})
 			}
 			for _, skip := range impact.Skipped {
 				readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))

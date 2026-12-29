@@ -21,10 +21,10 @@ type action struct {
 }
 
 type agentButton struct {
-	name, label string
-	on, mixed   bool
-	opacity     float32
-	toggle      func()
+	name, label    string
+	on, mixed, dim bool
+	opacity        float32
+	toggle         func()
 }
 
 type listRow struct {
@@ -87,7 +87,7 @@ func rowMenu(items []action) func(*ui.Menu) {
 var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 7.5 0 0 1 .5 22 V8 A7.5 7.5 0 0 1 8 .5 H22 A7.5 7.5 0 0 1 29.5 8 Z").Cap(ui.ButtCap).Dash(0, 3, 2)
 
 func agentToggle(v agentButton) {
-	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(false).Style(s.Width(30), s.Height(30), s.Radius(8),
+	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(v.dim).Style(s.Width(30), s.Height(30), s.Radius(8),
 		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	if v.mixed {
@@ -338,7 +338,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 		}
 		for i, g := range list {
 			if g.project && (i == 0 || !list[i-1].project) {
-				ui.Text("项目技能，只在各自的项目里用").Style(muted)
+				ui.Text("项目技能，只在各自的项目里用").Style(muted, s.Height(13), s.Translate(0, -1))
 			} else if i == 0 && !g.project && m.Query != "" {
 				ui.Text("个人技能，所有项目都能用").Style(muted, s.TextColor(canvasMuted()), s.Height(13), s.Translate(0, -1))
 			}

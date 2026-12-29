@@ -1,0 +1,178 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestSurfaceMenu(t *testing.T) {
+	l := testkit.New(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "claude", "codex")
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(git))
+	root := filepath.Join(l.Home, "Atlas")
+	other := filepath.Join(l.Home, "Other")
+	dir := filepath.Join(l.Home, ".claude/skills/local")
+	file := filepath.Join(dir, "SKILL.md")
+	testkit.Write(t, file, "---\ndescription: 本机\n---\n")
+	config := filepath.Join(l.Home, ".codex/config.toml")
+	testkit.Write(t, config, "# config\n")
+	a := app.Open(l)
+	for _, r := range []string{root, other} {
+		testkit.Write(t, filepath.Join(r, ".claude/skills/release/SKILL.md"), "---\nname: release\ndescription: 项目\n---\n")
+		testkit.Repository(t, r, "")
+		if err := a.AddProject(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := filepath.Join(l.ConfigDir, "com.dimon.kitmesh/registry.json")
+	read := func(path string) string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := read(reg)
+	status := testkit.Git(t, root, "status", "--porcelain")
+	a.SelectScope(app.Personal)
+	state := newWindowState(a)
+	view := ui.NewTester(func() { setTheme(); library(a, state, exposureDialog(a)) }, 860, 640)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err, view.Texts())
+		}
+		view.Frame()
+	}
+	has := func(s string) bool { return strings.Contains(strings.Join(view.Texts(), " "), s) }
+	open := func(name string) {
+		t.Helper()
+		click("更多 " + name)
+		click("使用位置")
+		if !has("使用检查") {
+			t.Fatal(view.Texts())
+		}
+	}
+	a.Search("local")
+	view.Frame()
+	open("local")
+	if !has("仅个人范围") || !has("实际名称未核实") {
+		t.Fatal(view.Texts())
+	}
+	click("查看技术详情")
+	if !has("未知") || !has("尚无独立新会话证据") {
+		t.Fatal(view.Texts())
+	}
+	if err := os.Rename(file, file+".off"); err != nil {
+		t.Fatal(err)
+	}
+	click("重查")
+	if !has("无法定位原选择") {
+		t.Fatal(view.Texts())
+	}
+	if err := os.Rename(file+".off", file); err != nil {
+		t.Fatal(err)
+	}
+	click("重查")
+	if !has("找到入口") {
+		t.Fatal(view.Texts())
+	}
+	click("关闭")
+	if a.Model().Inspection != nil || a.Model().Query != "local" || !view.Focused("更多 local") {
+		t.Fatal("返回未保留搜索或焦点", view.Texts())
+	}
+	a.Search("")
+	a.SelectScope(app.Projects)
+	state.scope.Set(windowScope{Kind: app.Projects, Project: p.CanonicalPath(root)})
+	view.Frame()
+	click("展开 release")
+	open("release")
+	if a.Model().Inspection.Report.Scope.Workspace != p.CanonicalPath(root) || !has("Atlas") {
+		t.Fatal(view.Texts())
+	}
+	click("查看技术详情")
+	if has(other) || !has("复制命令") {
+		t.Fatal(view.Texts())
+	}
+	click("复制命令")
+	if view.Clipboard() != "/release" {
+		t.Fatal(view.Clipboard())
+	}
+	click("选择 AI 宿主")
+	view.Key(0, ui.KeyDown)
+	view.Key(0, ui.KeyEnter)
+	view.Frame()
+	if a.Model().Inspection.Report.Scope.Host != p.Codex || has("复制命令") || !has("尚未安装到 Codex") {
+		t.Fatal("宿主未切换", view.Texts())
+	}
+	click("选择检查范围")
+	view.Key(0, ui.KeyHome)
+	view.Key(0, ui.KeyEnter)
+	view.Frame()
+	if a.Model().Inspection.Report.Scope.Workspace != "" || has(filepath.Join(root, ".claude")) || has(other) || len(a.Model().Inspection.Detail.Entries) != 0 {
+		t.Fatal("范围残留", view.Texts())
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	_, expanded := view.AccessNamed("收起 release")
+	if a.Model().Inspection != nil || !view.Focused("更多 release") || !expanded || state.scope.Peek().Project != p.CanonicalPath(root) {
+		t.Fatal("返回未保留项目或焦点", view.Texts())
+	}
+	if read(reg) != before || read(config) != "# config\n" || testkit.Git(t, root, "status", "--porcelain") != status {
+		t.Fatal("只读操作改变了登记、配置或 Git")
+	}
+}
+
+func TestInspectionUnknownRuntime(t *testing.T) {
+	l := testkit.New(t)
+	testkit.Write(t, filepath.Join(l.Home, ".agents/skills/demo/SKILL.md"), "---\nname: demo\ndescription: 示例\n---\n")
+	a := app.Open(l)
+	a.InspectSkill(a.Model().Catalog.Unattributed[0], p.SurfaceScope{Host: p.Antigravity})
+	view := ui.NewTester(func() { setTheme(); surfaceDialog(a) }, 860, 640)
+	defer view.Close()
+	if err := view.Click("查看技术详情"); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(l.Home, "sample.db")
+	prompt := []byte("<skills>\n- other (x)\n</skills>")
+	data := append([]byte{10, byte(len(prompt) + 2), 10, byte(len(prompt))}, prompt...)
+	sql := fmt.Sprintf("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); INSERT INTO gen_metadata VALUES(1,X'%x');", data)
+	if err := exec.Command("sqlite3", db, sql).Run(); err != nil {
+		t.Fatal(err)
+	}
+	a.ObserveAntigravity(db, "")
+	view.Frame()
+	for _, text := range []string{"请求时间 未知", "个人短规则进入请求：否", "运行形态未知", "普通索引未列入技能段", "尚无独立新会话证据", "sample.db · 请求 1"} {
+		if !strings.Contains(strings.Join(view.Texts(), " "), text) {
+			t.Fatal(text, view.Texts())
+		}
+	}
+	v := a.Model().Inspection
+	if v.AntigravityRuntime != "" || v.Antigravity == nil || v.Antigravity.Issue != nil || v.Antigravity.Index != projection.IndexNotListed || v.Antigravity.Request != 1 || len(v.Report.Paths) == 0 {
+		t.Fatal(v.Antigravity)
+	}
+	for _, cell := range v.Report.Paths[0].Hosts[0].Cells {
+		if cell.Verdict != p.Unknown || cell.Reason == "" {
+			t.Fatal(cell)
+		}
+	}
+	a.InspectSurface(p.SurfaceScope{Host: p.Pi})
+	if a.Model().Inspection.Antigravity != nil {
+		t.Fatal("切换后保留了请求")
+	}
+}

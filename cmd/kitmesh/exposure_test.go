@@ -108,7 +108,11 @@ func TestRowExposure(t *testing.T) {
 					verify(p.Direct)
 				}
 				click("更多 alpha")
-				for _, label := range []string{"移除", "使用位置"} {
+				if item, ok := view.AccessNamed("使用位置"); !ok || item.Disabled {
+					t.Fatal("使用位置未接通", item)
+				}
+				{
+					label := "移除"
 					item, ok := view.AccessNamed(label)
 					if !ok || !item.Disabled || item.Bounds.W == 0 {
 						t.Fatalf("%s 不可见或未禁用：%+v", label, item)

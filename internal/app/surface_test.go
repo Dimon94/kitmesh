@@ -298,8 +298,8 @@ func TestSurfaceAntigravityBindingA6(t *testing.T) {
 	}
 	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
 	a.ObserveAntigravity(db, "")
-	if g := a.Model().Inspection.Antigravity; g == nil || g.Issue == nil || !strings.Contains(g.Issue.Reason, "运行形态") {
-		t.Fatalf("未选运行形态不应采用请求：%+v", g)
+	if g := a.Model().Inspection.Antigravity; g == nil || g.Issue == nil || g.Source != db || a.Model().Inspection.AntigravityRuntime != "" {
+		t.Fatalf("未选运行形态仍应报告所选文件的读取错误：%+v", g)
 	}
 	a.ObserveAntigravity(db, "app")
 	if g := a.Model().Inspection; g.AntigravityRuntime != "app" || g.AntigravityMode != p.StaticIndex {

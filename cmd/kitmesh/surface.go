@@ -1,0 +1,197 @@
+package main
+
+import (
+	"maps"
+	"path/filepath"
+	"slices"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func surfaceDialog(a *app.App) {
+	ui.Show(func() bool { return a.Model().Inspection != nil }, func() {
+		open := ui.NewSignal(true)
+		ui.Watch(open.Get, func(on, _ bool) {
+			if !on {
+				a.CloseInspection()
+			}
+		})
+		ui.DialogBase(open, func(back, panel ui.Element) {
+			size := ui.Current().Size()
+			back.Style(s.Dynamic(func() s.Attr { return s.Padding(min(float32(52), max(float32(0), size.Get().Height-560)), 0, 0) }), s.Background(s.RGBA(0, 0, 0, 0.16)))
+			panel.Focusable().AutoFocus().FocusRing(false).Label("使用检查").Style(transition(uimotion.Dialog), s.Width(620), s.Height(560), s.MaxHeight(s.Percent(100)), s.Padding(20), s.Gap(12), s.Radius(24), s.Background(s.Palette.Background), s.FontSize(11))
+			m := ui.Untrack(a.Model)
+			row := m.Inspection.Row
+			host := ui.NewSignal(string(m.Inspection.Report.Scope.Host))
+			workspace := ui.NewSignal(string(row.Workspace))
+			inspect := func() {
+				a.InspectSkill(row, p.SurfaceScope{Host: p.Host(host.Peek()), Workspace: p.CanonicalPath(workspace.Peek())})
+			}
+			loading := func() bool { v := a.Model().Inspection; return v != nil && (v.Loading || v.ReadingRequest) }
+			busy := waiting(loading)
+			announceStart(busy.Get, "正在只读核实入口")
+			ui.Row().Style(line, s.Gap(8), s.Height(26)).Children(func() {
+				ui.Text(row.Name).Style(s.FontSize(18), s.FontWeight(s.Bold), s.MaxLines(1), s.NoShrink(false))
+				ui.Text("使用检查").Style(muted, s.FontSize(10))
+				ui.Box().Style(s.Grow(1))
+				ui.Show(busy, func() { uimotion.SpinnerIcon(15, "正在只读核实入口"); ui.Text("正在读取…").Style(muted) })
+				ui.ButtonBase().Label("重查").Disabled(loading).OnClick(inspect).Style(s.Height(26), s.Radius(7), s.Background(inset()), s.Padding(0, 11), s.Gap(6), s.FontSize(13), s.Hover(s.Background(s.Palette.SurfaceHover))).Children(func() { symbol("rotate-cw", 15).Style(s.TextColor(controlText())); ui.Text("重查") })
+				pill("关闭", false).Style(s.FontSize(13)).OnClick(a.CloseInspection)
+			})
+			options := []string{""}
+			names := map[string]int{}
+			for _, root := range slices.Sorted(maps.Keys(m.Catalog.Projects)) {
+				options = append(options, string(root))
+				names[filepath.Base(string(root))]++
+			}
+			scopeName := func(path string) string {
+				if path == "" {
+					return "仅个人范围"
+				}
+				name := filepath.Base(path)
+				if names[name] > 1 {
+					return path
+				}
+				return name
+			}
+			ui.Row().Style(line, s.Gap(7), s.Height(20)).Children(func() {
+				picker := s.Of(s.MinWidth(0), s.Height(20), s.Padding(0, 9), s.FontSize(11), s.Background(inset()), s.Radius(5), s.BorderWidth(0))
+				ui.Text("AI 宿主")
+				ui.SelectNamed(host, []string{string(p.Claude), string(p.Codex), string(p.Antigravity), string(p.Pi)}, func(v string) string { return hostNames([]p.Host{p.Host(v)}) }).Label("选择 AI 宿主").Style(picker, s.Width(110)).OnChange(inspect)
+				ui.Text("检查范围")
+				ui.SelectNamed(workspace, options, scopeName).Label("选择检查范围").Tooltip(func() string {
+					if workspace.Get() == "" {
+						return "仅个人范围"
+					}
+					return workspace.Get()
+				}).Style(picker, s.MinWidth(126), s.MaxWidth(290)).OnChange(inspect)
+			})
+			expanded := ui.NewSignal(false)
+			ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.BreakAll(true)).Children(func() {
+				ui.DynamicOn(func() *app.Inspection { return a.Model().Inspection }, func(v *app.Inspection) {
+					if v == nil || v.Loading {
+						return
+					}
+					if v.Detail.Problem != "" {
+						ui.Text(v.Detail.Problem).Role(ui.RoleAlert).Selectable()
+						return
+					}
+					surfaceSummary(v.Detail, v.Report.Scope)
+					ui.Column().Style(card, s.Padding(11, 12)).Children(func() {
+						title := func() string {
+							if expanded.Get() {
+								return "收起技术详情"
+							}
+							return "查看技术详情"
+						}
+						ui.ButtonBase().Label(title).Expanded(expanded).OnClick(func() { expanded.Set(!expanded.Peek()) }).Style(line, s.Gap(6), s.Height(16), s.Width(s.Fill)).Children(func() {
+							ui.Show(expanded, func() { symbol("chevron-down", 10) }, func() { symbol("chevron-right", 10) })
+							ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Box().Style(s.Grow(1))
+							ui.Text("路径、软链接、宿主观测与依据").Style(muted, s.FontSize(10))
+						})
+						ui.Show(expanded, func() { surfaceFacts(a, v) })
+					})
+				})
+			})
+		})
+	})
+}
+
+func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
+	host := hostNames([]p.Host{scope.Host})
+	area, scopeText := "个人范围", "个人（全部项目通用）"
+	if scope.Workspace != "" {
+		area = "项目「" + filepath.Base(string(scope.Workspace)) + "」"
+		scopeText = "仅" + area
+	}
+	headline := "尚未安装到 " + host
+	hint := "在" + area + "没有找到这个技能，可关闭弹窗回主列表开启该 AI"
+	status := "未安装（当前范围无入口）"
+	icon := "−"
+	switch d.Status {
+	case readmodel.SurfaceUnverified:
+		headline = "检查受阻，暂时无法确认是否可用"
+		hint = "部分路径未核实，请检查下方入口后重查。"
+		status = "未知（部分路径未核实）"
+		icon = "?"
+	case readmodel.SurfaceConflict:
+		headline = "检测到同名入口，可能读错版本"
+		hint = "请在技术详情中核对实际读取位置。"
+		status = "待核对（同名入口）"
+		icon = "!"
+	case readmodel.SurfacePresent:
+		headline = "在 " + host + " 中找到入口"
+		hint = "会话加载情况未知，请新开会话核对实际读取位置。"
+		status = "已找到入口（会话未核实）"
+		icon = "✓"
+		if d.Command == "" {
+			headline += "，但技能名称未核实"
+			hint = "暂无法生成可直接复制的调用命令，请先核对真实技能名"
+			icon = "!"
+		}
+	case readmodel.SurfaceMissing:
+		if scope.Workspace != "" {
+			hint = "在" + area + "未找到该宿主的入口，请核对项目路径。"
+		}
+	}
+	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
+		ui.Row().Style(s.Gap(12)).Children(func() {
+			ui.Text(icon).Style(s.AlignSelf(s.Start), s.Width(20), s.Height(20), s.TextAlign(s.Center), s.Background(s.Palette.TextMuted), s.TextColor(s.Palette.Background), s.Radius(10), s.FontSize(15))
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.Basis(0)).Children(func() {
+				ui.Text(headline).Style(s.FontSize(15), s.FontWeight(s.Semibold)).Selectable()
+				ui.Text(hint).Style(s.FontSize(10)).Selectable()
+			})
+		})
+		ui.Row().Style(line, s.Padding(7, 12), s.Height(52), s.Background(inset()), s.Radius(8)).Children(func() {
+			command, note := d.Command, "仅复制命令。请在 "+host+" 新对话里核对实际调用。"
+			if command == "" {
+				command = "命令格式  " + d.Format
+				note = "实际名称未核实，请先核对真实技能名，再按此格式输入"
+			}
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(3)).Children(func() {
+				ui.Text(command).Style(s.Font("Menlo, PingFang SC, monospace"), s.FontSize(14), s.FontWeight(s.Semibold)).Selectable()
+				ui.Text(note).Style(s.FontSize(10)).Selectable()
+			})
+			if d.Command != "" {
+				surfaceCopy("复制命令", command)
+			}
+		})
+	})
+	for _, path := range d.Gaps {
+		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text("入口未核实。请检查目录和软链接后重查。"); surfacePath(path) })
+	}
+	usage := map[p.ExposureLevel]string{p.Unselected: "未设置（默认由宿主自动加载）", p.Direct: "常驻自动（每次对话自动加载）", p.Indexed: "按需搜索（AI 需要时自动查找）", p.ManualOnly: "仅手动（输入命令才触发）", p.Disabled: "已停用"}[d.Host.Expected]
+	if scope.Workspace != "" {
+		usage = "登记用法：" + usage + " · 配置读回未知"
+	}
+	ui.Column().Style(card, s.Padding(3, 13)).Children(func() {
+		for i, item := range [][2]string{{"生效范围", scopeText}, {"当前用法", usage}, {"当前状态", status}} {
+			if i > 0 {
+				hairline()
+			}
+			ui.Row().Style(line, s.MinHeight(31)).Children(func() {
+				ui.Text(item[0]).Style(s.FontSize(10))
+				ui.Box().Style(s.Grow(1))
+				ui.Text(item[1]).Style(s.FontSize(12), s.FontWeight(s.Medium), s.When(i == 2, s.TextColor(s.Palette.TextMuted))).Selectable()
+			})
+		}
+	})
+}
+
+func surfaceCopy(label, value string) {
+	ctx := ui.Current()
+	pill(label, false).OnClick(func() { ctx.WriteClipboard(value); ctx.Announce("已复制") })
+}
+
+func surfacePath(path string) {
+	ui.Row().Style(line).Children(func() {
+		ui.Text(path).Style(s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+		surfaceCopy("复制路径", path)
+	})
+}

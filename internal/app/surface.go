@@ -101,7 +101,7 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			next.Detail.Format = hostprofile.NativeCommand(scope.Host, "<name>")
 			if dir := next.Detail.CommandDir; dir != "" {
 				name, _, err := discovery.Metadata(filepath.Join(string(dir), "SKILL.md"))
-				if err == nil && name != "" {
+				if err == nil && name != "" && name == next.Detail.Name {
 					next.Detail.Command = hostprofile.NativeCommand(scope.Host, name)
 				}
 			}

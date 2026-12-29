@@ -176,3 +176,62 @@ func TestInspectionUnknownRuntime(t *testing.T) {
 		t.Fatal("切换后保留了请求")
 	}
 }
+
+func TestSurfaceRefresh(t *testing.T) {
+	l := testkit.New(t)
+	write := func(dir, name string) {
+		testkit.Write(t, filepath.Join(l.Home, ".claude/skills", dir, "SKILL.md"), "---\nname: "+name+"\ndescription: "+dir+"\n---\n")
+	}
+	write("one", "alpha")
+	posted := make(chan func(), 4)
+	a := app.OpenWithPost(l, func(fn func()) { posted <- fn })
+	state := newWindowState(a)
+	view := ui.NewTester(func() { setTheme(); library(a, state, exposureDialog(a)) }, 860, 640)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		view.Frame()
+	}
+	finish := func() {
+		for a.Model().Inspection.Loading {
+			(<-posted)()
+			view.Frame()
+		}
+	}
+	for len(a.Model().Catalog.Unattributed) == 0 {
+		(<-posted)()
+		view.Frame()
+	}
+	click("更多 alpha")
+	click("使用位置")
+	finish()
+	click("复制命令")
+	if view.Clipboard() != "/alpha" {
+		t.Fatal(view.Clipboard())
+	}
+	write("one", "beta")
+	for _, conflict := range []bool{true, false} {
+		if conflict {
+			write("two", "beta")
+		} else {
+			write("two", "other")
+		}
+		click("重查")
+		pending := strings.Join(view.Texts(), " ")
+		if !strings.Contains(pending, "当前状态") || !strings.Contains(pending, "技术详情") || strings.Contains(pending, "复制命令") || strings.Contains(pending, "/alpha") || strings.Contains(pending, "/beta") {
+			t.Error("重查期间正文塌空或仍可复制旧命令")
+		}
+		finish()
+		body := strings.Join(view.Texts(), " ")
+		if !strings.Contains(body, "beta 使用检查") || strings.Contains(body, "检测到同名入口") != conflict || !strings.Contains(body, "/beta") {
+			t.Errorf("改名后标题、冲突和命令不一致，预期冲突 %t，%s", conflict, body)
+		}
+		click("复制命令")
+		if view.Clipboard() != "/beta" {
+			t.Fatal(view.Clipboard())
+		}
+	}
+}

@@ -36,7 +36,13 @@ func surfaceDialog(a *app.App) {
 			busy := waiting(loading)
 			announceStart(busy.Get, "正在只读核实入口")
 			ui.Row().Style(line, s.Gap(8), s.Height(26)).Children(func() {
-				ui.Text(row.Name).Style(s.FontSize(18), s.FontWeight(s.Bold), s.MaxLines(1), s.NoShrink(false))
+				title := ui.NewSignal(row.Name)
+				ui.Watch(func() *app.Inspection { return a.Model().Inspection }, func(v, _ *app.Inspection) {
+					if v != nil && !v.Loading && v.Detail.Name != "" {
+						title.Set(v.Detail.Name)
+					}
+				})
+				ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Bold), s.MaxLines(1), s.NoShrink(false))
 				ui.Text("使用检查").Style(muted, s.FontSize(10))
 				ui.Box().Style(s.Grow(1))
 				ui.Show(busy, func() { uimotion.SpinnerIcon(15, "正在只读核实入口"); ui.Text("正在读取…").Style(muted) })
@@ -74,7 +80,11 @@ func surfaceDialog(a *app.App) {
 			expanded := ui.NewSignal(false)
 			ui.ScrollView().Style(s.Grow(1), s.Gap(12), s.BreakAll(true)).Children(func() {
 				ui.DynamicOn(func() *app.Inspection { return a.Model().Inspection }, func(v *app.Inspection) {
-					if v == nil || v.Loading {
+					if v == nil {
+						return
+					}
+					if v.Loading {
+						surfacePlaceholder()
 						return
 					}
 					if v.Detail.Problem != "" {
@@ -100,6 +110,32 @@ func surfaceDialog(a *app.App) {
 				})
 			})
 		})
+	})
+}
+
+// 立即占住结果区，不保留上一次的证据或复制动作。等待提示仍由 waiting 计时。
+func surfacePlaceholder() {
+	bar := func(width float32) {
+		ui.Box().Style(s.Width(width), s.Height(9), s.Radius(4), s.Background(s.Palette.Border))
+	}
+	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
+		ui.Column().Style(s.Height(36), s.Gap(8), s.Padding(4, 32)).Children(func() { bar(180); bar(290) })
+		ui.Column().Style(s.Height(52), s.Padding(12), s.Gap(9), s.Background(inset()), s.Radius(8)).Children(func() { bar(112); bar(225) })
+	})
+	ui.Column().Style(card, s.Padding(3, 13)).Children(func() {
+		for i, label := range []string{"生效范围", "当前用法", "当前状态"} {
+			if i > 0 {
+				hairline()
+			}
+			ui.Row().Style(line, s.MinHeight(31)).Children(func() {
+				ui.Text(label).Style(s.FontSize(10))
+				ui.Box().Style(s.Grow(1))
+				bar(130)
+			})
+		}
+	})
+	ui.Row().Style(card, line, s.Padding(11, 12)).Children(func() {
+		ui.Text("技术详情").Style(muted, s.FontSize(13))
 	})
 }
 

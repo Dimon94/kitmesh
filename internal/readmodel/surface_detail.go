@@ -10,15 +10,15 @@ import (
 
 // SurfaceDetail 仅保留原选择在当前工作区的入口。名称只用于提示冲突，不能给同名技能归属。
 type SurfaceDetail struct {
-	Problem, Command, Format string
-	CommandDir, Original     p.CanonicalPath
-	Entries, Conflicts       []p.Installation
-	Checkouts                []p.Checkout
-	Gaps                     []string
-	Host                     SurfaceHost
-	Blocked                  *p.BlockedHost
-	target                   p.CanonicalPath
-	Status                   SurfaceStatus
+	Name, Problem, Command, Format string
+	CommandDir, Original           p.CanonicalPath
+	Entries, Conflicts             []p.Installation
+	Checkouts                      []p.Checkout
+	Gaps                           []string
+	Host                           SurfaceHost
+	Blocked                        *p.BlockedHost
+	target                         p.CanonicalPath
+	Status                         SurfaceStatus
 }
 
 type SurfaceStatus int
@@ -34,10 +34,10 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	scope := r.Scope
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
-	name := row.Name
+	d.Name = row.Name
 	for _, s := range c.Skills {
 		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id, name = s.RowID, s.Name
+			id, d.Name = s.RowID, s.Name
 			d.Checkouts = s.Checkouts
 			if scope.Workspace == "" {
 				d.Original = s.Dir
@@ -46,7 +46,7 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	}
 	for _, s := range c.Unattributed {
 		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id, name = s.RowID, s.Name
+			id, d.Name = s.RowID, s.Name
 		}
 	}
 	for _, e := range c.Installations {
@@ -58,7 +58,7 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 			if slices.Contains(e.Hosts, scope.Host) {
 				d.CommandDir = e.Dir
 			}
-		} else if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(name)) && slices.Contains(e.Hosts, scope.Host) {
+		} else if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(d.Name)) && slices.Contains(e.Hosts, scope.Host) {
 			d.Conflicts = append(d.Conflicts, e)
 		}
 	}

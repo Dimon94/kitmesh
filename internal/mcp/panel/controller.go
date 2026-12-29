@@ -21,6 +21,9 @@ type Controller struct {
 	toastPending bool
 	toastUntil   time.Time
 
+	writes     sync.WaitGroup
+	closed     bool
+	onStop     func()
 	tail       <-chan struct{}
 	mu         sync.Mutex
 	unreported map[string]*mcp.Failure
@@ -50,12 +53,13 @@ func (c *Controller) ensure() {
 	}
 }
 
-func (c *Controller) bind(reload, create, leave func()) {
+func (c *Controller) bind(reload, create, leave, stop func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.onReload = reload
 	c.onCreate = create
 	c.onLeave = leave
+	c.onStop = stop
 }
 
 // Reload 在后台重新核对个人目录与资源库（不启动服务器）。
@@ -87,4 +91,17 @@ func (c *Controller) Leave() {
 	if fn != nil {
 		fn()
 	}
+}
+
+// Shutdown 在退出时停止接收写入，取消连接测试，等待已提交的写入落盘。
+// 可在界面线程同步调用。写入完成不依赖界面事件循环。
+func (c *Controller) Shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	stop := c.onStop
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	c.writes.Wait()
 }

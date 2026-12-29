@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -77,7 +78,7 @@ type screen struct {
 	reloading     *ui.Signal[bool]
 	busyKeys      *ui.Signal[map[string]bool]
 	generation    uint64
-	disposed      bool
+	disposed      atomic.Bool
 	refresh       *waitSlot
 	after         uimotion.AfterFunc
 	toast         *ui.Signal[bool]
@@ -138,19 +139,22 @@ func (v *screen) mount(standalone bool) {
 	v.editing = ui.NewSignal[*mcp.Entry](nil)
 	v.runSeq = ui.NewSignal[uint64](0)
 	v.runRows = map[string]run.Row{}
-	ui.OnCleanup(func() {
-		v.disposed = true
-		if ctrl.Reloading.Peek() {
-			v.uiCtx.Post(func() { ctrl.Reloading.Set(false) })
-		}
+	stop := func() {
+		v.disposed.Store(true)
 		v.stopPolling()
 		if v.run != nil {
 			v.run.Cancel()
 		}
-		ctrl.bind(nil, nil, nil)
+	}
+	ui.OnCleanup(func() {
+		stop()
+		if ctrl.Reloading.Peek() {
+			v.uiCtx.Post(func() { ctrl.Reloading.Set(false) })
+		}
+		ctrl.bind(nil, nil, nil, nil)
 	})
 	v.read()
-	ctrl.bind(v.reload, v.openCreate, v.leave)
+	ctrl.bind(v.reload, v.openCreate, v.leave, stop)
 	if standalone {
 		ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 			placeholder := func() string {
@@ -268,8 +272,11 @@ func (v *screen) runRowFor(id string) run.Row {
 }
 
 func (v *screen) publish(fn func()) {
+	if v.disposed.Load() {
+		return
+	}
 	v.uiCtx.Post(func() {
-		if !v.disposed {
+		if !v.disposed.Load() {
 			fn()
 		}
 	})
@@ -382,17 +389,7 @@ func (v *screen) list() {
 		ui.Text("没有匹配的服务器。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
 	})
 	ui.ForStore(func() []mcp.Entry { return v.current.Get().Entries }, func(e mcp.Entry) string { return e.Server.ID }, func(item *ui.Store[mcp.Entry]) {
-		waits := map[mcp.AgentHost]*waitSlot{}
-		for _, h := range hosts {
-			waits[h.id] = v.waitSlot(ui.NewSignal(false))
-		}
-		ui.Column().Hidden(func() bool { return !matchesQuery(item.Get(), v.ctrl.Query.Get()) }).Style(s.NoShrink(true), transition(uimotion.Row)).Children(func() {
-			ui.Dynamic(func() {
-				e := item.Get()
-				_ = v.runSeq.Get()
-				v.row(e, v.current.Get().Pending, v.runRowFor(e.Server.ID), waits)
-			})
-		})
+		ui.Column().Hidden(func() bool { return !matchesQuery(item.Get(), v.ctrl.Query.Get()) }).Style(s.NoShrink(true), transition(uimotion.Row)).Children(func() { v.row(item) })
 	})
 	ui.DynamicOn(v.current.Get, v.restore)
 }
@@ -589,140 +586,164 @@ func runStatusLabel(rr run.Row) (text string, isErr bool) {
 	}
 }
 
-func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row, waits map[mcp.AgentHost]*waitSlot) {
-	server := e.Server
-	affected := pending != nil && changeID(&pending.Change) == server.ID
-	globalBlocked := pending != nil
-	hasHostIssue := false
+func hasHostIssue(e mcp.Entry) bool {
 	for _, fact := range e.Hosts {
 		if fact.Problem != nil || fact.Unverified {
-			globalBlocked = true
-			hasHostIssue = true
+			return true
 		}
 	}
-	apply := func(kind mcp.ChangeKind, host mcp.AgentHost) {
-		v.submit(server.ID, mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: host}}, waits[host], nil)
-	}
+	return false
+}
 
-	statusText, statusErr := "", false
-	if txt, isErr := runStatusLabel(rr); txt != "" {
-		statusText, statusErr = txt, isErr
-	} else if affected {
-		statusText, statusErr = pendingTitle(&pending.Change), true
-	} else if hasHostIssue && pending == nil {
-		statusText, statusErr = "需要处理", true
-	} else if !server.Enabled {
-		statusText, statusErr = "已暂停", false
-	}
-
-	var hostIssues []struct {
-		host hostChoice
-		fact mcp.HostStatus
-	}
-	for _, h := range hosts {
-		fact := e.Hosts[h.id]
-		if affected {
-			if _, waiting := pending.Hosts[h.id]; waiting {
-				continue
-			}
-		}
-		if fact.Problem != nil {
-			hostIssues = append(hostIssues, struct {
-				host hostChoice
-				fact mcp.HostStatus
-			}{h, fact})
-		}
-	}
-
+func (v *screen) row(item *ui.Store[mcp.Entry]) {
 	ui.Column().Role(ui.RoleListItem).Style(card).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(12), s.MinHeight(50), s.Padding(6, 9, 6, 9)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(insetColor()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-					ui.Text(serverInitial(server.Name)).Style(s.TextColor(avatarTextColor()), s.FontWeight(s.Medium))
-				})
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2), s.Align(s.Start)).Children(func() {
-					ui.Text(server.Name).Style(
-						s.FontSize(13),
-						s.When(utf8.RuneCountInString(server.Name) == len(server.Name), s.LetterSpacing(0.44)),
-						s.Translate(0, -0.5),
-						s.FontWeight(s.Medium),
-						s.Height(16),
-						s.MaxLines(1),
-					)
-					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
-						ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
-						if statusText != "" {
-							ui.Text("·").Style(muted)
-							st := s.Of(muted, s.MaxLines(1))
-							if statusErr {
-								st = s.Of(s.TextColor(s.Palette.Danger), s.FontSize(11), s.MaxLines(1))
+			ui.Dynamic(func() {
+				e := item.Get()
+				pending := v.current.Get().Pending
+				_ = v.runSeq.Get()
+				rr := v.runRowFor(e.Server.ID)
+				server := e.Server
+				affected := pending != nil && changeID(&pending.Change) == server.ID
+
+				statusText, statusErr := "", false
+				if txt, isErr := runStatusLabel(rr); txt != "" {
+					statusText, statusErr = txt, isErr
+				} else if affected {
+					statusText, statusErr = pendingTitle(&pending.Change), true
+				} else if hasHostIssue(e) && pending == nil {
+					statusText, statusErr = "需要处理", true
+				} else if !server.Enabled {
+					statusText, statusErr = "已暂停", false
+				}
+
+				ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Basis(0)).Children(func() {
+					ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(insetColor()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Text(serverInitial(server.Name)).Style(s.TextColor(avatarTextColor()), s.FontWeight(s.Medium))
+					})
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2), s.Align(s.Start)).Children(func() {
+						ui.Text(server.Name).Style(
+							s.FontSize(13),
+							s.When(utf8.RuneCountInString(server.Name) == len(server.Name), s.LetterSpacing(0.44)),
+							s.Translate(0, -0.5),
+							s.FontWeight(s.Medium),
+							s.Height(16),
+							s.MaxLines(1),
+						)
+						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
+							ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
+							if statusText != "" {
+								ui.Text("·").Style(muted)
+								st := s.Of(muted, s.MaxLines(1))
+								if statusErr {
+									st = s.Of(s.TextColor(s.Palette.Danger), s.FontSize(11), s.MaxLines(1))
+								}
+								ui.Text(statusText).Role(ui.RoleStatus).Style(st)
 							}
-							ui.Text(statusText).Role(ui.RoleStatus).Style(st)
-						}
+						})
 					})
 				})
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 				for _, h := range hosts {
-					h := h
-					fact := e.Hosts[h.id]
-					_, assigned := server.Assignments[h.id]
-					kind := mcp.Assign
-					label := "分配给 "
-					if fact.Unverified {
-						label = "重新分配给 "
-					} else if assigned {
-						kind = mcp.Revoke
-					}
-					wait := waits[h.id]
-					wait.overlay(func() {
-						ui.ButtonBase().
-							Checked(assigned).
-							Label(label+h.name+" · "+server.Name).
-							Key("mcp-assign-"+server.ID+"-"+string(h.id)).
-							Disabled(func() bool { return v.busy(server.ID) || pending != nil || fact.Problem != nil && !fact.Unverified }).
-							Style(
-								s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
-								s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-								s.When(assigned, s.Background(popColor()), s.BorderWidth(1), s.BorderColor(hostOnBorder())),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-							).
-							OnClick(func() { apply(kind, h.id) }).
-							Children(func() {
-								c := ui.Current()
-								scale := c.Scale()
-								ui.Image(func() ui.ImageSource {
-									name := h.key
-									if scale.Get() > 1 {
-										name += "@2x"
-									}
-									return hostLogo(name, !assigned, c.Theme().Dark && h.key == "pi")
-								}).Style(s.Width(18), s.Height(18), s.When(!assigned, s.Opacity(0.3))).Hidden(wait.visible.Get)
-							})
-					}, func() { uimotion.SpinnerIcon(18, "正在更新 "+h.name+" · "+server.Name) })
+					v.hostButton(item, h)
 				}
 			})
-			ui.ButtonBase().Label("编辑 " + server.Name).Key("mcp-edit-" + server.ID).Disabled(globalBlocked).Style(chevronButton).OnClick(func() {
-				copyEntry := e
+			ui.ButtonBase().Label(func() string { return "编辑 " + item.Get().Server.Name }).Key("mcp-edit-" + item.Peek().Server.ID).Disabled(func() bool {
+				return v.current.Get().Pending != nil || hasHostIssue(item.Get())
+			}).Style(chevronButton).OnClick(func() {
+				copyEntry := item.Peek()
 				v.editing.Set(&copyEntry)
 			}).Children(func() {
 				ui.Icon(chevronRightIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
 			})
 		})
-		if f := v.rowErrors[server.ID]; f != nil {
-			problem(f)
-		}
-		if len(hostIssues) > 0 {
-			ui.Column().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 9, 8, 9), s.Gap(4)).Children(func() {
-				for _, item := range hostIssues {
-					_, assigned := server.Assignments[item.host.id]
-					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-						ui.Text(item.host.name+" · "+server.Name).Style(s.FontWeight(s.Semibold), s.FontSize(12))
-						ui.Text(configuration(item.fact, assigned, server.Enabled)).Role(ui.RoleStatus).Style(muted)
-					})
-					problem(item.fact.Problem)
+		ui.Dynamic(func() {
+			e := item.Get()
+			server := e.Server
+			pending := v.current.Get().Pending
+			affected := pending != nil && changeID(&pending.Change) == server.ID
+			var hostIssues []struct {
+				host hostChoice
+				fact mcp.HostStatus
+			}
+			for _, h := range hosts {
+				fact := e.Hosts[h.id]
+				if affected {
+					if _, waiting := pending.Hosts[h.id]; waiting {
+						continue
+					}
 				}
-			})
-		}
+				if fact.Problem != nil {
+					hostIssues = append(hostIssues, struct {
+						host hostChoice
+						fact mcp.HostStatus
+					}{h, fact})
+				}
+			}
+
+			if f := v.rowErrors[server.ID]; f != nil {
+				problem(f)
+			}
+			if len(hostIssues) > 0 {
+				ui.Column().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 9, 8, 9), s.Gap(4)).Children(func() {
+					for _, item := range hostIssues {
+						_, assigned := server.Assignments[item.host.id]
+						ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+							ui.Text(item.host.name+" · "+server.Name).Style(s.FontWeight(s.Semibold), s.FontSize(12))
+							ui.Text(configuration(item.fact, assigned, server.Enabled)).Role(ui.RoleStatus).Style(muted)
+						})
+						problem(item.fact.Problem)
+					}
+				})
+			}
+		})
 	})
+}
+
+// 按钮跟随稳定的服务器行，读回只更新绑定，保留键盘焦点。
+func (v *screen) hostButton(item *ui.Store[mcp.Entry], h hostChoice) {
+	id := item.Peek().Server.ID
+	wait := v.waitSlot(ui.NewSignal(false))
+	assigned := func() bool { _, ok := item.Get().Server.Assignments[h.id]; return ok }
+	background, border := popColor(), hostOnBorder()
+	wait.overlay(func() {
+		ui.ButtonBase().Checked(assigned).Label(func() string {
+			e := item.Get()
+			label := "分配给 "
+			if e.Hosts[h.id].Unverified {
+				label = "重新分配给 "
+			}
+			return label + h.name + " · " + e.Server.Name
+		}).Key("mcp-assign-"+id+"-"+string(h.id)).
+			AccessDisabled(v.blocked(id)).
+			Disabled(func() bool {
+				fact := item.Get().Hosts[h.id]
+				return v.reloading.Get() || v.current.Get().Pending != nil || fact.Problem != nil && !fact.Unverified
+			}).Style(
+			s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
+			s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				return s.When(assigned(), s.Background(background()), s.BorderWidth(1), s.BorderColor(border()))
+			}),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+		).OnClick(func() {
+			e := item.Peek()
+			kind := mcp.Assign
+			if _, ok := e.Server.Assignments[h.id]; ok && !e.Hosts[h.id].Unverified {
+				kind = mcp.Revoke
+			}
+			v.submit(id, mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: id, Before: &e, Host: h.id}}, wait, nil)
+		}).Children(func() {
+			c := ui.Current()
+			scale := c.Scale()
+			ui.Image(func() ui.ImageSource {
+				name := h.key
+				if scale.Get() > 1 {
+					name += "@2x"
+				}
+				return hostLogo(name, !assigned(), c.Theme().Dark && h.key == "pi")
+			}).Style(s.Width(18), s.Height(18), s.When(func() bool { return !assigned() }, s.Opacity(0.3))).Hidden(wait.visible.Get)
+		})
+	}, func() { uimotion.SpinnerIcon(18, "正在更新 "+h.name+" · "+item.Peek().Server.Name) })
 }

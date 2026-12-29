@@ -48,7 +48,11 @@ func (v *screen) read() {
 			v.ctrl.unreported = nil
 			v.ctrl.mu.Unlock()
 			v.showToast()
-			v.show(newResult(snapshot, err))
+			r := newResult(snapshot, err)
+			v.show(r)
+			if generation > 1 {
+				v.announce(r, "MCP 资源库已刷新。")
+			}
 			v.reloading.Set(false)
 		})
 	}()
@@ -66,13 +70,19 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 	if v.reloading.Peek() || v.busyKeys.Peek()[key] {
 		return
 	}
+	v.ctrl.mu.Lock()
+	if v.ctrl.closed {
+		v.ctrl.mu.Unlock()
+		return
+	}
+	v.ctrl.writes.Add(1)
+	seq := v.ctrl.leaveSeq
+	v.ctrl.mu.Unlock()
 	var done func()
 	if wait != nil {
 		done = wait.waiter.Begin()
 	}
-	v.ctrl.mu.Lock()
-	seq := v.ctrl.leaveSeq
-	v.ctrl.mu.Unlock()
+
 	keys := maps.Clone(v.busyKeys.Peek())
 	keys[key] = true
 	v.busyKeys.Set(keys)
@@ -84,9 +94,7 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 			disk = newResult(v.api.Reload())
 			r.Snapshot = disk.Snapshot
 		}
-		if done != nil {
-			done()
-		}
+
 		v.ctrl.mu.Lock()
 		away := seq != v.ctrl.leaveSeq
 		if err != nil {
@@ -98,6 +106,10 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 			v.ctrl.toastPending = true
 		}
 		v.ctrl.mu.Unlock()
+		v.ctrl.writes.Done()
+		if done != nil {
+			done()
+		}
 		v.publish(func() {
 			keys := maps.Clone(v.busyKeys.Peek())
 			delete(keys, key)
@@ -115,9 +127,17 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 				v.showToast()
 			}
 			v.show(disk)
+			v.announce(r, "MCP 更改已保存。")
 			if finish != nil {
 				finish(r)
 			}
 		})
 	})
+}
+
+func (v *screen) announce(r *result, message string) {
+	if f := r.problem; f != nil {
+		message = f.Reason + f.Remedy
+	}
+	v.uiCtx.Announce(message)
 }

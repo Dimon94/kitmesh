@@ -53,6 +53,9 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		}
 	})
 	submit := func(change mcp.Change) {
+		if pauseWait.visible.Peek() || saveWait.visible.Peek() {
+			return
+		}
 		var wait *waitSlot
 		switch change.Kind {
 		case mcp.Pause, mcp.Resume:
@@ -100,8 +103,8 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 
 	saving := func() bool { return v.busyKeys.Get()[server.ID] || saveWait.visible.Get() || pauseWait.visible.Get() }
-	dialog.Disabled(saving).Style(transition(uimotion.Detail), s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
-	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
+	dialog.Style(transition(uimotion.Detail), s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+	ui.Row().Disabled(saving).Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 		if !editing && v.discovery != nil && v.sourceLib != nil {
 			ui.Button("从已有配置导入").Key("mcp-import-open").OnClick(func() { importing.Set(true) })
@@ -117,7 +120,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		v.editorStatusStrip(currentEntry, enabledSig, pauseWait, submit)
 	}
 
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
+	ui.ScrollView().Disabled(saving).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
 		if editing {
 			v.editorTestResult(currentEntry)
 		}
@@ -184,9 +187,9 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			})
 		}
 		ui.Box().Style(s.Grow(1))
-		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
+		ui.Button("取消").Key("mcp-dismiss").Disabled(saving).OnClick(closeEditor)
 		saveWait.overlay(func() {
-			ui.PrimaryButton("").Label(save).Style(s.Width(112)).Key("mcp-save").Disabled(v.blocked(server.ID)).OnClick(func() {
+			ui.PrimaryButton("").Label(save).Style(s.Width(112)).Key("mcp-save").AccessDisabled(saving).Disabled(v.reloading.Get).OnClick(func() {
 				assigned := map[mcp.AgentHost]struct{}{}
 				if !editing {
 					for _, h := range hosts {
@@ -272,7 +275,7 @@ func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledS
 				})
 			}
 			pauseWait.overlay(func() {
-				ui.Switch(enabledSig, "").Style(s.When(pauseWait.visible.Get, s.Opacity(0))).Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).Disabled(v.blocked(server.ID)).OnChange(func() {
+				ui.Switch(enabledSig, "").Style(s.When(pauseWait.visible.Get, s.Opacity(0))).Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).AccessDisabled(v.blocked(server.ID)).Disabled(v.reloading.Get).OnChange(func() {
 					cur := currentEntry.Peek()
 					enabledSig.Set(cur.Server.Enabled)
 					kind := mcp.Pause

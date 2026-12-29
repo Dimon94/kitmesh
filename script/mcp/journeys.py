@@ -18,10 +18,11 @@ def invalid(t, baseline):
                 [name, command, env], "错误后草稿丢失")
     ui.press("mcp-dismiss")
     ui.screen("取消", "0 台")
-    ui.press("nav-skills")
-    ui.screen("返回技能", "个人 · 1 个技能", "搜索个人和项目技能")
-    ui.press("scan")
-    ui.screen("重扫", "个人 · 1 个技能")
+    ui.press("tab-skill")
+    ui.screen("返回技能", "SKILL", "搜索 1 个技能")
+    if t.fixture:
+        ui.request("menu", path=["KitMesh", "重新扫描"])
+    ui.screen("重扫", "搜索 1 个技能")
     require(t.disk() == baseline and not t.panel("read")["Entries"], "取消或重扫写入或执行了命令")
 
 

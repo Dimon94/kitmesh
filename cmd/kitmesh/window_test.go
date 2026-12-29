@@ -2,13 +2,18 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	mcplib "github.com/Dimon94/kitmesh/internal/mcp/library"
+	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -94,19 +99,10 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	expect("Atlas　1 个技能", long+"　1 个技能", "本机个人技能")
 	click("MCP")
 	expect("重新核对", "添加服务器", "搜索 0 个服务器")
-	wait := func(label string) {
-		t.Helper()
-		for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
-			view.Frame()
-			if _, ok := view.AccessNamed(label); ok {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Fatal(label, view.Texts())
-	}
+	view.UseScreenReader()
 	click("重新核对")
-	wait("还没有服务器。点「添加」配置本地命令或远程地址。")
+	// 刷新保留旧列表。旧空态也可能可见，等本次刷新实际完成。
+	waitWindow(t, view, "MCP 刷新结果", func() bool { return slices.Contains(view.Announcements(), "MCP 资源库已刷新。") })
 	click("添加服务器")
 	expect("新的 MCP 服务器", "从已有配置导入")
 	click("名称")
@@ -114,7 +110,7 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	click("命令")
 	view.Type("local-command")
 	click("添加")
-	wait("编辑 local-test")
+	waitWindowLabel(t, view, "编辑 local-test")
 	expect("搜索 1 个服务器", "编辑 local-test")
 	view.Key(ui.Cmd, ui.KeyF)
 	view.Frame()
@@ -192,5 +188,56 @@ func TestDarkWindowTabs(t *testing.T) {
 		if got := background(label); got != want {
 			t.Fatalf("%s 选中底色 %v，全部选中底色 %v", label, got, want)
 		}
+	}
+}
+
+func waitWindowLabel(t *testing.T, view *ui.Tester, label string) {
+	t.Helper()
+	waitWindow(t, view, label, func() bool { _, ok := view.AccessNamed(label); return ok })
+}
+func waitWindow(t *testing.T, view *ui.Tester, label string, ready func() bool) {
+	t.Helper()
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+		view.Frame()
+		if ready() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal(label, view.Texts())
+}
+
+func TestWillQuitWaitsForMCPSave(t *testing.T) {
+	loc := testkit.New(t)
+	a := app.Open(loc)
+	state := newWindowState(a)
+	state.tab.Set(1)
+	view := ui.NewTester(func() { windowContent(a, loc, state, ui.NewSignal(false)) }, 860, 640)
+	defer view.Close()
+	waitWindowLabel(t, view, "还没有服务器。点「添加」配置本地命令或远程地址。")
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err, view.Texts())
+		}
+	}
+	click("添加服务器")
+	view.Frame()
+	click("名称")
+	view.Type("local-test")
+	click("命令")
+	view.Type("local-command --read-only")
+	view.Frame()
+	click("添加")
+	// 保存后不再驱动界面帧，退出必须等到磁盘可独立读回完整定义。
+	onWillQuit(a, state, nil)(&mygo.QuitEvent{})
+	disk, err := mcplib.New(loc, projection.New(loc)).Read()
+	if err != nil || len(disk.Entries) != 1 || disk.Pending != nil {
+		t.Fatal(disk, err)
+	}
+	server := disk.Entries[0].Server
+	stdio, ok := server.Link.(definition.Stdio)
+	if !ok || server.Name != "local-test" || stdio.Command != "local-command" || !slices.Equal(stdio.Args, []string{"--read-only"}) {
+		t.Fatal(server)
 	}
 }

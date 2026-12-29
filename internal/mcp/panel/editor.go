@@ -42,6 +42,13 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	mode := ui.NewSignal(initialMode)
 	input := ui.NewSignalFunc(initial, nil)
 	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
+	initialAuth := 0
+	if server.OAuth.Enabled {
+		initialAuth = 1
+	}
+	authMode := ui.NewSignal(initialAuth)
+	client := ui.NewSignal(server.OAuth.ClientID)
+	editor.httpAuth = func(address *ui.Signal[string]) { v.authEditor(entry, authMode, client, address) }
 	enabledSig := ui.NewSignal(server.Enabled)
 	directSig := ui.NewSignal(server.Direct)
 
@@ -130,7 +137,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		v.editorStatusStrip(currentEntry, enabledSig, directSig, pauseWait, directWait, submit)
 	}
 
-	ui.ScrollView().Disabled(saving).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
+	ui.ScrollView().Disabled(func() bool { return saving() && v.logins[server.ID] == nil }).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
 		if editing {
 			v.editorTestResult(currentEntry)
 		}
@@ -217,7 +224,19 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 						}
 					}
 				}
-				submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: editor.read(), Assigned: assigned}})
+				if saving() {
+					return
+				}
+				draft := mcp.Draft{Input: editor.read(), Assigned: assigned}
+				settings := mcp.OAuthSettings{}
+				if authMode.Peek() == 1 {
+					settings = mcp.OAuthSettings{Enabled: true, ClientID: client.Peek()}
+					if form, ok := draft.Input.(definition.FormInput); ok && form.Type != "http" {
+						settings = mcp.OAuthSettings{}
+					}
+				}
+				draft.OAuth = &settings
+				submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: draft})
 			}).Children(func() {
 				ui.Text(save).Style(s.When(saveWait.visible.Get, s.Opacity(0)))
 			})

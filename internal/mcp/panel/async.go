@@ -20,6 +20,14 @@ func (c *Controller) enqueue(work func()) {
 	}()
 }
 
+// 持有 Controller.mu 时登记。离页后由下一次挂载接收。
+func (c *Controller) rememberFailure(key string, f *mcp.Failure) {
+	if c.unreported == nil {
+		c.unreported = map[string]*mcp.Failure{}
+	}
+	c.unreported[key] = f
+}
+
 func (v *screen) reload() {
 	clear(v.rowErrors)
 	v.reloading.Set(true)
@@ -33,6 +41,7 @@ func (v *screen) read() {
 	generation, tail := v.generation, v.ctrl.tail
 	read := func() {
 		r := newResult(v.api.Reload())
+		v.readAuth(r)
 		if v.ctrl.router != nil {
 			if v.ctrl.startupErr != nil {
 				r.startErr = v.ctrl.startupErr
@@ -124,6 +133,7 @@ func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, 
 			// 回调保留本次提交的待办，磁盘上可能已有另一窗口的待办。
 			disk = newResult(v.api.Reload())
 		}
+		v.readAuth(disk)
 		if v.ctrl.router != nil {
 			if key == routeBusyKey && err != nil && r.problem.Field == "routeStart" {
 				disk.startErr = r.problem
@@ -135,11 +145,13 @@ func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, 
 
 		v.ctrl.mu.Lock()
 		away := seq != v.ctrl.leaveSeq
-		if err != nil {
-			if v.ctrl.unreported == nil {
-				v.ctrl.unreported = map[string]*mcp.Failure{}
+		if r.OAuthCleanup != nil {
+			if warning := cleanupNotice(*r.OAuthCleanup); warning != "" {
+				v.ctrl.rememberFailure(key, &mcp.Failure{Reason: warning})
 			}
-			v.ctrl.unreported[key] = r.problem
+		}
+		if err != nil {
+			v.ctrl.rememberFailure(key, r.problem)
 		} else if away && notice != "" {
 			v.ctrl.toastPending = true
 		}
@@ -163,6 +175,13 @@ func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, 
 			}
 			if away && err == nil {
 				v.showToast()
+			}
+			if cleanup := r.OAuthCleanup; cleanup != nil {
+				v.ctrl.mu.Lock()
+				delete(v.ctrl.unreported, key)
+				v.ctrl.mu.Unlock()
+				v.setAuthNotice(key, "")
+				v.setAuthNotice("", cleanupNotice(*cleanup))
 			}
 			v.show(disk)
 			if notice != "" || err != nil {

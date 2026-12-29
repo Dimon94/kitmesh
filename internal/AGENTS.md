@@ -171,5 +171,9 @@
 | S21–S22 | `Available`、`Reconcile`、`InspectInstallation`、正式窗口脚本与 Git |
 | S23–S28 | `RefreshLoadReport`、`MakeLoadReport`、`Startups`、`StartupTokens`、`LoadHistory.Load`、`Append` 与 `Model` |
 
+- repo://internal/projection/index_health.go 的 `InspectIndex(host, selected)` 只读登记和该宿主专属根的 `kitmesh-skill-index`，不写文件。缺目录时，无按需主张为零行未生成，有主张为不可用。外来标记、正文改动、双数据文件、无法归属的行和查询链接错误都分别报告。损坏数据的行数为 Unknown。缺查询链接时保留行数和首轮估算，按需开销为 Unknown。静态表超过 50 行只给出 `SuggestCLI`，不自动切换。估算复用 `loadreport.StartupTokens`。
+- repo://internal/projection/index_sync.go 的 `SyncIndex(host, committed)` 只接收提交成功后的 Records，按 `IndexModes[host]` 生成、切换或修复该宿主索引，缺省为静态表。只有按需技能各占一行，按目录名排序，其他宿主不变。零行时只删受管文件和空目录，Antigravity 先撤回 repo://internal/projection/rule.go 的受管段。`removeRule` 原地改写，保留段外字节和文件元数据。遇外来占位、无法归属的行、目录里的其他内容、规则段冲突、硬链接或读取中变化时，整处保留并报错。CLI 模式不修改应用内查询工具的权限，工具不可执行时直接失败。
+- repo://internal/projection/antigravity_request.go 的 `ObserveAntigravityRequest(path)` 借 `sqlite3` 以只读不可变方式读取最近一条含完整技能段的请求。请求时间、个人指引是否进入、索引列出或裁剪分列报告，不返回正文。库有 `-wal`/`-shm`、读取中变化或格式无法识别时为 Unknown，并附原因。
+- 运行 `go test -v ./internal/projection -run 'S5S13|S13Suggests|S15|S12S7|S12Antigravity|S20'`。repo://internal/projection/index_sync_test.go 在索引目录运行真实 `./search`，核对退出码 0、1、2、诊断零写、修复与撤回。repo://internal/projection/antigravity_request_test.go 用 `sqlite3` 生成合成会话库。
 - repo://internal/loadreport/history.go 的 `NewHistory(locations)` 唯一维护配置目录下 `com.dimon.kitmesh/load-history.json`，沿用旧版 JSON 数组与 UTC 整秒时间。`Append` 跳过与该宿主窗口内上一条相同的用法和索引估算，无新增不写文件。损坏或不可读时 `Load` 与 `Append` 都返回错误，原字节不变。是否追加空用法、登记受限时不写由调用方按已核实的登记决定。
 - repo://internal/loadreport/startups.go 的 `Startups(home, since)` 只读三种会话格式，每文件取首个合格启动时间。`StartupTokens` 按名称、换行和描述的字符数除四向上取整。repo://internal/loadreport/report.go 的 `MakeLoadReport` 按 `now` 的时区取 `FirstDay(now)` 起 30 天。运行 `go test -v ./internal/loadreport` 复跑 S23–S28 的隔离样本。

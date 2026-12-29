@@ -213,7 +213,9 @@ func encodeRows(rows map[string]indexRow, mode string) ([]byte, error) {
 	for _, row := range rows {
 		ordered = append(ordered, row)
 	}
-	slices.SortFunc(ordered, func(a, b indexRow) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortFunc(ordered, func(a, b indexRow) int {
+		return cmp.Or(cmp.Compare(filepath.Base(filepath.Dir(a.Path)), filepath.Base(filepath.Dir(b.Path))), cmp.Compare(a.Path, b.Path))
+	})
 	if mode == cliMode {
 		return json.Marshal(ordered)
 	}

@@ -400,7 +400,10 @@ func mergeCodex(text string, disabled, restore map[string]bool) string {
 	if len(out) == 0 {
 		return ""
 	}
-	return strings.Join(out, "\n") + "\n"
+	if text == "" || strings.HasSuffix(text, "\n") {
+		out = append(out, "")
+	}
+	return strings.Join(out, "\n")
 }
 
 func codexEntry(path string) []string {
@@ -464,7 +467,7 @@ func setEnabled(block []string, value string) []string {
 			eq := strings.Index(out[i], "=") + 1
 			rest := strings.TrimLeft(out[i][eq:], " \t")
 			start := len(out[i]) - len(rest)
-			end := strings.IndexAny(rest, " \t#")
+			end := strings.IndexAny(rest, " \t#\r")
 			if end < 0 {
 				end = len(rest)
 			}

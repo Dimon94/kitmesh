@@ -377,19 +377,30 @@ func TestApplyProjectCodexTogglesOnlyEnabledValue(t *testing.T) {
 	md := filepath.Join(f.skill(f.a, "alpha"), "SKILL.md")
 	configPath := filepath.Join(f.l.Home, ".codex", "config.toml")
 	user := "# 用户总说明\nmodel = \"gpt-5\"\n\n[[skills.config]]\n# 单独一行的说明\nenabled   =\ttrue   # 行尾说明 enabled = true\nnote = 'mine' # 次要\npath = " + strconv.Quote(md) + "\n\n[mcp_servers.x]\ncommand = \"x\"\n"
+	assertCodexToggle(t, f, configPath, user, strings.Replace(user, "=\ttrue   #", "=\tfalse   #", 1))
+}
+
+func TestApplyProjectCodexCRLF(t *testing.T) {
+	f := newProjectFixture(t)
+	md := filepath.Join(f.skill(f.a, "alpha"), "SKILL.md")
+	user := "[[skills.config]]\r\nenabled = true\r\npath = " + strconv.Quote(md)
+	assertCodexToggle(t, f, filepath.Join(f.l.Home, ".codex", "config.toml"), user, strings.Replace(user, "enabled = true", "enabled = false", 1))
+}
+
+func assertCodexToggle(t *testing.T, f projectFixture, configPath, user, disabled string) {
+	t.Helper()
 	testkit.Write(t, configPath, user)
-	disabled := strings.Replace(user, "=\ttrue   #", "=\tfalse   #", 1)
 
 	disable := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled})
 	allVerified(t, f.proj.ApplyProject(disable, p.Records{}), 1)
 	if got := read(t, configPath); got != disabled {
-		t.Fatalf("停用后应只改布尔值：\n%s", got)
+		t.Errorf("停用后应只改布尔值 %q", got)
 	}
 	records := f.commit(t, disable)
 
 	restore := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Direct})
 	allVerified(t, f.proj.ApplyProject(restore, records), 1)
 	if got := read(t, configPath); got != user {
-		t.Fatalf("恢复后应与原文逐字节一致：\n%s", got)
+		t.Errorf("恢复后应与原文逐字节一致 %q", got)
 	}
 }

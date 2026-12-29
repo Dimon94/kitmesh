@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"unicode/utf8"
 
 	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -71,6 +71,9 @@ func entryMode(body []byte) (p.IndexMode, bool) {
 
 func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.Records) p.IndexHealth {
 	h := p.IndexHealth{Host: host, Selected: selected, Command: p.NotApplicable}
+	if selected == p.CLIIndex {
+		h.Command = p.VerificationFailed
+	}
 	failed := func(path string, err error) p.IndexHealth {
 		h.Issues = append(h.Issues, issue(path, err))
 		h.State = cmp.Or(h.State, p.IndexFailed)
@@ -87,6 +90,9 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	}
 	if !exists {
 		if len(want) == 0 {
+			if selected == p.CLIIndex {
+				h.Command = p.Unchecked
+			}
 			h.State, h.Rows, h.FirstTurn, h.OnDemand = p.IndexNotGenerated, p.Count{Known: true}, p.Count{Known: true}, p.Count{Known: true}
 			return h
 		}
@@ -97,30 +103,36 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	if got, err := readMarker(ownerFile); err != nil || got != indexOwner(host) {
 		return failed(ownerFile, blocked(ownerFile, "无法核实该索引的宿主及归属。请保留现有内容，移走占位或恢复原标记。"))
 	}
+	entry := filepath.Join(t.IndexPath, "SKILL.md")
+	raw, entryErr := readRegular(entry)
+	mode, _ := entryMode(raw)
+	head, body, _ := bytes.Cut(raw, []byte("\n---\n"))
+	// 正文损坏时，仍可按已知的受管文件头估算首轮开销。
+	for _, previous := range []bool{false, true} {
+		known, _, _ := bytes.Cut(indexEntry(catalogMode, previous), []byte("\n---\n"))
+		if body != nil && bytes.Equal(head, known) {
+			_, description, _ := bytes.Cut(head, []byte("description: "))
+			h.FirstTurn = p.Count{Value: loadreport.StartupTokens(indexName, string(description)), Known: true}
+			break
+		}
+	}
 	present := presentModes(t.IndexPath)
 	switch len(present) {
 	case 0:
-		file, _ := dataFiles(string(selected))
+		h.Actual = mode
+		if mode == p.CLIIndex {
+			h.Command = p.VerificationFailed
+		}
+		file, _ := dataFiles(string(cmp.Or(mode, selected)))
 		return failed(filepath.Join(t.IndexPath, file), blocked(filepath.Join(t.IndexPath, file), "索引缺少数据文件。请修复索引。"))
 	case 2:
 		h.State = p.IndexMismatch
 		return failed(t.IndexPath, blocked(t.IndexPath, "索引目录同时有两种模式的数据。请修复或明确切换模式。"))
 	}
 	h.Actual = present[0]
-	entry := filepath.Join(t.IndexPath, "SKILL.md")
-	body, err := readRegular(entry)
-	if err != nil {
-		return failed(entry, err)
+	if h.Actual == p.CLIIndex {
+		h.Command = p.VerificationFailed
 	}
-	mode, previous := entryMode(body)
-	if mode != h.Actual {
-		return failed(entry, blocked(entry, "索引正文已修改或与数据模式不符。请修复索引。"))
-	}
-	description := indexDescription
-	if previous {
-		description = "在当前宿主按需查找由 KitMesh 管理的技能。"
-	}
-	h.FirstTurn = p.Count{Value: loadreport.StartupTokens(indexName, description), Known: true}
 	disk := indexDisk{rows: make(map[string]indexRow)}
 	file, _ := dataFiles(string(h.Actual))
 	disk.file = filepath.Join(t.IndexPath, file)
@@ -131,7 +143,12 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 		return failed(disk.file, err)
 	}
 	h.Rows = p.Count{Value: len(disk.rows), Known: true}
-	h.SuggestCLI = h.Actual == p.StaticIndex && len(disk.rows) > suggestCLIAbove
+	if entryErr != nil {
+		return failed(entry, entryErr)
+	}
+	if mode != h.Actual {
+		return failed(entry, blocked(entry, "索引正文已修改或与数据模式不符。请修复索引。"))
+	}
 	t.IndexMode = string(h.Actual)
 	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {
 		if _, err := indexRowOwner(disk.rows[path], t); err != nil {
@@ -144,16 +161,20 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 			h.Issues = append(h.Issues, issue(path, blocked(path, "按需技能缺少索引行。请修复索引。")))
 		}
 	}
+	// 按需只计正文及整张静态表或最长五条输出（每条含换行）。
+	readCount := utf8.RuneCount(disk.data)
+	missing := false
 	if h.Actual == p.CLIIndex {
-		h.Command = p.Verified
-		if err := s.searchLink(t.IndexPath); err != nil {
-			h.Command = p.VerificationFailed
+		readCount = longestFive(disk.rows)
+		missing, err = s.searchLink(t.IndexPath)
+		if err != nil {
 			h.Issues = append(h.Issues, issue(filepath.Join(t.IndexPath, "search"), err))
 		} else {
-			h.OnDemand = p.Count{Value: loadreport.StartupTokens(string(body), longestFive(disk.rows)), Known: true}
+			h.Command = p.Verified
 		}
-	} else {
-		h.OnDemand = p.Count{Value: loadreport.StartupTokens(string(body), string(disk.data)), Known: true}
+	}
+	if !missing {
+		h.OnDemand = p.Count{Value: (utf8.RuneCount(body) + readCount + 3) / 4, Known: true}
 	}
 	switch {
 	case len(h.Issues) != 0:
@@ -163,6 +184,7 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 		h.Issues = append(h.Issues, p.Issue{Path: t.IndexPath, Reason: "盘面索引模式与所选模式不一致。请修复索引或明确切回原模式。"})
 	default:
 		h.State = p.IndexHealthy
+		h.SuggestCLI = h.Actual == p.StaticIndex && len(disk.rows) > suggestCLIAbove
 		if t.RulePath != "" && len(want) != 0 {
 			if err := inspectRule(t); err != nil {
 				h.Issues = append(h.Issues, issue(t.RulePath, err))
@@ -173,24 +195,28 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 }
 
 // searchLink 核对索引目录的 search 链接指向可执行的应用内查询工具。
-func (s *Projection) searchLink(dir string) error {
+func (s *Projection) searchLink(dir string) (bool, error) {
 	link := filepath.Join(dir, "search")
 	info, err := os.Stat(s.search)
 	if !filepath.IsAbs(s.search) || err != nil || !searchExecutable(info, s.search) {
-		return blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
+		return false, blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
 	}
 	missing, err := artifact{path: link, link: s.search}.missing()
 	if err == nil && missing {
 		err = blocked(link, "索引缺少查询链接。请修复索引。")
 	}
-	return err
+	return missing, err
 }
 
 // longestFive 是 CLI 查询最多返回的五条路径，按最长估算按需开销。
-func longestFive(rows map[string]indexRow) string {
+func longestFive(rows map[string]indexRow) int {
 	paths := slices.Collect(maps.Keys(rows))
 	slices.SortFunc(paths, func(a, b string) int { return cmp.Compare(len([]rune(b)), len([]rune(a))) })
-	return strings.Join(paths[:min(5, len(paths))], "\n")
+	var count int
+	for _, path := range paths[:min(5, len(paths))] {
+		count += utf8.RuneCountInString(path) + 1
+	}
+	return count
 }
 
 func presentModes(dir string) []p.IndexMode {

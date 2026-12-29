@@ -52,9 +52,12 @@ func (db *registry) rememberDirect(groups map[mcp.AgentHost]mcp.RouteGroup) {
 	}
 }
 
-func (l *library) setRoute(db *registry, route mcp.RouteSettings) (mcp.Snapshot, error) {
+func (l *library) setRoute(db *registry, route mcp.RouteSettings, confirmed mcp.AgentHost) (mcp.Snapshot, error) {
 	s, _ := l.snapshot(db)
 	s.Route = route
+	if connected(db.Route, confirmed) && !connected(route, confirmed) {
+		s.ConfirmedDisconnect = confirmed
+	}
 	groups, failure := l.syncRoutes(s)
 	if failure != nil {
 		// 部分关闭时保持总开关开启，只保留尚未核实断开的宿主。

@@ -62,7 +62,9 @@ func controlTextColor() func() s.Color {
 
 type result struct {
 	mcp.Snapshot
-	problem *mcp.Failure
+	problem   *mcp.Failure
+	endpoints map[mcp.AgentHost]string
+	startErr  *mcp.Failure
 }
 
 type screen struct {
@@ -74,6 +76,7 @@ type screen struct {
 	uiCtx         *ui.Context
 	current       *ui.Signal[*result]
 	editing       *ui.Signal[*mcp.Entry]
+	routeOpen     *ui.Signal[bool]
 	runSeq        *ui.Signal[uint64]
 	reloading     *ui.Signal[bool]
 	busyKeys      *ui.Signal[map[string]bool]
@@ -102,6 +105,7 @@ func View(loc personal.Locations) {
 func ViewWith(loc personal.Locations, ctrl *Controller) {
 	if ctrl == nil {
 		ctrl = NewController()
+		ui.OnCleanup(ctrl.Shutdown)
 	}
 	renderView(loc, ctrl, false)
 }
@@ -109,7 +113,16 @@ func ViewWith(loc personal.Locations, ctrl *Controller) {
 func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 	ctrl.ensure()
 	proj := projection.New(loc)
-	lib := library.New(loc, proj)
+	ctrl.mu.Lock()
+	if ctrl.closed {
+		ctrl.mu.Unlock()
+		return
+	}
+	if ctrl.router == nil {
+		ctrl.initRouter(loc, proj)
+	}
+	ctrl.mu.Unlock()
+	lib := library.NewWithRouter(loc, proj, ctrl.router)
 	// 只有通过代次检查的快照才能更新本轮连接测试。
 	_, runner := Open(lib)
 	srcLib, _ := lib.(mcp.SourceLibrary)
@@ -137,6 +150,7 @@ func (v *screen) mount(standalone bool) {
 	v.busyKeys = ui.NewSignalFunc(map[string]bool{}, nil)
 	v.rowErrors = map[string]*mcp.Failure{}
 	v.editing = ui.NewSignal[*mcp.Entry](nil)
+	v.routeOpen = ui.NewSignal(false)
 	v.runSeq = ui.NewSignal[uint64](0)
 	v.runRows = map[string]run.Row{}
 	stop := func() {
@@ -152,6 +166,9 @@ func (v *screen) mount(standalone bool) {
 			v.uiCtx.Post(func() { ctrl.Reloading.Set(false) })
 		}
 		ctrl.bind(nil, nil, nil, nil)
+		if standalone && ctrl.router != nil {
+			ctrl.Shutdown()
+		}
 	})
 	v.read()
 	ctrl.bind(v.reload, v.openCreate, v.leave, stop)
@@ -188,6 +205,8 @@ func (v *screen) mount(standalone bool) {
 	})
 	instantDismiss(v.editing)
 	ui.DialogFor(v.editing, v.editor)
+	instantDismiss(v.routeOpen)
+	ui.Dialog(v.routeOpen, v.routeDialog)
 }
 
 func newResult(snapshot mcp.Snapshot, err error) *result {
@@ -195,7 +214,7 @@ func newResult(snapshot mcp.Snapshot, err error) *result {
 	if err != nil && !ok {
 		f = &mcp.Failure{Reason: "无法完成操作。", Remedy: "请重新核对资源库。"}
 	}
-	return &result{snapshot, f}
+	return &result{Snapshot: snapshot, problem: f}
 }
 
 func canCreate(r *result) bool {
@@ -217,6 +236,9 @@ func (v *screen) syncCount(r *result) {
 }
 
 func (v *screen) show(r *result) {
+	if previous := v.current.Peek(); previous != nil && r.Route.On && r.address() == "" && r.startErr == nil {
+		r.startErr = previous.startErr
+	}
 	if r.problem == nil && v.run != nil {
 		v.run.Sync(r.Entries)
 	}
@@ -226,7 +248,7 @@ func (v *screen) show(r *result) {
 }
 
 func (v *screen) openCreate() {
-	if v.reloading.Peek() || v.editing.Peek() != nil || !canCreate(v.current.Peek()) {
+	if v.reloading.Peek() || v.routeOpen.Peek() || v.editing.Peek() != nil || !canCreate(v.current.Peek()) {
 		return
 	}
 	v.editing.Set(&mcp.Entry{})
@@ -380,6 +402,9 @@ func matchesQuery(e mcp.Entry, rawQuery string) bool {
 
 func (v *screen) list() {
 	ui.Watch(v.ctrl.Query.Get, func(string, string) { v.uiCtx.DisableAnimations() })
+	if v.ctrl.router != nil {
+		ui.Show(func() bool { return v.current.Get().RouteHosts != nil }, v.routeBar)
+	}
 	ui.DynamicOn(v.current.Get, v.summary)
 	ui.Show(func() bool {
 		r := v.current.Get()
@@ -622,16 +647,24 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 						ui.Text(serverInitial(server.Name)).Style(s.TextColor(avatarTextColor()), s.FontWeight(s.Medium))
 					})
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2), s.Align(s.Start)).Children(func() {
-						ui.Text(server.Name).Style(
-							s.FontSize(13),
-							s.When(utf8.RuneCountInString(server.Name) == len(server.Name), s.LetterSpacing(0.44)),
-							s.Translate(0, -0.5),
-							s.FontWeight(s.Medium),
-							s.Height(16),
-							s.MaxLines(1),
-						)
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Text(server.Name).Style(
+								s.FontSize(13),
+								s.When(utf8.RuneCountInString(server.Name) == len(server.Name), s.LetterSpacing(0.44)),
+								s.Translate(0, -0.5),
+								s.FontWeight(s.Medium),
+								s.Height(16),
+								s.MaxLines(1),
+							)
+							if server.Direct {
+								directBadge()
+							}
+						})
 						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
 							ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
+							if hint := v.current.Get().routeSubtitle(e); hint != "" {
+								ui.Text("· "+hint).Style(muted, s.MaxLines(1))
+							}
 							if statusText != "" {
 								ui.Text("·").Style(muted)
 								st := s.Of(muted, s.MaxLines(1))

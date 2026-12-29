@@ -91,7 +91,8 @@ def exercise(t):
 
     def check(hosts, enabled=True, residual=(), blocked=False):
         labels = ("编辑 demo", "已暂停" if not enabled else "本机命令")
-        seen = ui.screen("分配与配置", *labels)
+        expected = {"mcp-assign-"+ident+"-"+host: host in hosts for host in ALL}
+        seen = ui.screen("分配与配置", *labels, checked=expected)
         disk = state()
         row = next(r for r in disk["rows"] if r["ID"] == ident)
         require(row["Name"] == "demo" and row["Enabled"] == enabled and set(row["Assignments"]) == set(hosts)

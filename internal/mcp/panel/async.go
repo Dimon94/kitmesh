@@ -31,11 +31,18 @@ func (v *screen) read() {
 	done := v.refresh.waiter.Begin()
 	v.generation++
 	generation, tail := v.generation, v.ctrl.tail
-	go func() {
-		if tail != nil {
-			<-tail
+	read := func() {
+		r := newResult(v.api.Reload())
+		if v.ctrl.router != nil {
+			if v.ctrl.startupErr != nil {
+				r.startErr = v.ctrl.startupErr
+				v.ctrl.startupErr = nil
+				v.readEndpoints(r)
+			} else {
+				v.reconcileRoute(r)
+			}
+			v.ctrl.writes.Done()
 		}
-		snapshot, err := v.api.Reload()
 		done()
 		v.publish(func() {
 			if generation != v.generation {
@@ -48,13 +55,31 @@ func (v *screen) read() {
 			v.ctrl.unreported = nil
 			v.ctrl.mu.Unlock()
 			v.showToast()
-			r := newResult(snapshot, err)
 			v.show(r)
 			if generation > 1 {
 				v.announce(r, "MCP 资源库已刷新。")
 			}
 			v.reloading.Set(false)
 		})
+	}
+	// 真实路由的读回会启停监听，必须和交付串行，退出不能越过它。
+	if v.ctrl.router != nil {
+		v.ctrl.mu.Lock()
+		if v.ctrl.closed {
+			v.ctrl.mu.Unlock()
+			done()
+			return
+		}
+		v.ctrl.writes.Add(1)
+		v.ctrl.enqueue(read)
+		v.ctrl.mu.Unlock()
+		return
+	}
+	go func() {
+		if tail != nil {
+			<-tail
+		}
+		read()
 	}()
 }
 
@@ -67,6 +92,11 @@ func (v *screen) submit(id string, a mcp.Action, wait *waitSlot, finish func(*re
 
 // 在界面线程占用服务器，保留用户确认时的 Before。失败结果可能仅含登记，重新核对宿主。
 func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, error), finish func(*result)) {
+	v.perform(key, wait, work, finish, "MCP 更改已保存。")
+}
+
+// 只读核对复用同一队列和退出屏障，不生成保存成功提示。
+func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, error), finish func(*result), notice string) {
 	if v.reloading.Peek() || v.busyKeys.Peek()[key] {
 		return
 	}
@@ -91,8 +121,16 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 		r := newResult(snapshot, err)
 		disk := r
 		if err != nil {
+			// 回调保留本次提交的待办，磁盘上可能已有另一窗口的待办。
 			disk = newResult(v.api.Reload())
-			r.Snapshot = disk.Snapshot
+		}
+		if v.ctrl.router != nil {
+			if key == routeBusyKey && err != nil && r.problem.Field == "routeStart" {
+				disk.startErr = r.problem
+			} else if key == routeBusyKey && err != nil {
+				v.reconcileRoute(disk)
+			}
+			v.readEndpoints(disk)
 		}
 
 		v.ctrl.mu.Lock()
@@ -102,7 +140,7 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 				v.ctrl.unreported = map[string]*mcp.Failure{}
 			}
 			v.ctrl.unreported[key] = r.problem
-		} else if away {
+		} else if away && notice != "" {
 			v.ctrl.toastPending = true
 		}
 		v.ctrl.mu.Unlock()
@@ -119,7 +157,7 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 				v.ctrl.mu.Lock()
 				delete(v.ctrl.unreported, key)
 				v.ctrl.mu.Unlock()
-				if finish == nil || away {
+				if (finish == nil || away) && disk.startErr != r.problem {
 					v.rowErrors[key] = r.problem
 				}
 			}
@@ -127,7 +165,9 @@ func (v *screen) write(key string, wait *waitSlot, work func() (mcp.Snapshot, er
 				v.showToast()
 			}
 			v.show(disk)
-			v.announce(r, "MCP 更改已保存。")
+			if notice != "" || err != nil {
+				v.announce(r, notice)
+			}
 			if finish != nil {
 				finish(r)
 			}

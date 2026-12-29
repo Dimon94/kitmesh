@@ -48,10 +48,8 @@ func (r member) selection(h p.Host, l p.ExposureLevel) p.Selection {
 
 func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
 	if rows[0].Workspace != "" {
+		v.project = true
 		v.projectControls(rows, hosts)
-		if v.level != "" {
-			v.levels = levels(nil, nil, nil)
-		}
 		return
 	}
 	writable := !slices.ContainsFunc(rows, func(r member) bool { return r.original == nil })
@@ -121,10 +119,8 @@ func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 		b := agentButton{name: string(h), label: v.title + " · " + hostNames([]p.Host{h}), on: enabled > 0 && enabled == readable, mixed: enabled > 0 && enabled < readable}
 		switch {
 		case readable == 0:
-			b.dim = true
 			b.opacity = 0.2
 		case len(support.Levels) == 0:
-			b.dim = true
 			b.opacity = 0.45
 		case enabled == 0:
 			b.opacity = 0.35
@@ -176,8 +172,10 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 				ui.Image(func() ui.ImageSource { return logo(string(h)+"@2x", false, ctx.Theme().Dark && h == p.Pi) }).Style(s.Width(18), s.Height(18))
 				name := hostNames([]p.Host{h})
 				ui.Text(name).Style(s.Grow(1))
-				row := listRow{title: r.Name + " · " + name, level: levelNames[r.level(h)]}
-				row.levels = levels([]member{r}, []p.Host{h}, edit)
+				row := listRow{title: r.Name + " · " + name, level: levelNames[r.level(h)], project: r.Workspace != ""}
+				if !row.project {
+					row.levels = levels([]member{r}, []p.Host{h}, edit)
+				}
 				levelButton(row)
 			})
 		}

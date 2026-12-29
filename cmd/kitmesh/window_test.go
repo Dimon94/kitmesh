@@ -135,3 +135,41 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	click("完成")
 	expect(personal, total)
 }
+
+func TestDarkWindowTabs(t *testing.T) {
+	a := app.Open(testkit.New(t))
+	view := ui.NewTester(func() {
+		setTheme()
+		toolbar(a, newWindowState(a), ui.NewSignal(false))
+	}, 860, 52)
+	defer view.Close()
+	view.SetWindowActive(false)
+	view.Frame()
+	background := func(label string) [3]uint8 {
+		t.Helper()
+		item, ok := view.AccessNamed(label)
+		if !ok {
+			t.Fatal(label, view.Texts())
+		}
+		r := item.Bounds
+		pixel := view.Image().RGBAAt(int(r.X+6), int(r.Y+4))
+		return [3]uint8{pixel.R, pixel.G, pixel.B}
+	}
+	if got := background("SKILL"); got != [3]uint8{255, 255, 255} {
+		t.Fatalf("浅色选中底色 %v", got)
+	}
+	view.SetDark(true)
+	view.Frame()
+	want := background("全部")
+	for _, label := range []string{"SKILL", "MCP"} {
+		if label == "MCP" {
+			if err := view.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			view.Frame()
+		}
+		if got := background(label); got != want {
+			t.Fatalf("%s 选中底色 %v，全部选中底色 %v", label, got, want)
+		}
+	}
+}

@@ -180,16 +180,13 @@ func segmented(v segments) {
 						return s.TextColor(mutedText())
 					}
 					bg, fg := background(), text()
-					if v.accent {
-						if active.Get() {
-							bg, fg = t.Accent, t.AccentText
-						} else {
-							bg = t.Text.Alpha(0.17)
-							if t.Dark {
-								bg = t.Text.Alpha(0.15)
-								fg = s.Hex("#e3e3e3")
-							}
-						}
+					if v.accent && active.Get() {
+						bg, fg = t.Accent, t.AccentText
+					} else if t.Dark {
+						bg = t.Text.Alpha(0.15)
+						fg = s.Hex("#e3e3e3")
+					} else if v.accent {
+						bg = t.Text.Alpha(0.17)
 					}
 					return s.Of(s.Background(bg), s.TextColor(fg), s.FontWeight(s.Medium), s.When(v.accent, s.FontWeight(s.Regular)))
 				})).Children(func() { ui.Text(label).Style(s.When(v.accent, s.FontSize(13))) })

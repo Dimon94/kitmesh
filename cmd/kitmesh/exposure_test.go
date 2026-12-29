@@ -265,6 +265,21 @@ func TestProjectCardReaders(t *testing.T) {
 			t.Fatal(label, view.Texts())
 		}
 	}
+	checkReadOnly := func(label string) {
+		t.Helper()
+		item, ok := view.AccessNamed(label)
+		if !ok || !item.Disabled || item.Description != "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。" {
+			t.Fatalf("%s 未说明只读状态：%+v", label, item)
+		}
+	}
+	for _, label := range []string{"demo-app 档位 常驻自动", "lint 档位 常驻自动", "demo-app · Codex", "lint · Pi", "deploy · Claude Code"} {
+		checkReadOnly(label)
+	}
+	if err := view.Click("展开 lint"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	checkReadOnly("lint · Codex 档位 常驻自动")
 	if _, ok := view.AccessNamed("deploy 档位 常驻自动"); ok {
 		t.Fatal("Claude Code 不支持项目调档")
 	}

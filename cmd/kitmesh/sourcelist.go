@@ -21,10 +21,10 @@ type action struct {
 }
 
 type agentButton struct {
-	name, label    string
-	on, mixed, dim bool
-	opacity        float32
-	toggle         func()
+	name, label string
+	on, mixed   bool
+	opacity     float32
+	toggle      func()
 }
 
 type listRow struct {
@@ -86,8 +86,10 @@ func rowMenu(items []action) func(*ui.Menu) {
 // 30 pt 开关的 1 pt 内描边，沿圆角连续排列 3 pt 实线和 2 pt 间隔。
 var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 7.5 0 0 1 .5 22 V8 A7.5 7.5 0 0 1 8 .5 H22 A7.5 7.5 0 0 1 29.5 8 Z").Cap(ui.ButtCap).Dash(0, 3, 2)
 
-func agentToggle(v agentButton) {
-	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(v.dim).Style(s.Width(30), s.Height(30), s.Radius(8),
+const projectReadOnly = "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。"
+
+func agentToggle(v agentButton, project bool) {
+	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(project).Style(s.Width(30), s.Height(30), s.Radius(8),
 		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	if v.mixed {
@@ -97,6 +99,8 @@ func agentToggle(v agentButton) {
 	}
 	if v.toggle != nil {
 		b.OnClick(v.toggle)
+	} else if project {
+		b.Tooltip(projectReadOnly)
 	}
 	b.Children(func() {
 		c := ui.Current()
@@ -182,7 +186,7 @@ func renderRow(v listRow) {
 		if v.level != "" || len(v.agents) > 0 {
 			ui.Row().Style(s.Gap(4)).Children(func() {
 				for _, agent := range v.agents {
-					agentToggle(agent)
+					agentToggle(agent, v.project)
 				}
 			})
 		}
@@ -356,7 +360,6 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 				}
 				header.controls(g.all, m.InstalledHosts, edit)
 				if g.project {
-					header.project = true
 					footer = window.projectPath(g.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
 				} else {
 					footer = header.detail + "来自 " + g.title
@@ -429,7 +432,7 @@ type levelChoice struct {
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
-	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).DimDisabled(false).OnClick(func() { open.Set(!open.Peek()) }).Style(
+	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).DimDisabled(v.project).OnClick(func() { open.Set(!open.Peek()) }).Style(
 		s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
@@ -437,6 +440,10 @@ func levelButton(v listRow) {
 			symbol("chevron-down", 13)
 		})
 
+	if v.project && len(v.levels) == 0 {
+		anchor.Tooltip(projectReadOnly)
+		return
+	}
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
 		for _, choice := range v.levels {

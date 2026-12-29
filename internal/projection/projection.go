@@ -223,7 +223,7 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 				}
 			}
 			if err == nil {
-				t.Preserved, err = entrances(t, entry.Name, profile, scan, catalog)
+				t.Preserved, err = entrances(t, entry.Name, profile, scan, catalog, false)
 			}
 			if err != nil {
 				conflicts = append(conflicts, err)
@@ -299,7 +299,9 @@ func outsideSources(t p.InstallTarget, records p.Records, catalog p.Catalog, sel
 	return nil
 }
 
-func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanResult, catalog p.Catalog) ([]p.Installation, error) {
+// entrances 列出目标外的同技能入口。keepShared 为真时，共享根里指向同一原件的入口按保留处理，
+// 不阻断本宿主的专属入口；首装仍阻断，避免同一宿主读两份。
+func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanResult, catalog p.Catalog, keepShared bool) ([]p.Installation, error) {
 	related := make(map[p.RowID]bool)
 	for _, skill := range catalog.Skills {
 		if skill.ID == t.Claim.ID || strings.EqualFold(skill.Name, name) {
@@ -328,7 +330,9 @@ func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanRes
 			(entry.Projection == nil || entry.Projection.ID != t.Claim.ID) && !related[fromCatalog[entry.AsFound].RowID] {
 			continue
 		}
-		if slices.Contains(entry.Hosts, t.Claim.Host) {
+		sameShared := keepShared && pathmatch.Directory(string(entry.Dir), string(t.Original.Path)) &&
+			slices.ContainsFunc(profile.SharedRoots, func(r p.PersonalRoot) bool { return r.Path == entry.Root })
+		if slices.Contains(entry.Hosts, t.Claim.Host) && !sameShared {
 			return nil, blocked(entry.AsFound, fmt.Sprintf("该个人入口已由 %v 读取。请先处理原入口，或改选宿主。", entry.Hosts))
 		}
 		preserved = append(preserved, p.Installation{
@@ -337,7 +341,8 @@ func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanRes
 	}
 	for _, shared := range profile.SharedRoots {
 		path := filepath.Join(shared.Path, filepath.Base(t.Path))
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		kept := slices.ContainsFunc(preserved, func(i p.Installation) bool { return i.AsFound == path && i.Workspace == "" })
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) && !(keepShared && kept) {
 			return nil, blocked(path, fmt.Sprintf("共享位置已有入口或无法核实，读者为 %v。请先处理该位置，或改选宿主。", shared.Hosts))
 		}
 	}

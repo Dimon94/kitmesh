@@ -250,7 +250,7 @@ func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
 		return marker{}, invalid
 	}
 	data, err := readRegular(policy)
-	if err != nil || string(data) != "policy:\n  allow_implicit_invocation: false\n" ||
+	if err != nil || string(data) != isolationPolicy ||
 		!strings.Contains(strings.SplitN(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n---", 2)[0], "disable-model-invocation: true") {
 		return marker{}, invalid
 	}

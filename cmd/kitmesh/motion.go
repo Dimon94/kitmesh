@@ -51,3 +51,12 @@ func feedback(edit editExposure, key string) s.Attr {
 		return s.Of(s.Pressed(s.Opacity(0.65)), ui.Animate(&ui.Transition{Match: match, Colors: true, Animation: ui.Animation{Duration: spec.Enter, Ease: spec.EnterEase}}))
 	})
 }
+
+func announceStart(visible func() bool, label string) {
+	ctx := ui.Current()
+	ui.Watch(visible, func(on, _ bool) {
+		if on {
+			ctx.Announce(label)
+		}
+	})
+}

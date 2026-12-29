@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -93,7 +94,19 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	expect("Atlas　1 个技能", long+"　1 个技能", "本机个人技能")
 	click("MCP")
 	expect("重新核对", "添加服务器", "搜索 0 个服务器")
+	wait := func(label string) {
+		t.Helper()
+		for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+			view.Frame()
+			if _, ok := view.AccessNamed(label); ok {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal(label, view.Texts())
+	}
 	click("重新核对")
+	wait("还没有服务器。点「添加」配置本地命令或远程地址。")
 	click("添加服务器")
 	expect("新的 MCP 服务器", "从已有配置导入")
 	click("名称")
@@ -101,6 +114,7 @@ func TestWindowScopesAndMCP(t *testing.T) {
 	click("命令")
 	view.Type("local-command")
 	click("添加")
+	wait("编辑 local-test")
 	expect("搜索 1 个服务器", "编辑 local-test")
 	view.Key(ui.Cmd, ui.KeyF)
 	view.Frame()

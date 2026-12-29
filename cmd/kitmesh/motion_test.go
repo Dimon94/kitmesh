@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -70,9 +72,12 @@ func TestRescanKeepsSearchAndScroll(t *testing.T) {
 	defer view.Close()
 	view.SetReduceMotion(true)
 	view.Frame()
+	view.UseScreenReader()
+	scan := focusButton(t, view, "检查更新")
 	a.Rescan()
 	view.Advance(uimotion.DelayShow)
-	if _, ok := view.AccessByRole(ui.RoleStatus, "正在重新扫描"); !ok {
+	sameButton(t, view, scan, scan.Name, true)
+	if !view.HasExactText("正在重新扫描") || !slices.Contains(view.Announcements(), "正在重新扫描") {
 		t.Fatal(view.Texts())
 	}
 	if err := view.Click("搜索 24 个技能"); err != nil {
@@ -97,8 +102,13 @@ func TestRescanKeepsSearchAndScroll(t *testing.T) {
 	if y >= before {
 		t.Fatalf("未滚动 %v -> %v", before, y)
 	}
+	focusButton(t, view, scan.Name)
 	(<-posted)()
 	view.Advance(uimotion.MinDwell)
+	sameButton(t, view, scan, scan.Name, false)
+	if got := view.Announcements(); !slices.Contains(got, "重新扫描完成") {
+		t.Fatal(got)
+	}
 	if a.Model().Query != "note" || row() != y || a.Model().Loading {
 		t.Fatalf("扫描后 %v -> %v，查询 %q", y, row(), a.Model().Query)
 	}
@@ -155,7 +165,10 @@ func TestInstallAndExposureFeedback(t *testing.T) {
 			click("返回列表")
 			click("alpha · Codex")
 			click("确认更改")
-			busy("正在更改 alpha · Codex")
+			view.Advance(delay)
+			if view.HasExactText("正在更改 alpha · Codex") != (delay >= uimotion.DelayShow) {
+				t.Fatal(view.Texts())
+			}
 			if a.Model().Records.Claims[0].Level != p.Direct {
 				t.Fatal("确认前已显示成功")
 			}
@@ -169,13 +182,178 @@ func TestInstallAndExposureFeedback(t *testing.T) {
 				t.Fatal("提示未消失")
 			}
 			click("SKILL")
-			click("alpha · Codex")
+			view.UseScreenReader()
+			button := focusButton(t, view, "alpha · Codex")
+			view.Key(0, ui.KeyEnter)
+			view.Frame()
 			click("确认更改")
+			view.Advance(delay)
+			slow := delay >= uimotion.DelayShow
+			sameButton(t, view, button, button.Name, slow)
+			if got := view.Announcements(); slices.Contains(got, "正在更改 "+button.Name) != slow {
+				t.Fatal(got)
+			}
+			view.Key(0, ui.KeyEnter)
+			view.Frame()
+			if view.HasExactText("确认更改") {
+				t.Fatal("等待期间重复确认")
+			}
 			publish()
+			view.Advance(uimotion.MinDwell)
+			sameButton(t, view, button, button.Name, false)
+			if got := view.Announcements(); !slices.Contains(got, "已更改技能档位") {
+				t.Fatal(got)
+			}
 			if view.HasExactText("已更改技能档位") || a.Model().Records.Claims[0].Level != p.Direct {
 				t.Fatal(view.Texts())
 			}
+			level := focusButton(t, view, "alpha 档位 常驻自动")
+			view.Key(0, ui.KeyEnter)
+			view.Frame()
+			focusButton(t, view, "按需搜索")
+			view.Key(0, ui.KeyEnter)
+			view.Frame()
+			fail := delay == 3*time.Second
+			if fail {
+				path := filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "registry.json")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(path, append(data, ' '), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			click("确认更改")
+			view.Advance(delay)
+			sameButton(t, view, level, level.Name, slow)
+			if got := view.Announcements(); slices.Contains(got, "正在更改 alpha") != slow {
+				t.Fatal(got)
+			}
+			publish()
+			view.Advance(uimotion.MinDwell)
+			name, msg := "alpha 档位 按需搜索", "已更改技能档位"
+			if fail {
+				if a.Model().Exposure.Err == nil {
+					t.Fatal("登记冲突未报告")
+				}
+				name, msg = level.Name, "未能更改技能档位。"+a.Model().Exposure.Err.Error()
+			}
+			sameButton(t, view, level, name, false)
+			if got := view.Announcements(); !slices.Contains(got, msg) {
+				t.Fatal(got)
+			}
 
 		})
+	}
+}
+
+func TestMCPReloadSlot(t *testing.T) {
+	a := app.Open(testkit.New(t))
+	state := newWindowState(a)
+	state.tab.Set(1)
+	view := ui.NewTester(func() { toolbar(a, state, ui.NewSignal(false)) }, 860, 52)
+	defer view.Close()
+	bounds := func(role ui.AccessRole, name string) ui.Rect {
+		t.Helper()
+		node, ok := view.AccessByRole(role, name)
+		if !ok {
+			t.Fatalf("缺少 %s，实际 %v", name, view.Texts())
+		}
+		return node.Bounds
+	}
+	view.UseScreenReader()
+	original := focusButton(t, view, "重新核对")
+	button := original.Bounds
+	add := bounds(ui.RoleButton, "添加服务器")
+	search := bounds(ui.RoleTextField, "搜索 0 个服务器")
+	for _, reduced := range []bool{false, true} {
+		view.SetReduceMotion(reduced)
+		state.ctrl.Reloading.Set(true)
+		view.Frame()
+		sameButton(t, view, original, original.Name, true)
+		if got := view.Announcements(); !slices.Contains(got, "正在刷新") {
+			t.Fatal(got)
+		}
+		icon, _ := view.Find("正在刷新")
+		if icon.W != 15 || icon.H != 15 || icon.Center() != button.Center() || view.HasExactText("⋯") != reduced {
+			t.Fatalf("刷新图标 %v，按钮 %v，减少动态效果 %v", icon, button, reduced)
+		}
+		if add != bounds(ui.RoleButton, "添加服务器") || search != bounds(ui.RoleTextField, "搜索 0 个服务器") {
+			t.Fatal("刷新改变了顶栏布局或保留了重复操作")
+		}
+		state.ctrl.Reloading.Set(false)
+		view.Frame()
+		sameButton(t, view, original, original.Name, false)
+		if view.HasExactText("正在刷新") || button != bounds(ui.RoleButton, "重新核对") {
+			t.Fatal("刷新按钮未恢复")
+		}
+	}
+}
+
+func TestDisabledFocus(t *testing.T) {
+	disabled := ui.NewSignal(false)
+	view := ui.NewTester(func() { ui.Button("操作").Disabled(disabled) }, 180, 60)
+	defer view.Close()
+	if err := view.Focus("操作"); err != nil {
+		t.Fatal(err)
+	}
+	disabled.Set(true)
+	view.Frame()
+	if view.Focused("操作") {
+		t.Fatal("MyGo 的 Disabled 焦点行为已变化")
+	}
+}
+
+func focusButton(t *testing.T, v *ui.Tester, name string) ui.AccessInfo {
+	t.Helper()
+	if err := v.Focus(name); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	b, ok := v.AccessByRole(ui.RoleButton, name)
+	if !ok || !v.Focused(name) {
+		t.Fatal(name, b)
+	}
+	return b
+}
+
+func sameButton(t *testing.T, v *ui.Tester, b ui.AccessInfo, name string, busy bool) {
+	t.Helper()
+	n, ok := v.AccessByRole(ui.RoleButton, name)
+	if !ok || n.ID != b.ID || n.Bounds != b.Bounds || !v.Focused(name) || n.Busy != busy || busy && !n.Disabled {
+		t.Fatalf("%s 原节点 %d %v，现 %d %v，焦点 %v，忙 %v，禁用 %v", name, b.ID, b.Bounds, n.ID, n.Bounds, v.Focused(name), n.Busy, n.Disabled)
+	}
+}
+
+func TestInlineExpansionReversesDuringExit(t *testing.T) {
+	open := ui.NewSignal(true)
+	builds := 0
+	view := ui.NewTester(func() {
+		ui.Column().Children(func() {
+			inlineExpansion(open, func() { builds++; ui.Text("宿主列表") })
+			ui.Text("下一行")
+		})
+	}, 300, 160)
+	defer view.Close()
+	view.SetReduceMotion(false)
+	view.Advance(time.Second)
+	y := func() float32 {
+		r, ok := view.Find("下一行")
+		if !ok {
+			t.Fatal(view.Texts())
+		}
+		return r.Y
+	}
+	full := y()
+	open.Set(false)
+	view.Advance(55 * time.Millisecond)
+	partial := y()
+	open.Set(true)
+	view.Frame()
+	resumed := y()
+	view.Advance(time.Second)
+	if builds != 1 || partial <= 0 || partial >= full || resumed <= 0 || resumed >= full || y() != full {
+		t.Fatalf("构建 %d 次，下一行位置 %v → %v → %v → %v", builds, full, partial, resumed, y())
 	}
 }

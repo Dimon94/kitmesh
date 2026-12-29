@@ -33,6 +33,7 @@ type agentButton struct {
 }
 
 type listRow struct {
+	live                             func() *listRow
 	edit                             editExposure
 	rows                             []member
 	key, title, detail, badge, level string
@@ -76,40 +77,50 @@ var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 
 
 const projectReadOnly = "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。"
 
-func agentToggle(v agentButton, project bool) {
+func agentToggle(v agentButton, project bool, current func() agentButton) {
+	busy := func() bool { return false }
 	if v.edit != nil {
-		ui.Show(v.edit.indicator(v.key), func() {
-			ui.Box().Style(feedback(v.edit, v.key), s.Width(30), s.Height(30), s.Align(s.Center), s.Justify(s.Center)).Children(func() { uimotion.SpinnerIcon(18, "正在更改 "+v.label) })
-		}, func() { agentControl(v, project) })
-		return
+		busy = v.edit.indicator(v.key).Get
+		announceStart(busy, "正在更改 "+v.label)
 	}
-	agentControl(v, project)
-}
-
-func agentControl(v agentButton, project bool) {
-	b := ui.ButtonBase().Label(v.label).Disabled(func() bool { return v.toggle == nil || v.edit.disabled(v.rows) }).DimDisabled(project).Style(feedback(v.edit, v.key), s.Width(30), s.Height(30), s.Radius(8),
-		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
-		s.Hover(s.Background(s.Palette.SurfaceHover)))
-	if v.mixed {
-		b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+	blocked := func() bool { return v.toggle == nil || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	bg := pop()
+	border := tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255))
+	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).AccessDisabled(blocked).Busy(busy).DimDisabled(project).
+		Style(feedback(v.edit, v.key), s.Width(30), s.Height(30), s.Radius(8), s.Dynamic(func() s.Attr {
+			a := current()
+			return s.Of(s.When(a.on || a.mixed, s.Background(bg)), s.When(a.on, s.BorderWidth(1), s.BorderColor(border)))
+		}), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if current().mixed {
 			p.Transform(ui.Translation(r.X, r.Y), func() { p.StrokePath(mixedBorder, 1, s.Palette.TextMuted) })
-		})
-	}
+		}
+	})
 	if v.toggle != nil {
-		b.OnClick(v.toggle)
+		b.OnClick(func() {
+			if !blocked() {
+				current().toggle()
+			}
+		})
 	} else if project {
 		b.Tooltip(projectReadOnly)
 	}
 	b.Children(func() {
-		c := ui.Current()
-		scale := c.Scale()
-		ui.Image(func() ui.ImageSource {
-			name := v.name
-			if scale.Get() > 1 {
-				name += "@2x"
-			}
-			return logo(name, !v.on && !v.mixed, c.Theme().Dark && v.name == "pi")
-		}).Style(s.Width(18), s.Height(18), s.When(!v.on && !v.mixed, s.Opacity(0.3)), s.When(v.mixed, s.Opacity(0.7)), s.When(v.opacity > 0, s.Opacity(v.opacity)))
+		ui.Show(busy, func() { uimotion.SpinnerIcon(18, "正在更改 "+v.label) }, func() {
+			c := ui.Current()
+			scale := c.Scale()
+			ui.Image(func() ui.ImageSource {
+				a := current()
+				name := a.name
+				if scale.Get() > 1 {
+					name += "@2x"
+				}
+				return logo(name, !a.on && !a.mixed, c.Theme().Dark && a.name == "pi")
+			}).Style(s.Width(18), s.Height(18), s.Dynamic(func() s.Attr {
+				a := current()
+				return s.Of(s.When(!a.on && !a.mixed, s.Opacity(0.3)), s.When(a.mixed, s.Opacity(0.7)), s.When(a.opacity > 0, s.Opacity(a.opacity)))
+			}))
+		})
 	})
 }
 
@@ -183,8 +194,13 @@ func renderRow(v listRow) {
 		}
 		if v.level != "" || len(v.agents) > 0 {
 			ui.Row().Style(s.Gap(4)).Children(func() {
-				for _, agent := range v.agents {
-					agentToggle(agent, v.project)
+				for i, agent := range v.agents {
+					agentToggle(agent, v.project, func() agentButton {
+						if v.live != nil {
+							return v.live().agents[i]
+						}
+						return agent
+					})
 				}
 			})
 		}
@@ -427,7 +443,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 				header.badge = "我"
 			} else {
 				header.open = open
-				header.controls(g.all, item.hosts, edit)
+				header.bindControls(g.all, item.hosts, edit, false)
 				if !g.project && window.avatars != nil {
 					header.avatar = window.avatars.badge(g.all)
 				}
@@ -465,7 +481,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					hairline()
 					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
 					v.actions(a, r)
-					v.controls([]member{r}, c.hosts, edit)
+					v.bindControls([]member{r}, c.hosts, edit, false)
 					if g.local {
 						v.level = ""
 						renderRow(v)
@@ -533,40 +549,51 @@ type levelChoice struct {
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
-	if v.edit != nil {
-		ui.Show(v.edit.indicator(v.key), func() {
-			ui.Row().Style(feedback(v.edit, v.key), s.Width(96), s.Height(28), s.Padding(0, 7), s.Radius(7), s.Background(inset()), s.Align(s.Center)).Children(func() {
-				ui.Text(v.level).Style(s.Grow(1))
-				uimotion.SpinnerIcon(13, "正在更改 "+v.title)
-			})
-		}, func() { levelControl(v, guide, open) })
-		return
+	current := func() *listRow {
+		if v.live != nil {
+			return v.live()
+		}
+		return &v
 	}
-	levelControl(v, guide, open)
-}
-
-func levelControl(v listRow, guide, open *ui.Signal[bool]) {
-	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(func() bool { return len(v.levels) == 0 || v.edit.disabled(v.rows) }).DimDisabled(v.project).OnClick(func() { open.Set(!open.Peek()) }).Style(
+	level := func() string { return current().level }
+	busy := func() bool { return false }
+	if v.edit != nil {
+		busy = v.edit.indicator(v.key).Get
+		announceStart(busy, "正在更改 "+v.title)
+	}
+	blocked := func() bool { return len(v.levels) == 0 || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	anchor := ui.ButtonBase().Label(func() string { return v.title + " 档位 " + level() }).Expanded(open).
+		Disabled(len(v.levels) == 0).DimDisabled(v.project).AccessDisabled(blocked).Busy(busy).
+		OnClick(func() {
+			if !blocked() {
+				open.Set(!open.Peek())
+			}
+		}).Style(
 		feedback(v.edit, v.key), s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
-			ui.Text(v.level).Style(s.Grow(1), s.TextColor(controlText()), s.When(v.level == "停用", s.TextColor(s.Palette.TextMuted)))
-			symbol("chevron-down", 13)
+			normal := controlText()
+			ui.Text(level).Style(s.Grow(1), s.TextColor(func() s.Color {
+				if level() == "停用" {
+					return s.Palette.TextMuted
+				}
+				return normal()
+			}))
+			ui.Show(busy, func() { uimotion.SpinnerIcon(13, "正在更改 "+v.title) }, func() { symbol("chevron-down", 13) })
 		})
-
 	if v.project && len(v.levels) == 0 {
 		anchor.Tooltip(projectReadOnly)
 		return
 	}
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(transition(uimotion.Dropdown), s.Origin(0, 0), s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
-		for _, choice := range v.levels {
+		for _, choice := range ui.Untrack(current).levels {
 			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			if choice.run != nil {
-				b.OnClick(func() { open.Set(false); choice.run() })
+				b.OnClick(func() { open.Set(false); anchor.Focus(); choice.run() })
 			}
 			b.Children(func() {
-				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != v.level, s.Opacity(0)), s.TextColor(s.Palette.Text))
+				symbol("check", 14).Style(s.AlignSelf(s.Start), s.When(choice.title != ui.Untrack(level), s.Opacity(0)), s.TextColor(s.Palette.Text))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(choice.title).Style(s.TextColor(tone(s.Palette.Text, s.Hex("#ebebeb"))), s.FontWeight(s.Medium), s.Height(16))
 					ui.Text(choice.summary).Style(muted, s.FixedLineHeight(15), s.TextColor(tone(s.Palette.TextMuted, s.Hex("#bdbdbf"))), s.LetterSpacing(0.1))

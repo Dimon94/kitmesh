@@ -61,12 +61,44 @@ func (r *member) bind(records p.Records) {
 			break
 		}
 	}
+	// 已接管的档位单独绑定，宿主变化时保留整行及其键盘焦点。
+	r.Hosts = nil
 	r.claims = map[p.Host]p.Claim{}
-	for _, c := range records.Claims {
-		if c.ID == r.id {
-			r.claims[c.Host] = c
-		}
+}
+
+func (v *listRow) bindControls(rows []member, hosts []p.Host, edit editExposure, perHost bool) {
+	if rows[0].Workspace != "" {
+		v.controls(rows, hosts, edit)
+		return
 	}
+	title, key := v.title, v.key
+	live := ui.NewMemoFunc(func() *listRow {
+		bound := slices.Clone(rows)
+		claims := edit.a.Model().Records.Claims
+		for i, r := range bound {
+			if r.claims == nil {
+				continue
+			}
+			bound[i].claims = map[p.Host]p.Claim{}
+			for _, claim := range claims {
+				if claim.ID == r.id {
+					bound[i].claims[claim.Host] = claim
+				}
+			}
+		}
+		next := &listRow{key: key, title: title}
+		if perHost {
+			next.rows, next.edit = bound, edit
+			next.level = levelNames[bound[0].level(hosts[0])]
+			next.levels = levels(key, bound, hosts, edit)
+		} else {
+			next.controls(bound, hosts, edit)
+		}
+		return next
+	}, nil)
+	initial := ui.Untrack(live.Get)
+	v.edit, v.rows, v.level, v.levels, v.agents = initial.edit, initial.rows, initial.level, initial.levels, initial.agents
+	v.live = live.Get
 }
 
 func (r member) level(h p.Host) p.ExposureLevel {
@@ -215,8 +247,7 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 				row := listRow{title: r.Name + " · " + name, level: levelNames[r.level(h)], project: r.Workspace != ""}
 				if !row.project {
 					row.key = string(r.RowID) + "/" + string(h)
-					row.edit, row.rows = edit, []member{r}
-					row.levels = levels(row.key, row.rows, []p.Host{h}, edit)
+					row.bindControls([]member{r}, []p.Host{h}, edit, true)
 				}
 				levelButton(row)
 			})

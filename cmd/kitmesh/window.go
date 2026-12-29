@@ -145,6 +145,10 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 				t.Timeout = -1
 			}
 			ctx.AddToast(t)
+		} else if r.Err != nil {
+			ctx.Announce("未能更改技能档位。" + r.Err.Error())
+		} else {
+			ctx.Announce("已更改技能档位")
 		}
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -301,8 +305,16 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 			ctrl := state.ctrl
 			lookup(ctrl.Query, func() string { return fmt.Sprintf("搜索 %d 个服务器", ctrl.Count.Get()) }, func() bool { return false })
 			ui.Box().DragWindow().Style(s.Width(scopeWidth+120+8), s.Height(52))
+			announceStart(ctrl.Reloading.Get, "正在刷新")
 			ui.ButtonBase().Label("重新核对").Key("mcp-reload").Style(s.Width(24), s.Height(28)).
-				OnClick(ctrl.Reload).Children(func() { symbol("rotate-cw", 15) })
+				AccessDisabled(ctrl.Reloading).Busy(ctrl.Reloading).
+				OnClick(func() {
+					if !ctrl.Reloading.Peek() {
+						ctrl.Reload()
+					}
+				}).Children(func() {
+				ui.Show(ctrl.Reloading, func() { uimotion.SpinnerIcon(15, "正在刷新") }, func() { symbol("rotate-cw", 15) })
+			})
 			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
 			pill("添加", false).Label("添加服务器").Key("mcp-create").OnClick(ctrl.OpenCreate)
 		}, func() {
@@ -328,16 +340,40 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 					progress.Set(msg)
 				}
 			})
-			ui.Box().Style(s.Width(24), s.Height(28), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			announceStart(refreshing.Get, "正在重新扫描")
+			announceStart(checking.Get, "正在检查更新")
+			ctx := ui.Current()
+			ui.Watch(func() bool { m := a.Model(); return m.Loading && m.Loaded }, func(on, was bool) {
+				if was && !on {
+					m := a.Model()
+					switch {
+					case m.Blocked != nil:
+						ctx.Announce("扫描失败。" + m.Blocked.Error())
+					case m.Outcome != p.Complete || m.Projects.Outcome != p.Complete:
+						ctx.Announce("扫描未完成。请检查目录权限后重新扫描。")
+					default:
+						ctx.Announce("重新扫描完成")
+					}
+				}
+			})
+			ui.Watch(func() bool { return a.Model().Progress != nil }, func(on, was bool) {
+				if was && !on {
+					ctx.Announce(checkMessage(a.Model()))
+				}
+			})
+			blocked := func() bool {
+				m := a.Model()
+				return refreshing.Get() || checking.Get() || m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
+			}
+			ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28)).
+				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() }).
+				OnClick(func() {
+					if !blocked() {
+						a.CheckNow()
+					}
+				}).Children(func() {
 				ui.Show(refreshing, func() { uimotion.SpinnerIcon(15, "正在重新扫描") }, func() {
-					ui.Show(checking, func() { uimotion.SpinnerIcon(14, "正在检查更新") }, func() {
-						ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28)).
-							Disabled(func() bool {
-								m := a.Model()
-								return m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
-							}).
-							OnClick(a.CheckNow).Children(func() { symbol("rotate-cw", 15) })
-					})
+					ui.Show(checking, func() { uimotion.SpinnerIcon(14, "正在检查更新") }, func() { symbol("rotate-cw", 15) })
 				})
 			})
 			ui.Box().DragWindow().Style(s.Grow(1), s.Basis(0), s.Height(52), s.Justify(s.Center)).Children(func() {

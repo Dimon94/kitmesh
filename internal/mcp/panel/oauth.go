@@ -13,6 +13,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const loginCanceled = "登录已取消。"
+
+type authReading struct {
+	status      oauth.LocalStatus
+	sequence    uint64
+	url, client string
+}
+
+func (v *screen) readStatus(server mcp.LocalServer, session *oauth.Session) authReading {
+	reading := authReading{sequence: v.authSequence.Add(1), url: server.Link.(definition.HTTP).URL, client: server.OAuth.ClientID}
+	reading.status, _ = session.LocalStatus(context.Background())
+	return reading
+}
+
+// 同一服务器改源或切换客户端后不沿用旧状态。
+func (a authReading) newerThan(b authReading) bool {
+	return a.sequence > b.sequence && a.url == b.url && a.client == b.client
+}
+
 // 列表和详情共用后台读回的状态。读取失败保留零值，不推断为未登录。
 func (v *screen) readAuth(r *result) {
 	for _, e := range r.Entries {
@@ -20,9 +39,9 @@ func (v *screen) readAuth(r *result) {
 			continue
 		}
 		if r.auth == nil {
-			r.auth = map[string]oauth.LocalStatus{}
+			r.auth = map[string]authReading{}
 		}
-		r.auth[e.Server.ID], _ = v.authLib.OAuthSession(e.Server).LocalStatus(context.Background())
+		r.auth[e.Server.ID] = v.readStatus(e.Server, v.authLib.OAuthSession(e.Server))
 	}
 }
 
@@ -86,7 +105,7 @@ func (v *screen) authEditor(entry *mcp.Entry, mode *ui.Signal[int], client, addr
 			ui.Show(saved, func() {
 				ui.Row().Style(line).Children(func() {
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(4), s.Align(s.Start)).Children(func() {
-						ui.DynamicOn(func() oauth.LocalStatus { return v.current.Get().auth[server.ID] }, func(status oauth.LocalStatus) {
+						ui.DynamicOn(func() oauth.LocalStatus { return v.current.Get().auth[server.ID].status }, func(status oauth.LocalStatus) {
 							authBadge(status)
 							hint := "登录后，凭据只保存在系统钥匙串。"
 							switch status {
@@ -118,7 +137,9 @@ func (v *screen) authEditor(entry *mcp.Entry, mode *ui.Signal[int], client, addr
 						ui.Text("Client ID · 公开标识").Style(muted)
 						ui.TextInput(client).Label("Client ID").Key("mcp-client-id").Placeholder("不填则自动注册")
 					})
-					ui.Show(func() bool { return saved() && client.Get() != "" && v.current.Get().auth[server.ID] != oauth.SignedIn }, func() {
+					ui.Show(func() bool {
+						return saved() && client.Get() != "" && v.current.Get().auth[server.ID].status != oauth.SignedIn
+					}, func() {
 						ui.Column().Style(s.Grow(1), s.Basis(0)).Children(func() {
 							ui.Text("Client Secret · 钥匙串").Style(muted)
 							ui.TextInput(secret).Password(true).Label("Client Secret").Key("mcp-client-secret").Placeholder("按需重新输入")
@@ -163,7 +184,7 @@ func (v *screen) authButton(server func() mcp.LocalServer, secret *ui.Signal[str
 			}
 		})
 	}
-	status := func() oauth.LocalStatus { return v.current.Get().auth[id] }
+	status := func() oauth.LocalStatus { return v.current.Get().auth[id].status }
 	label := func() string {
 		switch status() {
 		case 0:
@@ -177,6 +198,14 @@ func (v *screen) authButton(server func() mcp.LocalServer, secret *ui.Signal[str
 		}
 	}
 	ui.Row().Style(s.Align(s.Center), s.Gap(4)).Hidden(func() bool { return edit != nil && status() == oauth.SignedIn && !wait.visible.Get() }).Children(func() {
+		ui.Show(func() bool { return wait.visible.Get() && v.busyKeys.Get()[id] && v.logins[id] != nil }, func() {
+			ui.Text("等待浏览器授权…").Role(ui.RoleStatus).Style(muted, s.MaxLines(1))
+			ui.Button("取消登录").Key("mcp-oauth-cancel-" + id).OnClick(func() {
+				if cancel := v.logins[id]; cancel != nil {
+					cancel()
+				}
+			})
+		})
 		wait.overlay(func() {
 			ui.Button("").Key("mcp-oauth-"+id).Label(label).
 				Style(s.Width(84), s.When(func() bool { return status() == oauth.SignedIn }, s.TextColor(s.Palette.Danger))).
@@ -197,16 +226,7 @@ func (v *screen) authButton(server func() mcp.LocalServer, secret *ui.Signal[str
 				v.startAuth(target, status(), config, wait)
 			}).Children(func() { ui.Text(label).Style(s.When(wait.visible.Get, s.Opacity(0))) })
 		}, func() { uimotion.SpinnerIcon(15, "正在处理认证") })
-		ui.Show(func() bool { return wait.visible.Get() && v.busyKeys.Get()[id] && v.logins[id] != nil }, func() {
-			if edit == nil {
-				ui.Text("等待浏览器授权…").Style(muted)
-			}
-			ui.Button("取消登录").Key("mcp-oauth-cancel-" + id).OnClick(func() {
-				if cancel := v.logins[id]; cancel != nil {
-					cancel()
-				}
-			})
-		})
+
 	})
 }
 
@@ -223,6 +243,9 @@ func (v *screen) startAuth(server mcp.LocalServer, status oauth.LocalStatus, con
 	v.ctrl.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	if status != 0 && status != oauth.SignedIn {
+		if v.authNotes.Peek()[id] == loginCanceled {
+			v.setAuthNotice(id, "")
+		}
 		v.logins[id] = cancel
 	}
 	keys := maps.Clone(v.busyKeys.Peek())
@@ -233,28 +256,27 @@ func (v *screen) startAuth(server mcp.LocalServer, status oauth.LocalStatus, con
 		defer v.ctrl.writes.Done()
 		defer cancel()
 		session := v.authLib.OAuthSession(server)
-		var err error
 		var msg string
 		switch status {
 		case 0:
 		case oauth.SignedIn:
-			var result oauth.LogoutResult
-			result, err = session.Logout(ctx)
+			result, err := v.ctrl.router.Logout(ctx, server)
 			msg = cleanupNotice(result)
+			if result.LocalCleared && err != nil {
+				msg += "本地已退出，无法确认上游连接已关闭。请检查共享路由。"
+			}
 		default:
-			err = session.Login(ctx, "", config, func(raw string) error { return v.openAuthorization(ctx, raw) })
+			err := session.Login(ctx, "", config, func(raw string) error { return v.openAuthorization(ctx, raw) })
+			switch {
+			case err != nil && ctx.Err() != nil:
+				msg = loginCanceled
+			case errors.Is(err, oauth.ErrStore):
+				msg = "无法保存凭据。请检查系统钥匙串后重试。"
+			case err != nil:
+				msg = "登录失败。请核对服务器地址和客户端配置后重试。"
+			}
 		}
-		switch {
-		case err != nil && ctx.Err() != nil:
-			msg = "登录已取消。"
-		case err != nil && status == oauth.SignedIn:
-			msg = "退出失败。请检查系统钥匙串后重试。"
-		case errors.Is(err, oauth.ErrStore):
-			msg = "无法保存凭据。请检查系统钥匙串后重试。"
-		case err != nil:
-			msg = "登录失败。请核对服务器地址和客户端配置后重试。"
-		}
-		next, _ := session.LocalStatus(context.Background())
+		next := v.readStatus(server, session)
 		v.ctrl.mu.Lock()
 		away := seq != v.ctrl.leaveSeq
 		if away && status == oauth.SignedIn && msg == "" {
@@ -282,7 +304,7 @@ func (v *screen) startAuth(server mcp.LocalServer, status oauth.LocalStatus, con
 				v.uiCtx.Announce(msg)
 			}
 			r := *v.current.Peek()
-			if _, ok := r.auth[id]; ok {
+			if next.newerThan(r.auth[id]) {
 				r.auth = maps.Clone(r.auth)
 				r.auth[id] = next
 				v.current.Set(&r)

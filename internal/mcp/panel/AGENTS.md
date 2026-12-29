@@ -26,7 +26,7 @@
 
 ## HTTP 登录与退出
 
-- `view.go` 和 `async.go` 在后台读回登记时用同一资源库的 `OAuthSession` 读取本机登录状态。列表徽标和详情共用读回结果。钥匙串不可用时可重新检查。改源、关闭认证和删除后的清理提示取自 `Snapshot.OAuthCleanup`。
+- `view.go` 和 `async.go` 在后台读回登记时用同一资源库的 `OAuthSession` 读取本机登录状态。列表徽标和详情共用读回结果。按服务器 ID、地址和 Client ID 比较采样序号，旧回执只跳过已更新的目标。钥匙串不可用时可重新检查。改源、关闭认证和删除后的清理提示取自 `Snapshot.OAuthCleanup`。
 - `editor.go` 和 `input.go` 只在 HTTP 表单展示认证方式。先保存地址、认证开关和公开的 Client ID，再登录。Client ID 留空使用动态注册。密钥仅从密码框传入本次登录，提交时清空，不进入草稿和登记。自有客户端重登时按需重新输入，公有客户端可留空。
-- `oauth.go` 通过 MyGo 的 `OpenURLThen` 打开授权页。等待浏览器时只占用当前服务器，离页、卸载和退出时取消登录。退出登录和重新检查使用后台队列。操作结束按本地记录更新状态，远端撤销失败单独提示。
-- `oauth_test.go` 用 MyGo Tester、临时目录、合成回环服务与隔离存储验证登录、取消、退出、重登及密钥边界。运行 `go test -race -count=1 ./internal/mcp/panel -run '^TestOAuthPanel$'`。
+- `oauth.go` 通过 MyGo 的 `OpenURLThen` 打开授权页。等待浏览器时只占用当前服务器，离页、卸载和退出时取消登录。列表和详情在等待期间显示「等待浏览器授权…」。重试清除上一次取消提示。退出登录通过后台队列调用 `Router.Logout`，分别提示本机退出、远端撤销和上游连接清理结果。操作结束按本地记录更新状态，远端撤销失败单独提示。
+- `oauth_test.go` 用 MyGo Tester、临时目录、合成回环服务与隔离存储验证登录、取消、旧刷新、滚动访问客户端字段、密钥遮蔽、面板退出关闭真实回环连接与重登。运行 `go test -race -count=1 ./internal/mcp/panel -run '^TestOAuthPanel(Logout)?$'`。

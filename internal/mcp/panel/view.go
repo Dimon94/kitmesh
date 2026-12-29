@@ -64,7 +64,7 @@ func controlTextColor() func() s.Color {
 
 type result struct {
 	mcp.Snapshot
-	auth      map[string]oauth.LocalStatus
+	auth      map[string]authReading
 	problem   *mcp.Failure
 	endpoints map[mcp.AgentHost]string
 	startErr  *mcp.Failure
@@ -87,6 +87,7 @@ type screen struct {
 	reloading     *ui.Signal[bool]
 	busyKeys      *ui.Signal[map[string]bool]
 	generation    uint64
+	authSequence  atomic.Uint64
 	disposed      atomic.Bool
 	refresh       *waitSlot
 	after         uimotion.AfterFunc
@@ -247,7 +248,15 @@ func (v *screen) syncCount(r *result) {
 }
 
 func (v *screen) show(r *result) {
-	if previous := v.current.Peek(); previous != nil && r.Route.On && r.address() == "" && r.startErr == nil {
+	previous := v.current.Peek()
+	if previous != nil {
+		for id, reading := range r.auth {
+			if last := previous.auth[id]; last.newerThan(reading) {
+				r.auth[id] = last
+			}
+		}
+	}
+	if previous != nil && r.Route.On && r.address() == "" && r.startErr == nil {
 		r.startErr = previous.startErr
 	}
 	if r.problem == nil && v.run != nil {
@@ -669,7 +678,7 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 								s.MaxLines(1),
 							)
 							if server.OAuth.Enabled {
-								authBadge(v.current.Get().auth[server.ID])
+								authBadge(v.current.Get().auth[server.ID].status)
 							}
 							if server.Direct {
 								directBadge()
@@ -678,7 +687,7 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
 							ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
 							if hint := v.current.Get().routeSubtitle(e); hint != "" {
-								if hint == "经共享路由" && server.OAuth.Enabled && v.current.Get().auth[server.ID] == oauth.SignedIn {
+								if hint == "经共享路由" && server.OAuth.Enabled && v.current.Get().auth[server.ID].status == oauth.SignedIn {
 									hint += " · 共用授权"
 								}
 								ui.Text("· "+hint).Style(muted, s.MaxLines(1))

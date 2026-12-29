@@ -12,11 +12,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
+	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -77,6 +79,7 @@ func TestOAuthSharedRoute(t *testing.T) {
 	})
 	f.Entries = f.Entries[:1]
 	s := &f.Entries[0].Server
+	s.KeepAlive = true
 	s.Link = definition.HTTP{URL: srv.URL + "/mcp"}
 	s.OAuth = mcp.OAuthSettings{Enabled: true, ClientID: "own"}
 	f.r.library = f
@@ -118,8 +121,18 @@ func TestOAuthSharedRoute(t *testing.T) {
 	if f.sessions != 1 || logins.Load() != 1 || refreshes.Load() != 1 || opens.Load() != 1 {
 		t.Fatal("重复创建授权、登录、刷新或连接")
 	}
-	if _, err := auth.Logout(t.Context()); err != nil {
+	old := f.r.pool["a"].session.(interface{ Done() <-chan struct{} }).Done()
+	if _, err := f.r.Logout(t.Context(), *s); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-old:
+	default:
+		t.Fatal("退出返回时旧会话 Done 尚未关闭")
+	}
+	f.r.Reload(f.Snapshot)
+	if f.r.pool["a"].session != nil || len(f.r.pool["a"].tools) != 0 {
+		t.Fatal("KeepAlive 重载后仍保留旧会话或工具")
 	}
 	for _, a := range agents {
 		if body := a.rpc("tools/call", "a__whoami", nil, 200); !strings.Contains(body, "重新登录") || strings.Contains(body, "synthetic") {
@@ -237,4 +250,73 @@ func TestOAuthSharedRouteReload(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 用关闭屏障把新授权和下一次连接排在退出清理期间。
+type logoutBarrier struct {
+	transport.Session
+	entered, resume chan struct{}
+}
+
+func (s *logoutBarrier) Close() error { close(s.entered); <-s.resume; return s.Session.Close() }
+func (s *logoutBarrier) Done() <-chan struct{} {
+	return s.Session.(interface{ Done() <-chan struct{} }).Done()
+}
+
+type unconfirmedClose struct{ transport.Session }
+
+func (s unconfirmedClose) Close() error          { return nil }
+func (s unconfirmedClose) Done() <-chan struct{} { return nil }
+
+func TestLogoutHandoff(t *testing.T) {
+	f := &authorizedFixture{fixture: setup(t)}
+	var opens atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveWhoami(w, r, &opens) }))
+	defer srv.Close()
+	for i := range f.Entries {
+		f.Entries[i].Server.Link = definition.HTTP{URL: srv.URL}
+	}
+	s := f.Entries[0].Server
+	s.OAuth.Enabled = true
+	s.KeepAlive = true
+	f.Entries[0].Server = s
+	f.store.c = oauth.Credentials{AccessToken: "first"}
+	f.r.library = f
+	f.start()
+	a := f.agent("codex")
+	a.list("a__whoami", "b__whoami")
+	addr := f.r.Endpoint("codex")
+	u, b := f.r.pool["a"], f.r.pool["b"].session
+	barrier := &logoutBarrier{u.session, make(chan struct{}), make(chan struct{})}
+	u.session = barrier
+	resume := sync.OnceFunc(func() { close(barrier.resume) })
+	defer resume()
+	done := make(chan error, 1)
+	go func() { _, err := f.r.Logout(t.Context(), s); done <- err }()
+	select {
+	case <-barrier.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未启动旧连接清理")
+	}
+	if f.store.c.AccessToken != "" {
+		t.Fatal("未清除旧授权")
+	}
+	f.store.c = oauth.Credentials{AccessToken: "second"}
+	listed := make(chan struct{})
+	go func() { defer close(listed); a.list("a__whoami", "b__whoami") }()
+	resume()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	<-listed
+	if u.session == nil || u.session == barrier || u.exited() || opens.Load() != 3 || f.r.pool["b"].session != b || f.r.Endpoint("codex") != addr {
+		t.Fatal("退出影响重登、其他连接或监听")
+	}
+	live := u.session
+	u.session = unconfirmedClose{live}
+	result, err := f.r.Logout(t.Context(), s)
+	if err == nil || !result.LocalCleared {
+		t.Fatal("未区分本地已退出和上游清理失败")
+	}
+	live.Close()
 }

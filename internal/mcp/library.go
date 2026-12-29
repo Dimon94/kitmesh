@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
@@ -32,6 +33,8 @@ type RouteSettings struct {
 type Router interface {
 	Start(RouteSettings) error
 	Reload(Snapshot)
+	// Logout 只释放当前授权目标。LocalCleared 与连接清理错误分别返回。
+	Logout(context.Context, LocalServer) (oauth.LogoutResult, error)
 	Endpoint(AgentHost) string
 	Stop() error
 }

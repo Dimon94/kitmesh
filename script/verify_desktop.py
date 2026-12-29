@@ -99,7 +99,14 @@ def check_window(home, config, request, press, key, search, expect, capture):
     assert len(transfers.read_text().splitlines()) == 1
     gate.touch()
     expect(summary, "检查更新", "全部更新")
-    restored, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
+    deadline = time.monotonic() + 10
+    while True:
+        restored, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
+        if restored["id"] != toggle["id"] or "busy" not in restored.get("states", []):
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("检查完成后检查更新仍处于忙碌状态", restored)
+        request("idle")
     assert restored["id"] == toggle["id"], (toggle, restored)
     assert restored.get("role") == "button" and restored.get("label") == "检查更新", restored
     assert not {"busy", "disabled", "offscreen"} & set(restored.get("states", [])), restored

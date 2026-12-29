@@ -186,10 +186,12 @@ class Fixture:
 
         return strings(value, replace)
 
-    def disk(self):
+    def disk(self, *, codex_target=False):
+        codex = self.home / ".codex/config.toml"
         facts = dict(host=stamp(self.host), registry=stamp(self.registry),
                      starts=len(self.starts.read_text().splitlines()) if self.starts.exists() else 0,
-                     samples=[stamp(p) for p in self.samples])
+                     samples=[digest(p.read_bytes()) if codex_target and p == codex else stamp(p)
+                              for p in self.samples])
         if self.host.exists():
             try:
                 doc = json.loads(self.host.read_bytes(), object_pairs_hook=unique)

@@ -47,7 +47,6 @@ type Operation string
 const (
 	PersonalLevel   Operation = "personal-level"
 	ProjectLevel    Operation = "project-level"
-	DisableExposure Operation = "disable"
 	ReleaseManaged  Operation = "release"
 	SelectIndexMode Operation = "select-index-mode"
 	RepairIndex     Operation = "repair-index"
@@ -90,10 +89,8 @@ type Support struct {
 type ReachKind string
 
 const (
-	ReachReader      ReachKind = "reader"
-	ReachCandidate   ReachKind = "candidate"
-	ReachUnsupported ReachKind = "unsupported"
-	ReachUncertain   ReachKind = "uncertain"
+	ReachReader    ReachKind = "reader"
+	ReachCandidate ReachKind = "candidate"
 )
 
 type Reach struct {

@@ -199,3 +199,7 @@ class Desktop:
         labels = ("编辑 " + name, "分配给 Claude Code · " + name, "已暂停" if not enabled else "本机命令")
         controls = self.screen("列表", *labels)
         require(controls["mcp-assign-" + self.t.identity + "-claude"]["checked"] == assigned, "行内分配不符")
+        self.press("mcp-edit-" + self.t.identity)
+        detail = self.screen("状态核对", "启用 " + name)
+        require(detail["mcp-enable-" + self.t.identity]["checked"] == enabled, "详情内启停开关状态不符")
+        self.press("mcp-dismiss")

@@ -15,7 +15,6 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -42,10 +41,10 @@ type screen struct {
 	discovery mcp.Discovery
 	sourceLib mcp.SourceLibrary
 	ctrl      *Controller
+	uiCtx     *ui.Context
 	current   *ui.Signal[*result]
 	editing   *ui.Signal[*mcp.Entry]
 	runSeq    *ui.Signal[uint64]
-	post      func(func())
 
 	runMu   sync.RWMutex
 	runRows map[string]run.Row
@@ -68,6 +67,7 @@ func ViewWith(loc personal.Locations, ctrl *Controller) {
 }
 
 func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
+	ctrl.ensure()
 	proj := projection.New(loc)
 	lib := library.New(loc, proj)
 	api, runner := Open(lib)
@@ -83,13 +83,11 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 		discovery: disc,
 		sourceLib: srcLib,
 		ctrl:      ctrl,
+		uiCtx:     ui.Current(),
 		current:   ui.NewSignal(initial),
 		editing:   ui.NewSignal[*mcp.Entry](nil),
 		runSeq:    ui.NewSignal[uint64](0),
 		runRows:   map[string]run.Row{},
-	}
-	if mygo.App.IsReady() {
-		v.post = mygo.App.WhenReady
 	}
 	v.syncCount(initial)
 	ctrl.bind(v.reload, v.openCreate, v.leave)
@@ -103,9 +101,8 @@ func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 				Style(s.Grow(1), s.MaxWidth(260), s.Height(30))
 			ui.Box().Style(s.Grow(1))
 			ui.Button("↻").Label("重新核对").Key("mcp-reload").Style(s.Height(30)).OnClick(ctrl.Reload)
-			ui.Show(func() bool { return canCreate(v.current.Get()) }, func() {
-				ui.PrimaryButton("添加").Label("添加服务器").Key("mcp-create").Style(s.Height(30)).OnClick(ctrl.OpenCreate)
-			})
+			ui.PrimaryButton("添加").Label("添加服务器").Key("mcp-create").Style(s.Height(30)).
+				Disabled(func() bool { return !canCreate(v.current.Get()) }).OnClick(ctrl.OpenCreate)
 		})
 	}
 
@@ -161,9 +158,19 @@ func (v *screen) openCreate() {
 }
 
 func (v *screen) leave() {
-	v.stopPolling()
 	if v.run != nil {
+		done := v.run.Done()
 		v.run.Cancel()
+		v.syncRunRows()
+		// 保持轮询/终态监听，确保取消后清理完成时自动同步终态（如「测试已取消」）。
+		select {
+		case <-done:
+			v.stopPolling()
+			v.syncRunRows()
+		default:
+			v.ensurePolling(done)
+		}
+		return
 	}
 	v.syncRunRows()
 }
@@ -190,8 +197,8 @@ func (v *screen) runRowFor(id string) run.Row {
 }
 
 func (v *screen) publish(fn func()) {
-	if v.post != nil {
-		v.post(fn)
+	if v.uiCtx != nil {
+		v.uiCtx.Post(fn)
 		return
 	}
 	fn()
@@ -206,6 +213,38 @@ func (v *screen) stopPolling() {
 	v.pollMu.Unlock()
 }
 
+func (v *screen) ensurePolling(done <-chan struct{}) {
+	v.pollMu.Lock()
+	if v.pollStop != nil {
+		v.pollMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	v.pollStop = stop
+	v.pollMu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				v.pollMu.Lock()
+				if v.pollStop == stop {
+					v.pollStop = nil
+				}
+				v.pollMu.Unlock()
+				v.publish(v.syncRunRows)
+				return
+			case <-stop:
+				return
+			case <-ticker.C:
+				v.publish(v.syncRunRows)
+			}
+		}
+	}()
+}
+
 func (v *screen) startTest(entry mcp.Entry) error {
 	if v.run == nil {
 		return nil
@@ -217,29 +256,8 @@ func (v *screen) startTest(entry mcp.Entry) error {
 		return err
 	}
 	v.syncRunRows()
-	done := v.run.Done()
-
 	v.stopPolling()
-	stop := make(chan struct{})
-	v.pollMu.Lock()
-	v.pollStop = stop
-	v.pollMu.Unlock()
-
-	go func() {
-		ticker := time.NewTicker(40 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				v.publish(v.syncRunRows)
-				return
-			case <-stop:
-				return
-			case <-ticker.C:
-				v.publish(v.syncRunRows)
-			}
-		}
-	}()
+	v.ensurePolling(v.run.Done())
 	return nil
 }
 

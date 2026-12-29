@@ -40,6 +40,13 @@ func (d tomlDocument) entry(name, except string) ([]byte, bool) {
 }
 
 func (d tomlDocument) replace(target string, desired *stdioEntry) []byte {
+	if desired == nil {
+		return d.replaceFields(target, "", nil)
+	}
+	return d.replaceFields(target, desired.name, tomlStdio(desired.Stdio))
+}
+
+func (d tomlDocument) replaceFields(target, replacement string, fields tomlFields) []byte {
 	var out bytes.Buffer
 	last := 0
 	if old := d.servers[target]; old != nil {
@@ -54,14 +61,14 @@ func (d tomlDocument) replace(target string, desired *stdioEntry) []byte {
 	if open && last == len(d.raw) {
 		out.Truncate(len(bytes.TrimSuffix(bytes.TrimSuffix(out.Bytes(), []byte("\n")), []byte("\r"))))
 	}
-	if desired != nil {
+	if fields != nil {
 		if out.Len() != 0 && out.Bytes()[out.Len()-1] != '\n' {
 			out.WriteByte('\n')
 		}
-		name, _ := json.Marshal(desired.name)
+		name, _ := json.Marshal(replacement)
 		lines := []string{"[mcp_servers." + string(name) + "]"}
-		fields := tomlStdio(desired.Stdio)
-		for _, key := range []string{"command", "args", "env_vars"} {
+
+		for _, key := range []string{"command", "args", "env_vars", "url"} {
 			if value := fields[key]; value != "" {
 				lines = append(lines, key+" = "+value)
 			}

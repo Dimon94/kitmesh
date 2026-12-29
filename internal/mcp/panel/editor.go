@@ -5,12 +5,17 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
+	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
+func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
+	currentEntry := ui.NewSignal(entry)
+	importing := ui.NewSignal(false)
+	closeEditor := func() { v.editing.Set(nil) }
+
 	server := &entry.Server
 	editing := server.ID != ""
 	title, save, kind := "新的 MCP 服务器", "添加", mcp.Add
@@ -27,7 +32,7 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			initial, err = definition.Render(server.Definition, definition.JSON)
 			if err != nil {
 				ui.Text("无法读取服务器定义。请取消后重新核对。").Role(ui.RoleAlert)
-				ui.Button("取消").Key("mcp-dismiss").OnClick(func() { v.editing.Set(nil) })
+				ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
 				return
 			}
 			mode.Set(1)
@@ -35,10 +40,11 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 	input := ui.NewSignalFunc(initial, nil)
 	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
-	closeEditor := func() { v.editing.Set(nil) }
+	enabledSig := ui.NewSignal(server.Enabled)
+
 	submit := func(change mcp.Change) {
 		if editing {
-			change.Before = entry
+			change.Before = currentEntry.Peek()
 		}
 		snapshot, err := v.api.Submit(mcp.Action{Change: &change})
 		if f, ok := err.(*mcp.Failure); ok && snapshot.Pending == nil {
@@ -52,27 +58,42 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		closeEditor()
 		v.show(snapshot, err)
 	}
-	dialog.Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(730), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+
+	dialog.Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+		if !editing && v.discovery != nil && v.sourceLib != nil {
+			ui.Button("从已有配置导入").Key("mcp-import-open").OnClick(func() { importing.Set(true) })
+		}
 		switcher := ui.Segmented(mode, "表单", "JSON")
 		switcher.Label("编辑方式")
 		switcher.Choice(0).Key("mcp-show-form")
 		switcher.Choice(1).Key("mcp-show-json")
 	})
 	editor.switchMode(mode, input, editing)
-	selection := hostNames(server.Assignments)
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(6), s.Padding(3, 5, 8)).Children(func() {
+
+	if editing {
+		v.editorStatusStrip(currentEntry, enabledSig, &editor, closeEditor)
+	}
+
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
+		if editing {
+			v.editorTestResult(currentEntry)
+		}
 		ui.DynamicOnFunc(input.Get, editor.draw, nil)
 		if editing {
-			impact := "仅在资源库，保留当前开关。"
-			if selection != "" {
-				impact = "已启用，保留当前分配（" + selection + "）。"
-				if !server.Enabled {
-					impact = "已暂停，保存只更新登记。恢复后将写入 " + selection + "。"
+			ui.Text(func() string {
+				cur := currentEntry.Get()
+				sel := hostNames(cur.Server.Assignments)
+				impact := "仅在资源库，保留当前开关。"
+				if sel != "" {
+					impact = "已启用，保留当前分配（" + sel + "）。"
+					if !cur.Server.Enabled {
+						impact = "已暂停，保存只更新登记。恢复后将写入 " + sel + "。"
+					}
 				}
-			}
-			ui.Text(impact+"请在列表中调整分配。").Style(muted, s.BreakAll(true))
+				return impact + "请在列表中调整分配。"
+			}).Style(muted, s.BreakAll(true))
 		} else {
 			ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
@@ -84,6 +105,7 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		}
 		ui.Text("只添加可信命令和地址。普通文本会明文保存，令牌请用变量引用。").Style(muted, s.BreakAll(true))
 	})
+
 	ui.DynamicOn(editor.warning.Get, func(f *mcp.Failure) {
 		if f == nil {
 			return
@@ -100,18 +122,23 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			field.ErrorMessage(alert)
 		}
 	})
+
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		if editing {
 			asking := ui.NewSignal(false)
 			ui.Button("移除").Key("mcp-remove").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
-			impact := "只移除资源库中的 " + server.Name + "。"
-			if selection != "" && !server.Enabled {
-				impact += "已暂停的分配也将移除（" + selection + "）。"
-			}
-			if selection != "" && server.Enabled {
-				impact = "将移除 " + server.Name + " 的资源库登记和 " + selection + " 个人入口。"
-			}
-			confirm(asking, "移除", impact+"其他服务器不变。未保存的编辑将丢弃。", func() {
+			confirmDynamic(asking, "移除", func() string {
+				cur := currentEntry.Peek()
+				sel := hostNames(cur.Server.Assignments)
+				impact := "只移除资源库中的 " + cur.Server.Name + "。"
+				if sel != "" && !cur.Server.Enabled {
+					impact += "已暂停的分配也将移除（" + sel + "）。"
+				}
+				if sel != "" && cur.Server.Enabled {
+					impact = "将移除 " + cur.Server.Name + " 的资源库登记和 " + sel + " 个人入口。"
+				}
+				return impact + "其他服务器不变。未保存的编辑将丢弃。"
+			}, func() {
 				submit(mcp.Change{Kind: mcp.Remove, ServerID: server.ID})
 			})
 		}
@@ -129,13 +156,189 @@ func (v screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: editor.read(), Assigned: assigned}})
 		})
 	})
+
+	if !editing && v.discovery != nil && v.sourceLib != nil {
+		ui.Dialog(importing, func(importDialog ui.Element) {
+			importDialog.Style(s.Width(540), s.MaxWidth(s.Percent(96)), s.Height(560), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label("从已有配置导入")
+			v.importView(func() { importing.Set(false) }, func() {
+				importing.Set(false)
+				closeEditor()
+			})
+		})
+	}
+}
+
+func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], editor *editorInput, closeEditor func()) {
+	entry := currentEntry.Peek()
+	server := entry.Server
+	testErr := ui.NewSignal("")
+	ui.Column().Style(card, s.Padding(8, 12), s.Gap(6), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+				ui.Text(func() string {
+					if enabledSig.Get() {
+						return "状态 · 已启用"
+					}
+					return "状态 · 已暂停"
+				}).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+				ui.Text("暂停会撤下已分配宿主的入口并保留分配选择。").Style(muted)
+			})
+			if v.run != nil {
+				ui.DynamicOn(func() uint64 {
+					_ = currentEntry.Get()
+					return v.runSeq.Get()
+				}, func(uint64) {
+					cur := currentEntry.Peek()
+					if cur == nil {
+						return
+					}
+					rr := v.runRowFor(cur.Server.ID)
+					inFlight := rr.Phase == run.Queued || rr.Phase == run.Running || rr.Phase == run.Stopping || rr.Phase == run.Cleaning
+					switch {
+					case inFlight:
+						ui.Button("取消测试").Key("mcp-test-cancel").OnClick(func() {
+							testErr.Set("")
+							v.run.Cancel()
+							v.syncRunRows()
+						})
+					case rr.Phase == run.Blocked:
+						ui.Button("重新检查清理").Key("mcp-test-check-" + cur.Server.ID).OnClick(func() {
+							testErr.Set("")
+							if err := v.run.CheckRelease(cur.Server.ID); err != nil {
+								testErr.Set(err.Error())
+							}
+							v.syncRunRows()
+						})
+					default:
+						btnLabel := "测试连接"
+						if rr.Phase == run.Passed || rr.Phase == run.Failed || rr.Phase == run.Auth || rr.Phase == run.Canceled {
+							btnLabel = "重新连接"
+						}
+						ui.Button(btnLabel).Key("mcp-test-" + cur.Server.ID).OnClick(func() {
+							testErr.Set("")
+							if err := v.startTest(*cur); err != nil {
+								testErr.Set(err.Error())
+							}
+						})
+					}
+				})
+			}
+			ui.Switch(enabledSig, "").Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).OnChange(func() {
+				cur := currentEntry.Peek()
+				nextEnabled := enabledSig.Peek()
+				kind := mcp.Pause
+				if nextEnabled {
+					kind = mcp.Resume
+				}
+				snapshot, err := v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: cur.Server.ID, Before: cur}})
+				if f, ok := err.(*mcp.Failure); ok && snapshot.Pending == nil {
+					enabledSig.Set(cur.Server.Enabled)
+					message := *f
+					if f.Code == mcp.RegistrationChanged {
+						message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
+					}
+					editor.report(&message)
+					return
+				}
+				v.show(snapshot, err)
+				if snapshot.Pending != nil {
+					closeEditor()
+					return
+				}
+				editor.warning.Set(nil)
+				for i := range snapshot.Entries {
+					if snapshot.Entries[i].Server.ID == cur.Server.ID {
+						updated := snapshot.Entries[i]
+						currentEntry.Set(&updated)
+						enabledSig.Set(updated.Server.Enabled)
+						break
+					}
+				}
+			})
+		})
+		ui.DynamicOn(testErr.Get, func(msg string) {
+			if msg != "" {
+				ui.Text(msg).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.FontSize(12), s.BreakAll(true))
+			}
+		})
+	})
+}
+
+func (v *screen) editorTestResult(currentEntry *ui.Signal[*mcp.Entry]) {
+	if v.run == nil {
+		return
+	}
+	ui.DynamicOn(func() uint64 {
+		_ = currentEntry.Get()
+		return v.runSeq.Get()
+	}, func(uint64) {
+		cur := currentEntry.Peek()
+		if cur == nil {
+			return
+		}
+		rr := v.runRowFor(cur.Server.ID)
+		if rr.Phase == "" || rr.Phase == run.Idle {
+			return
+		}
+		ui.Column().Style(card, s.Padding(8, 12), s.Gap(4), s.NoShrink(true)).Children(func() {
+			ui.Text(testPhaseSummary(rr)).Role(ui.RoleStatus).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.BreakAll(true))
+			if rr.Problem != nil {
+				ui.Text(rr.Problem.Error()).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.FontSize(12), s.BreakAll(true))
+			}
+			if rr.Phase == run.Passed {
+				if len(rr.Tools) == 0 {
+					ui.Text("未返回工具。").Style(muted)
+				} else {
+					for _, tool := range rr.Tools {
+						lineText := tool.Name
+						if tool.Description != "" {
+							lineText += " — " + tool.Description
+						}
+						ui.Text(lineText).Style(s.FontSize(12), s.BreakAll(true))
+					}
+				}
+			}
+		})
+	})
+}
+
+func testPhaseSummary(rr run.Row) string {
+	switch rr.Phase {
+	case run.Queued:
+		return "排队中，等待测试槽位…"
+	case run.Running:
+		return "正在建立短会话并读取工具清单…"
+	case run.Stopping:
+		return "正在停止连接测试…"
+	case run.Cleaning:
+		return "正在清理临时会话资源…"
+	case run.Blocked:
+		return "清理受阻，请释放占用后重新检查。"
+	case run.Passed:
+		return fmt.Sprintf("测试通过 · 共 %d 个只读工具", len(rr.Tools))
+	case run.Auth:
+		return "需要认证"
+	case run.Failed:
+		if txt, _ := runStatusLabel(rr); txt != "" {
+			return txt
+		}
+		return "连接失败"
+	case run.Canceled:
+		return "测试已取消"
+	default:
+		return "按需测试当前已保存配置，仅列举工具，不执行工具调用。"
+	}
 }
 
 func confirm(open *ui.Signal[bool], action, detail string, accept func()) {
+	confirmDynamic(open, action, func() string { return detail }, accept)
+}
+
+func confirmDynamic(open *ui.Signal[bool], action string, detail func() string, accept func()) {
 	ui.Dialog(open, func(dialog ui.Element) {
 		dialog.Style(s.Width(390), s.MaxWidth(s.Percent(96))).Label("确认" + action)
 		ui.Text("确认" + action + "？").Style(heading)
-		ui.Text(detail).Style(s.BreakAll(true))
+		ui.Text(detail()).Style(s.BreakAll(true))
 		ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 			ui.Button("取消").Label("取消" + action).Key("mcp-back").OnClick(func() { open.Set(false) })
 			ui.Button("确认" + action).Key("mcp-confirm").Style(s.TextColor(s.Palette.Danger)).OnClick(func() { open.Set(false); accept() })

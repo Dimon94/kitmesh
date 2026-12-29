@@ -132,12 +132,22 @@ func managePersonalEntry(t *testing.T, line, command string, args []string) {
 	if server.ID != id || server.Name != "green" || server.Link.(definition.Stdio).Env["MODE"] != "${TEST_MODE}" {
 		t.Fatal("编辑丢失草稿、身份、参数边界或引用")
 	}
+	click("编辑 green")
 	click("启用 green")
-	if !view.Checked("分配给 Claude Code · green") || read().Entries[0].Server.Enabled {
+	if read().Entries[0].Server.Enabled {
+		t.Fatal("暂停未生效")
+	}
+	click("取消")
+	if !view.HasText("已暂停") {
+		t.Fatal("暂停后列表副标题未展示已暂停")
+	}
+	if !view.Checked("分配给 Claude Code · green") {
 		t.Fatal("暂停应保留分配")
 	}
 	click("分配给 Claude Code · green")
+	click("编辑 green")
 	click("启用 green")
+	click("取消")
 	if read().Entries[0].Hosts[personal.Claude].State != mcp.Missing || view.Checked("分配给 Claude Code · green") {
 		t.Fatal("恢复错误地重建了已撤回的入口")
 	}
@@ -205,6 +215,9 @@ func TestStaleRow(t *testing.T) {
 			before := save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "demo", CommandLine: "echo replacement"}}})
 			label := "分配给 Claude Code · "
 			if kind == mcp.Pause || kind == mcp.Resume {
+				if err := view.Click("编辑 demo"); err != nil {
+					t.Fatal(err)
+				}
 				label = "启用 "
 			}
 			if err := view.Click(label + "demo"); err != nil {
@@ -213,11 +226,21 @@ func TestStaleRow(t *testing.T) {
 			if got, err := other.Read(); err != nil || !reflect.DeepEqual(got, before) {
 				t.Fatal("旧行操作改变了最新登记、个人入口或待办")
 			}
-			if !view.HasText("登记或操作已改变") || !view.HasText("请点「重新核对」") {
+			if !view.HasText("登记或操作已改变") || !view.HasText("重新核对") {
 				t.Fatal("缺少登记变化原因或重新核对提示")
+			}
+			if kind == mcp.Pause || kind == mcp.Resume {
+				if err := view.Click("取消"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := view.Click("重新核对"); err != nil {
 				t.Fatal(err)
+			}
+			if kind == mcp.Pause || kind == mcp.Resume {
+				if err := view.Click("编辑 other"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := view.Click(label + "other"); err != nil {
 				t.Fatal(err)
@@ -321,5 +344,200 @@ func TestEditorSwitchAndSave(t *testing.T) {
 	}
 	if after, err := api.Reload(); err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("旧稿覆盖了新分配或留下待办")
+	}
+}
+
+func TestControllerAndViewWith(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	ctrl := panel.NewController()
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if view.HasText("资源库中") || view.HasText("点宿主名称分配或撤回") {
+		t.Fatal("ViewWith 挂入主窗时不应渲染旧标题与常驻说明")
+	}
+	if _, ok := view.Find("添加服务器"); ok {
+		t.Fatal("ViewWith 不应渲染重复顶栏按钮")
+	}
+	if ctrl.Count.Peek() != 0 {
+		t.Fatalf("空库 Count 应为 0，得到 %d", ctrl.Count.Peek())
+	}
+
+	ctrl.OpenCreate()
+	view.Frame()
+	if err := view.Click("名称"); err != nil {
+		t.Fatal(err)
+	}
+	view.Type("filesystem")
+	if err := view.Click("命令"); err != nil {
+		t.Fatal(err)
+	}
+	view.Type("fs-mcp --root /data")
+	if err := view.Click("添加"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl.OpenCreate()
+	view.Frame()
+	if err := view.Click("名称"); err != nil {
+		t.Fatal(err)
+	}
+	view.Type("github")
+	if err := view.Click("HTTP"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("服务器地址"); err != nil {
+		t.Fatal(err)
+	}
+	view.Type("https://api.github.invalid/mcp")
+	if err := view.Click("添加"); err != nil {
+		t.Fatal(err)
+	}
+
+	if ctrl.Count.Peek() != 2 {
+		t.Fatalf("添加两台后 Count 应为 2，得到 %d", ctrl.Count.Peek())
+	}
+	if !view.HasText("本机命令") || !view.HasText("远程地址 · HTTP") {
+		t.Fatal("紧凑行缺少本机命令或远程地址副标题")
+	}
+
+	// 按名称、命令、地址过滤
+	hasRow := func(name string) bool {
+		_, ok := view.Find("编辑 " + name)
+		return ok
+	}
+	ctrl.Query.Set("fs-mcp")
+	view.Frame()
+	if !hasRow("filesystem") || hasRow("github") {
+		t.Fatal("按命令过滤结果不符")
+	}
+	ctrl.Query.Set("github.invalid")
+	view.Frame()
+	if !hasRow("github") || hasRow("filesystem") {
+		t.Fatal("按远程地址过滤结果不符")
+	}
+	ctrl.Query.Set("no-such-server")
+	view.Frame()
+	if !view.HasText("没有匹配的服务器。") {
+		t.Fatal("无匹配时未显示空搜索提示")
+	}
+	ctrl.Query.Set("")
+	view.Frame()
+	if !hasRow("filesystem") || !hasRow("github") {
+		t.Fatal("清空搜索后未恢复全部行")
+	}
+
+	// 详情内暂停开关同步列表副标题
+	if err := view.Click("编辑 github"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("启用 github"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("已暂停") {
+		t.Fatal("详情内暂停后列表副标题未同步已暂停")
+	}
+
+	// 外部新增后 Reload 同步列表与 Count
+	other := library.New(loc, projection.New(loc))
+	if _, err := other.Save(mcp.Change{
+		Kind:  mcp.Add,
+		Draft: mcp.Draft{Input: definition.FormInput{Name: "postgres", CommandLine: "pg-mcp"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Reload()
+	view.Frame()
+	if ctrl.Count.Peek() != 3 || !view.HasText("postgres") {
+		t.Fatalf("Reload 未同步外部新增，Count=%d", ctrl.Count.Peek())
+	}
+}
+
+func TestImportFromExistingConfig(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	codexPath := filepath.Join(loc.Home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(codexPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("[mcp_servers.imported]\ncommand = \"demo-cmd\"\nargs = [\"--flag\"]\n")
+	if err := os.WriteFile(codexPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := panel.NewController()
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	ctrl.OpenCreate()
+	view.Frame()
+	if err := view.Click("从已有配置导入"); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("imported") {
+		t.Fatal("导入列表未展示已有个人配置")
+	}
+	if err := view.Click("导入"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("关闭"); err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.Count.Peek() != 1 || !view.HasText("imported") {
+		t.Fatalf("导入后列表或 Count 未更新，Count=%d", ctrl.Count.Peek())
+	}
+	after, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(raw) {
+		t.Fatal("导入不应改写宿主配置文件")
+	}
+}
+
+func TestControllerLeaveCancelsInFlightTest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sleep command")
+	}
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	other := library.New(loc, projection.New(loc))
+	if _, err := other.Save(mcp.Change{
+		Kind:  mcp.Add,
+		Draft: mcp.Draft{Input: definition.FormInput{Name: "slow", CommandLine: "/bin/sh -c \"sleep 30\""}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := panel.NewController()
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if err := view.Click("编辑 slow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("测试连接"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Leave()
+	view.Frame()
+	if !view.HasText("测试已取消") && !view.HasText("正在停止连接测试…") {
+		t.Fatal("Leave 未触发在途连接测试取消")
 	}
 }

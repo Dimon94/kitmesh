@@ -37,7 +37,7 @@ func newScan(t *testing.T) *scan {
 	must(t, err)
 	root := t.TempDir()
 	s := &scan{loc: personal.Locations{Home: filepath.Join(root, "home"), ConfigDir: filepath.Join(root, "app")}, root: root, files: map[string][]byte{}}
-	s.sentinel = filepath.Join(root, "echo server")
+	s.sentinel = filepath.Join(root, "echo server.sh")
 	bin := filepath.Join(root, "bin")
 	for _, dir := range []string{s.loc.Home, s.loc.ConfigDir, bin} {
 		must(t, os.MkdirAll(dir, 0o700))
@@ -45,21 +45,18 @@ func newScan(t *testing.T) *scan {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-agent"))
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	s.write(t, s.sentinel, "#!/bin/sh\ntouch "+filepath.Join(root, "started")+"\n")
+	must(t, os.Chmod(s.sentinel, 0o700))
 	// 沙箱只放行 Codex 本体，脚本解释器会被拒绝，假 Codex 编译成独立二进制。
 	src := filepath.Join(root, "fake", "main.go")
 	s.write(t, src, fmt.Sprintf(`package main
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 )
 
 func main() {
-	if filepath.Base(os.Args[0]) != "codex" {
-		os.WriteFile(filepath.Join(filepath.Dir(os.Args[0]), "started"), nil, 0600)
-		return
-	}
 	call := strings.Join(os.Args[1:], " ")
 	log, _ := os.OpenFile(%q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	log.WriteString(call + "\n")
@@ -77,7 +74,6 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("构建假 Codex 失败: %v\n%s", err, out)
 	}
-	must(t, os.Link(filepath.Join(bin, "codex"), s.sentinel))
 	s.codex(t, "codex-cli 0.180.0", `["--mode",""]`)
 	return s
 }
@@ -113,10 +109,6 @@ func (s *scan) codexTable(t *testing.T, args string, extra string) {
 command = %q
 args = %s
 env_vars = ["TOKEN"]
-
-[mcp_servers.routed]
-command = "npx"
-args = ["-y", "mcp-remote", "https://example.invalid/mcp"]
 
 [mcp_servers.remote]
 url = "https://example.invalid/mcp"
@@ -191,7 +183,7 @@ func TestDiscoveryPersonalScopeAndCodexDirect(t *testing.T) {
 			}
 		}
 	})
-	if want := []string{"local-echo", "notes", "pi-tool", "plugin-tool", "remote", "routed", "stopped"}; !slices.Equal(names, want) {
+	if want := []string{"local-echo", "notes", "pi-tool", "plugin-tool", "remote", "stopped"}; !slices.Equal(names, want) {
 		t.Fatalf("列出 %v，应为 %v", names, want)
 	}
 
@@ -205,8 +197,8 @@ func TestDiscoveryPersonalScopeAndCodexDirect(t *testing.T) {
 			t.Fatalf("%s 应只读并给出原因: %+v", name, row)
 		}
 	}
-	if got["routed"].Sources[0].Origin != mcp.RoutedSource || got["plugin-tool"].Sources[0].Origin != mcp.PluginSource || got["stopped"].Sources[0].Enabled {
-		t.Fatalf("来源或启停判定错误: %+v %+v %+v", got["routed"], got["plugin-tool"], got["stopped"])
+	if got["plugin-tool"].Sources[0].Origin != mcp.PluginSource || got["stopped"].Sources[0].Enabled {
+		t.Fatalf("来源或启停判定错误: %+v %+v", got["plugin-tool"], got["stopped"])
 	}
 	group, err := discovery.Confirm(echo.Selection)
 	link, _ := group.Definition.Link.(definition.Stdio)
@@ -351,11 +343,11 @@ func TestDiscoveryKeepsReferencesAndRefusesPlaintext(t *testing.T) {
 	s := newScan(t)
 	s.codexTable(t, `["--mode", ""]`, "")
 	s.write(t, filepath.Join(s.loc.Home, ".claude.json"), `{"mcpServers":{
-		"plain-env":{"command":"a","env":{"COLOR":"blue-secret-value"}},
+		"plain-env":{"command":"a","env":{"COLOR":"sk-synthetic"}},
 		"arg-token":{"command":"a","args":["--api-key","sk-live-value"]},
 		"arg-template":{"command":"a","args":["{{X}}"]},
 		"query":{"type":"http","url":"https://example.invalid/mcp?key=query-value"},
-		"header":{"type":"http","url":"https://example.invalid/mcp","headers":{"X-Trace":"header-value"}}
+		"header":{"type":"http","url":"https://example.invalid/mcp","headers":{"X-Trace":"sk-header-value"}}
 	}}`)
 	discovery, _ := s.discovery()
 	report := discovery.Sources(allHosts)
@@ -367,11 +359,11 @@ func TestDiscoveryKeepsReferencesAndRefusesPlaintext(t *testing.T) {
 	}
 	// 明文凭据和未知模板各自只读，并给出改用引用的原因。
 	for name, want := range map[string]string{
-		"plain-env":    "环境变量含明文值，无法证明不含凭据。",
-		"arg-token":    "命令参数可能含凭据。",
+		"plain-env":    "入口含疑似明文凭据。",
+		"arg-token":    "入口含疑似明文凭据。",
 		"arg-template": "命令参数含宿主不展开的模板，无法保全。",
-		"query":        "地址含用户信息或查询参数，无法证明不含凭据。",
-		"header":       "请求头含明文值，无法证明不含凭据。",
+		"query":        "入口含疑似明文凭据。",
+		"header":       "入口含疑似明文凭据。",
 	} {
 		row := got[name]
 		if row.Capability != mcp.ReadOnlySource || row.Selection != "" || reason(row).Code != mcp.SourceUnverified || reason(row).Reason != want || reason(row).Remedy == "" {
@@ -379,7 +371,7 @@ func TestDiscoveryKeepsReferencesAndRefusesPlaintext(t *testing.T) {
 		}
 	}
 	text := fmt.Sprintf("%+v", report)
-	for _, leak := range []string{"blue-secret-value", "sk-live-value", "{{X}}", "query-value", "header-value"} {
+	for _, leak := range []string{"sk-synthetic", "sk-live-value", "{{X}}", "query-value", "header-value"} {
 		if strings.Contains(text, leak) {
 			t.Fatalf("视图泄露 %q", leak)
 		}

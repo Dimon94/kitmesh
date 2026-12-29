@@ -22,3 +22,7 @@ func lockFile(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+func registryTemp(dir string) (*os.File, error) {
+	return os.CreateTemp(dir, ".registry-")
+}

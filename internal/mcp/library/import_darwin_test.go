@@ -550,7 +550,7 @@ func TestImportS10StaleSelectionRejected(t *testing.T) {
 		{"重键", func(t *testing.T, s *scan) {
 			s.write(t, filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), "[mcp_servers.local-echo]\ncommand = \"x\"\n[mcp_servers.local-echo]\ncommand = \"y\"\n")
 		}},
-		{"改为外管路由", func(t *testing.T, s *scan) {
+		{"更换启动命令", func(t *testing.T, s *scan) {
 			s.write(t, filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), "[mcp_servers.local-echo]\ncommand = \"npx\"\nargs = [\"-y\", \"mcp-remote\", \"https://example.invalid/mcp\"]\n")
 		}},
 	} {
@@ -670,20 +670,24 @@ func TestDiscoveryRejectsUnsafeLaunch(t *testing.T) {
 		{"URL用户信息", "demo", `["https://demo:synthetic@example.invalid/path"]`},
 		{"URL查询", "demo", `["--url=https://example.invalid/?key=synthetic"]`},
 		{"命令模板", "${UNRESOLVED_ROOT}/server", `[]`},
-		{"包装路由", "sh", `["-c","npx mcp-remote https://example.invalid/service"]`},
-		{"未知包装", "/bin/bash", `["-lc","run-service"]`},
+		{"命令路径", "/token=sk-synthetic/server", `[]`},
+		{"分离值", "demo", `["--key","synthetic"]`},
+		{"内联值", "demo", `["--api-key=synthetic"]`},
+		{"认证头", "demo", `["--header","Authorization: Basic synthetic"]`},
+		{"路径", "demo", `["example.invalid/path?token=synthetic"]`},
+		{"单花括号", "demo", `["{env:ROOT}/synthetic"]`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newScan(t)
 			s.sentinel = c.command
 			s.codexTable(t, c.args, "")
 			s.codex(t, "codex-cli 0.180.0", c.args)
-			d, _ := s.discovery()
-			r := rows(d.Sources(allHosts))["local-echo"]
-			if r.Capability != mcp.ReadOnlySource || r.Selection != "" || r.Reason == nil || len(s.calls(t)) != 0 {
-				t.Fatal("不安全的启动声明进入查询或可选")
+			r := checkRejectedSource(t, s)
+			raw, err := json.Marshal(r)
+			must(t, err)
+			if len(s.calls(t)) != 0 || !strings.Contains(reason(r).Remedy, "${VAR}") || bytes.Contains(raw, []byte("synthetic")) {
+				t.Fatal("凭据进入查询、泄漏或缺少引用提示")
 			}
-			s.untouched(t, nil)
 		})
 	}
 }
@@ -704,7 +708,7 @@ func TestDiscoveryRequiresUnambiguousReadback(t *testing.T) {
 	for _, c := range []struct{ file, old, new string }{
 		{"list.json", `"enabled":true`, `"enabled":false,"enabled":true`},
 		{"get.json", `"type":"stdio"`, `"type":"http","type":"stdio"`},
-		{"get.json", `,"env_vars":[]`, ""},
+		{"get.json", `"enabled":true,`, ""},
 	} {
 		t.Run(c.file, func(t *testing.T) {
 			s := newScan(t)
@@ -808,78 +812,44 @@ func checkRejectedSource(t *testing.T, s *scan) mcp.SourceRow {
 	return r
 }
 
-func TestDiscoveryRejectsUnprovenArguments(t *testing.T) {
-	for name, args := range map[string]string{
-		"分离值":   `["--key","synthetic"]`,
-		"内联值":   `["--custom=synthetic"]`,
-		"认证头":   `["--header","Authorization: Basic synthetic"]`,
-		"无协议地址": `["example.invalid/mcp?key=synthetic"]`,
-		"路径":    `["https://example.invalid/s/synthetic/mcp"]`,
-		"模板":    `["{env:ROOT}/synthetic"]`,
-		"位置参数":  `["synthetic"]`,
-		"未知模式值": `["--mode","synthetic"]`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := newScan(t)
-			s.codexTable(t, args, "")
-			s.codex(t, "codex-cli 0.180.0", args)
-			r := checkRejectedSource(t, s)
-			if len(s.calls(t)) != 0 || !strings.Contains(reason(r).Remedy, "${VAR}") {
-				t.Fatal("未在查询前拒绝并提示使用引用")
-			}
-		})
-	}
-}
-
-func TestDiscoveryClassifiesIndirectLaunch(t *testing.T) {
-	for _, c := range []struct {
-		command, args string
-		origin        mcp.SourceOrigin
-	}{
-		{"env", `["sh","-c","run-service"]`, mcp.UnknownSource},
-		{"/usr/bin/env", `["bash","-lc","run-service"]`, mcp.UnknownSource},
-		{"tcsh", `["-c","run-service"]`, mcp.UnknownSource},
-		{"npx", `["-c","run-service"]`, mcp.UnknownSource},
-		{"node", `["-e","run()"]`, mcp.UnknownSource},
-		{"python3", `["-m","mcp_proxy"]`, mcp.RoutedSource},
-		{"unknown-runner", `["--mode",""]`, mcp.UnknownSource},
-	} {
-		t.Run(filepath.Base(c.command), func(t *testing.T) {
-			s := newScan(t)
-			s.sentinel = c.command
-			s.codexTable(t, c.args, "")
-			s.codex(t, "codex-cli 0.180.0", c.args)
-			r := checkRejectedSource(t, s)
-			if len(s.calls(t)) != 0 || r.Sources[0].Origin != c.origin {
-				t.Fatal("间接启动来源误判或进入查询")
-			}
-		})
-	}
-}
-
-func TestDiscoveryRequiresExplicitNullEnv(t *testing.T) {
-	for _, file := range []string{"list.json", "get.json"} {
-		t.Run(file, func(t *testing.T) {
-			s := newScan(t)
-			s.codexTable(t, `["--mode",""]`, "")
-			path := filepath.Join(s.root, file)
-			raw, err := os.ReadFile(path)
-			must(t, err)
-			s.write(t, path, strings.Replace(string(raw), `"env":null,`, "", 1))
-			checkRejectedSource(t, s)
-		})
-	}
-}
-
-func TestDiscoveryRejectsWrapperScript(t *testing.T) {
+func TestImportPersonalArguments(t *testing.T) {
 	s := newScan(t)
-	s.sentinel = filepath.Join(s.root, "launcher")
-	s.write(t, s.sentinel, "#!/bin/sh\nexec other-server\n")
-	must(t, os.Chmod(s.sentinel, 0700))
+	s.sentinel = "npx"
+	args := `["mcp-remote","--stdio","blue sky",""]`
+	s.codexTable(t, args, "")
+	s.codex(t, "codex-cli 0.180.0", args)
+	d, lib := s.discovery()
+	report := d.Sources(allHosts)
+	raw, err := json.Marshal(report)
+	must(t, err)
+	if bytes.Contains(raw, []byte("blue sky")) || bytes.Contains(raw, []byte("npx")) {
+		t.Fatal("报告泄漏启动内容")
+	}
+	res, err := confirmAndImport(d, lib, rows(report)["local-echo"].Selection)
+	if err != nil || res.Status != mcp.Created {
+		t.Fatal("普通个人入口未登记")
+	}
+	link := read(t, lib).Entries[0].Server.Link.(definition.Stdio)
+	if link.Command != s.sentinel || !slices.Equal(link.Args, []string{"mcp-remote", "--stdio", "blue sky", ""}) {
+		t.Fatal("启动内容变化")
+	}
+	s.untouched(t, s.registry(t))
+}
+
+func TestImportOptionalReadback(t *testing.T) {
+	s := newScan(t)
 	s.codexTable(t, `["--mode",""]`, "")
-	s.codex(t, "codex-cli 0.180.0", `["--mode",""]`)
-	r := checkRejectedSource(t, s)
-	if r.Sources[0].Origin != mcp.UnknownSource || len(s.calls(t)) != 0 {
-		t.Fatal("包装脚本被当作直连或进入查询")
+	for _, path := range []string{filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), filepath.Join(s.root, "list.json"), filepath.Join(s.root, "get.json")} {
+		raw, err := os.ReadFile(path)
+		must(t, err)
+		v := strings.Replace(string(raw), `["TOKEN"]`, `["BBB","AAA"]`, 1)
+		v = strings.Replace(v, `"env":null,`, "", 1)
+		v = strings.Replace(v, `,"cwd":null`, "", 1)
+		s.write(t, path, v)
+	}
+	d, lib := s.discovery()
+	res, err := importer(lib).Import(confirm(t, d, allHosts, "local-echo"))
+	if err != nil || res.Status != mcp.Created {
+		t.Fatal("可选字段缺失或引用顺序导致导入失败")
 	}
 }

@@ -7,15 +7,10 @@ package projection
 import (
 	"bytes"
 	"crypto/sha256"
-	"debug/macho"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -203,23 +198,16 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 	if entry.Origin == mcp.PluginSource && entry.Problem == nil {
 		entry.Problem = unverifiedSource(p.location(entry.Key), "入口依赖插件运行时，声明由插件维护。")
 	}
-	if entry.Origin == mcp.RoutedSource && entry.Problem == nil {
-		entry.Problem = unverifiedSource(p.location(entry.Key), "入口经代理或外部管理器加载，来源待核对。")
-	}
+
 	if reason := unsafeText(def); reason != "" && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: reason, Remedy: "请在宿主中改用受支持的 ${VAR} 引用后重新扫描。"}
 	}
-	if entry.Origin == mcp.UnknownSource && entry.Problem == nil {
-		entry.Problem = unverifiedSource(p.location(entry.Key), "无法核实直接启动的程序，来源待核对。")
-	}
+
 	if !entry.Enabled && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: "已停用，保留在原处。", Remedy: "在宿主中启用后重新扫描。"}
 	}
 }
 
-// 已知代理启动器转发到别处，插件目录变量依赖插件运行时。两者都不能当作个人直连。
-var router = regexp.MustCompile(`(^|[^[:alnum:]_-])(mcp[-_]remote|supergateway|mcp[-_]proxy)($|[^[:alnum:]_-])`)
-var mode = regexp.MustCompile(`^[a-z]?$`)
 var pluginVariables = []string{"${CLAUDE_PLUGIN_ROOT}", "${extensionPath}"}
 
 func origin(def definition.Definition) mcp.SourceOrigin {
@@ -234,87 +222,82 @@ func origin(def definition.Definition) mcp.SourceOrigin {
 				return mcp.PluginSource
 			}
 		}
-		if router.MatchString(word) {
-			return mcp.RoutedSource
-		}
-	}
-	// 只认明确的本地绝对路径和不携带其他启动目标的参数。裸命令依赖 PATH。
-	if !directArgs(link.Args) || !nativeCommand(link.Command) {
-		return mcp.UnknownSource
 	}
 	return mcp.DirectPersonal
 }
 
-// 只读本地可执行文件的 Mach-O 头，不启动它。脚本即使没有扩展名也不能证明最终程序。
-func nativeCommand(path string) bool {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "$%?#") {
+var secretName = regexp.MustCompile(`(?i)(^|[-_])(api[-_]?key|key|token|secret|pass(word|wd)?|authorization|credential|accesskey|accesstoken|clientsecret)$`)
+var secretValue = regexp.MustCompile(`(?i)(^|[^a-z0-9])((sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]+|AKIA[A-Z0-9]{16}|bearer[ \t]+[^$\s]+|[^/:@\s]+:[^/@\s]+@)`)
+var assignment = regexp.MustCompile(`(?:^|[/?&;\s])([a-zA-Z0-9_-]+)[:=]\s*([^&;\s]+)`)
+var reference = regexp.MustCompile(`^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
+var template = regexp.MustCompile(`\$[A-Za-z_{(]|\{\{|\{env:|%[A-Za-z_][A-Za-z0-9_]*%`)
+
+// 仅识别已知格式和明确命名的明文值。引用保持原文，不查环境。
+func credential(name, value string) bool {
+	if value == "" || reference.MatchString(value) {
 		return false
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return false
+	if secretName.MatchString(name) || secretValue.MatchString(value) {
+		return true
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return false
+	// 参数值本身可能是地址或请求头，先去掉外层选项名。
+	if option, inner, ok := strings.Cut(value, "="); ok && strings.HasPrefix(option, "-") {
+		if secretName.MatchString(option) && inner != "" && !reference.MatchString(inner) {
+			return true
+		}
+		value = inner
 	}
-	defer file.Close()
-	var header [16]byte
-	_, err = io.ReadFull(file, header[:])
-	return err == nil && binary.LittleEndian.Uint32(header[:]) == macho.Magic64 &&
-		macho.Type(binary.LittleEndian.Uint32(header[12:])) == macho.TypeExec
+	for _, pair := range assignment.FindAllStringSubmatch(value, -1) {
+		if secretName.MatchString(pair[1]) && !reference.MatchString(pair[2]) {
+			return true
+		}
+	}
+	if u, err := url.Parse(value); err == nil && u.RawQuery != "" {
+		for key, values := range u.Query() {
+			for _, v := range values {
+				if v != "" && !reference.MatchString(v) && (secretName.MatchString(key) || secretValue.MatchString(v)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
-// 仅保留无参数或已核实的模式参数。模式值可为空或单个小写字母，不能承载自由文本。
-func directArgs(args []string) bool {
-	return len(args) == 0 || len(args) == 2 && args[0] == "--mode" && mode.MatchString(args[1])
-}
-
-// unsafeText 只返回固定的只读原因，不返回原值。
 func unsafeText(def definition.Definition) string {
+	const reason = "入口含疑似明文凭据。"
+	var values map[string]string
 	switch link := def.Link.(type) {
 	case definition.Stdio:
-		for _, value := range link.Env {
-			if !referenceOnly(value, false) {
-				return "环境变量含明文值，无法证明不含凭据。"
+		var flag string
+		for _, word := range append([]string{link.Command}, link.Args...) {
+			if credential(flag, word) {
+				return reason
 			}
-		}
-		for _, arg := range link.Args {
-			if strings.ContainsAny(arg, "${}%") {
+			if template.MatchString(word) {
 				return "命令参数含宿主不展开的模板，无法保全。"
 			}
+			flag = ""
+			if strings.HasPrefix(word, "-") {
+				flag = word
+			}
 		}
-		if !directArgs(link.Args) {
-			return "命令参数可能含凭据。"
-		}
+		values = link.Env
 	case definition.HTTP:
-		return remoteUnsafe(link.URL, link.Headers)
+		if credential("", link.URL) {
+			return reason
+		}
+		values = link.Headers
 	case definition.SSE:
-		return remoteUnsafe(link.URL, link.Headers)
+		if credential("", link.URL) {
+			return reason
+		}
+		values = link.Headers
 	}
-	return ""
-}
-
-func remoteUnsafe(address string, headers map[string]string) string {
-	u, err := url.Parse(address)
-	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "地址含用户信息或查询参数，无法证明不含凭据。"
-	}
-	for _, value := range headers {
-		if !referenceOnly(value, true) {
-			return "请求头含明文值，无法证明不含凭据。"
+	for name, value := range values {
+		if credential(name, value) {
+			return reason
 		}
 	}
 	return ""
 }
-
-// referenceOnly 去掉完整的 ${VAR} 引用后应无剩余文本。scheme 为真时允许一个认证方案前缀。
-func referenceOnly(value string, scheme bool) bool {
-	if !strings.Contains(value, "${") {
-		return false
-	}
-	rest := strings.TrimSpace(reference.ReplaceAllString(value, ""))
-	return rest == "" || scheme && slices.Contains([]string{"Bearer", "Basic", "Token"}, rest)
-}
-
-var reference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)

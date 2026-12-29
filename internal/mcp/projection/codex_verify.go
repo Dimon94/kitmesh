@@ -102,19 +102,19 @@ func queryCodex(key string, link definition.Stdio) string {
 	return ""
 }
 
-// 两次读回共用必需字段。未启用的环境映射和禁用原因也必须显式为 null。
+// 两次读回共用字段合同。可选字段省略或为 null 时按未设置核对。
 type codexStatus struct {
 	Name           string  `json:"name"`
 	Enabled        bool    `json:"enabled"`
-	DisabledReason *string `json:"disabled_reason"`
+	DisabledReason *string `json:"disabled_reason" optional:"true"`
 }
 
 type codexTransport struct {
-	Type    string            `json:"type"`
+	Type    string            `json:"type" optional:"true"`
 	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
-	EnvVars []string          `json:"env_vars"`
+	Args    []string          `json:"args" optional:"true"`
+	Env     map[string]string `json:"env" optional:"true"`
+	EnvVars []string          `json:"env_vars" optional:"true"`
 }
 
 func matches(row map[string]json.RawMessage, key string, link definition.Stdio) bool {
@@ -127,8 +127,16 @@ func matches(row map[string]json.RawMessage, key string, link definition.Stdio) 
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	if len(names) == 0 && isNull(transport["env_vars"]) {
-		transport["env_vars"] = json.RawMessage("[]")
+	if raw := transport["env_vars"]; raw != nil && !isNull(raw) {
+		var vars []string
+		if json.Unmarshal(raw, &vars) != nil {
+			return false
+		}
+		slices.Sort(vars)
+		transport["env_vars"], _ = json.Marshal(vars)
+	}
+	if raw := row["auth_status"]; raw != nil && !isNull(raw) && !equalJSON(json.RawMessage(raw), "unsupported") {
+		return false
 	}
 	delete(row, "transport")
 	delete(row, "auth_status")
@@ -140,8 +148,15 @@ func matches(row map[string]json.RawMessage, key string, link definition.Stdio) 
 func matchesFields(fields map[string]json.RawMessage, want any) bool {
 	expected := reflect.ValueOf(want)
 	for i := 0; i < expected.NumField(); i++ {
-		name := expected.Type().Field(i).Tag.Get("json")
+		field := expected.Type().Field(i)
+		name := field.Tag.Get("json")
 		raw, ok := fields[name]
+		if field.Tag.Get("optional") == "true" && (!ok || isNull(raw)) {
+			if expected.Field(i).Kind() == reflect.Slice && expected.Field(i).Len() != 0 {
+				return false
+			}
+			continue
+		}
 		var value any
 		if !ok || json.Unmarshal(raw, &value) != nil || !equalJSON(value, expected.Field(i).Interface()) {
 			return false

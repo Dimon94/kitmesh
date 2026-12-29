@@ -2,24 +2,36 @@ package projection
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
-// 模拟读回合同新增字段。即使零值也必须有显式证据。
+// 从生产类型逐字段改变读回。新增字段自动参加核对。
 func TestReadbackRequiresNewField(t *testing.T) {
-	want := struct {
-		Future *string `json:"future"`
-	}{}
-	row := map[string]json.RawMessage{}
-	if matchesFields(row, want) {
-		t.Fatal("新增字段缺失仍通过核对")
-	}
-	row["future"] = json.RawMessage("null")
-	if !matchesFields(row, want) {
-		t.Fatal("新增字段显式为空却未通过核对")
-	}
-	row["future"] = json.RawMessage(`"different"`)
-	if matchesFields(row, want) {
-		t.Fatal("新增字段值变化仍通过核对")
+	for _, want := range []any{codexStatus{Name: "demo", Enabled: true}, codexTransport{Type: "stdio", Command: "demo", Args: []string{"--stdio"}, EnvVars: []string{"TOKEN"}}} {
+		raw, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for field := range reflect.TypeOf(want).Fields() {
+			name := field.Tag.Get("json")
+			var row map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatal(err)
+			}
+			row[name] = json.RawMessage(`{"different":true}`)
+			if matchesFields(row, want) {
+				t.Fatalf("未核对 %s", name)
+			}
+			if field.Tag.Get("optional") == "" {
+				if err := json.Unmarshal(raw, &row); err != nil {
+					t.Fatal(err)
+				}
+				delete(row, name)
+				if matchesFields(row, want) {
+					t.Fatalf("缺少 %s 仍通过", name)
+				}
+			}
+		}
 	}
 }

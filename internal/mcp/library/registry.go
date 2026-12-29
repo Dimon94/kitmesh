@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -171,7 +172,12 @@ func (l *library) writeFailure() *mcp.Failure {
 }
 
 func (l *library) store(db *registry) *mcp.Failure {
-	f, err := os.CreateTemp(filepath.Dir(l.path), ".registry-")
+	return l.storeChecked(db, nil)
+}
+
+// 导入在锁内读回已写完的临时登记。整条记录一致才替换原件，失败保留原登记。
+func (l *library) storeChecked(db *registry, imported *record) *mcp.Failure {
+	f, err := registryTemp(filepath.Dir(l.path))
 	if err != nil {
 		return l.writeFailure()
 	}
@@ -180,7 +186,17 @@ func (l *library) store(db *registry) *mcp.Failure {
 	if err == nil {
 		err = f.Sync()
 	}
-	if closeErr := f.Close(); err != nil || closeErr != nil || os.Rename(f.Name(), l.path) != nil {
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return l.writeFailure()
+	}
+	if imported != nil {
+		staged := library{path: f.Name()}
+		stored, failure := staged.load()
+		if failure != nil || !reflect.DeepEqual(stored.find(imported.Server.ID), imported) {
+			return &mcp.Failure{Code: mcp.ReadFailed, Reason: "登记读回与确认内容不一致，未替换原登记。", Remedy: "请重新加载资源库并核对登记。"}
+		}
+	}
+	if os.Rename(f.Name(), l.path) != nil {
 		return l.writeFailure()
 	}
 	return nil

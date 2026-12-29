@@ -61,6 +61,7 @@ func scanSource(ctx context.Context, home, path string, local bool) p.ScanResult
 	s := scan{ctx: ctx, sourceRoot: dir, worktrees: make(map[string]bool)}
 	r := rootScan{scan: &s, root: p.PersonalRoot{Path: dir}, seen: make(map[p.FileID]bool)}
 	r.visit(dir, os.ModeDir, "", 0)
+	s.canceled(dir)
 	if len(s.Issues) != 0 {
 		return p.ScanResult{Outcome: p.Failed, Issues: s.Issues}
 	}

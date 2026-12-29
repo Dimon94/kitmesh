@@ -49,6 +49,9 @@ func readback(t p.InstallTarget) p.Readback {
 	return r
 }
 
+// canceledReason 表示本轮在写入前已取消。被取消的扫描不完整，不能据此判断重名或写入。
+const canceledReason = "本轮操作已取消，未写入。请重新预览后安装。"
+
 // Install 只消费本轮通过预览、已明确确认且成功提交的目标。调用方持有确认和登记顺序。
 func (s *Projection) Install(approved p.Impact, committed p.Records) []p.Readback {
 	return s.InstallContext(context.Background(), approved, committed)
@@ -68,6 +71,11 @@ func (s *Projection) InstallContext(ctx context.Context, approved p.Impact, comm
 	hosts := []p.Host{}
 	for i, t := range approved.Targets {
 		r := readback(t)
+		if ctx.Err() != nil {
+			fail(&r, &r.Entry, t.Path, blocked(t.Path, canceledReason))
+			results[i] = r
+			continue
+		}
 		entry, err := s.installTarget(t, committed, profiles, scan, &origins)
 		if err != nil {
 			fail(&r, &r.Entry, t.Path, err)

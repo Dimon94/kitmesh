@@ -248,6 +248,9 @@ func (s *Projection) PreviewInstallationContext(ctx context.Context, selected []
 			impact.Targets = append(impact.Targets, t)
 		}
 	}
+	if ctx.Err() != nil {
+		return p.Impact{}, errors.New(canceledReason)
+	}
 	if len(conflicts) != 0 {
 		return p.Impact{}, errors.Join(conflicts...)
 	}

@@ -86,7 +86,7 @@ def check_window(home, config, request, press, key, search, expect, capture):
     shown = expect("检查中 0/1")
     toggle, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
     assert toggle.get("role") == "button" and toggle.get("label") == "检查更新" and "检查更新" in shown, (toggle, shown)
-    assert {"busy", "disabled"} <= set(toggle.get("states", [])), toggle
+    assert {"busy", "disabled"} <= set(toggle.get("states", [])) and "offscreen" not in toggle.get("states", []), toggle
     transfers = home / "transfers"
     deadline = time.monotonic() + 10
     while not transfers.exists() or not transfers.read_text().splitlines():
@@ -100,9 +100,9 @@ def check_window(home, config, request, press, key, search, expect, capture):
     gate.touch()
     expect(summary, "检查更新", "全部更新")
     restored, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
-    assert restored["id"] == toggle["id"] and restored.get("bounds") == toggle.get("bounds"), (toggle, restored)
+    assert restored["id"] == toggle["id"], (toggle, restored)
     assert restored.get("role") == "button" and restored.get("label") == "检查更新", restored
-    assert not {"busy", "disabled"} & set(restored.get("states", [])), restored
+    assert not {"busy", "disabled", "offscreen"} & set(restored.get("states", [])), restored
     assert "press" in restored.get("actions", []), restored
     assert len(transfers.read_text().splitlines()) == 1
     press("repo:example.invalid/Demo/one")

@@ -17,9 +17,9 @@ type waitSlot struct {
 func (v *screen) waitSlot(visible *ui.Signal[bool]) *waitSlot {
 	var w *uimotion.Waiter
 	if v.after == nil {
-		w = uimotion.NewWaiter(v.uiCtx.Post, visible.Set)
+		w = uimotion.NewWaiter(v.publish, visible.Set)
 	} else {
-		w = uimotion.NewWaiterWithClock(v.uiCtx.Post, visible.Set, v.after)
+		w = uimotion.NewWaiterWithClock(v.publish, visible.Set, v.after)
 	}
 	ui.OnCleanup(w.Close)
 	return &waitSlot{visible, w}

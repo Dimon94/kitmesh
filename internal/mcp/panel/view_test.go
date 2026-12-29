@@ -616,7 +616,7 @@ func TestZeroValueControllerSafe(t *testing.T) {
 	defer view.Close()
 	waitText(t, view, "还没有服务器")
 
-	if ctrl.Query == nil || ctrl.Count == nil {
+	if ctrl.Query == nil || ctrl.Count == nil || ctrl.Reloading == nil {
 		t.Fatal("零值 Controller 未自动初始化 Query/Count 信号")
 	}
 	if ctrl.Count.Peek() != 0 {

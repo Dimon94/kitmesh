@@ -58,7 +58,7 @@ func (m SkillReadModel) Candidates() []p.Candidate {
 func (a *App) inspector(at map[p.CanonicalPath]time.Time) p.Inspect {
 	return func(ctx context.Context, c p.Checkout) (p.Facts, error) {
 		at[c.Root] = time.Now()
-		return a.git.Inspect(ctx, c)
+		return a.inspectCheckout(ctx, c)
 	}
 }
 

@@ -18,6 +18,9 @@ import (
 
 const markerName = ".kitmesh-managed.json"
 
+// isolationPolicy 是非常驻档位关闭宿主隐式调用的策略文件内容。
+const isolationPolicy = "policy:\n  allow_implicit_invocation: false\n"
+
 type marker struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	Kind          string          `json:"kind"`
@@ -59,6 +62,8 @@ type artifact struct {
 	path string
 	data []byte
 	link string
+	// source 记下链接所指原件项的类型、可执行位、字节摘要或链接目标，供确认摘要比对；目录只记类型，不追踪其内容。
+	source string
 }
 
 type entryFiles struct {
@@ -101,7 +106,7 @@ func filesFor(t p.InstallTarget, entry p.Entry) (entryFiles, error) {
 		out.files = append(out.files, links...)
 	}
 	if t.Claim.Level != p.Direct {
-		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte("policy:\n  allow_implicit_invocation: false\n")})
+		out.files = append(out.files, artifact{path: filepath.Join(targetAgents, "openai.yaml"), data: []byte(isolationPolicy)})
 	}
 	return out, nil
 }
@@ -114,7 +119,12 @@ func resources(source, target string, excluded ...string) ([]artifact, error) {
 	var files []artifact
 	for _, entry := range entries {
 		if !slices.Contains(excluded, entry.Name()) {
-			files = append(files, artifact{path: filepath.Join(target, entry.Name()), link: filepath.Join(source, entry.Name())})
+			link := filepath.Join(source, entry.Name())
+			facts, err := sourceFacts(link)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, artifact{path: filepath.Join(target, entry.Name()), link: link, source: facts})
 		}
 	}
 	return files, nil
@@ -295,4 +305,20 @@ func installEntry(path string, missing []artifact) error {
 		}
 	}
 	return nil
+}
+
+func sourceFacts(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		dest, err := os.Readlink(path)
+		return "link:" + dest, err
+	case info.IsDir():
+		return "dir", nil
+	}
+	data, err := os.ReadFile(path)
+	return fmt.Sprintf("file:%o:%s", info.Mode()&0o111, bodyHash(data)), err
 }

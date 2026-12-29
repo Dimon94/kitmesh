@@ -57,6 +57,8 @@ type SkillReadModel struct {
 	Query        string
 	Library      readmodel.Library
 	Reader       *Selection
+	Inspection   *Inspection
+	Load         *LoadView
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -82,6 +84,7 @@ type App struct {
 	expanded                         []p.GroupID
 	git                              *git.Git
 	audit                            *audit.Audit
+	inspectCheckout                  p.Inspect
 	fetch                            p.Fetch
 	history                          p.ReadHistory
 	post                             func(func())
@@ -97,11 +100,12 @@ func Open(locations p.Locations) *App {
 	g := git.New(locations)
 	a := &App{
 		locations: locations, registry: registry.New(locations),
-		git: g, audit: audit.New(locations), fetch: g.Fetch, history: g.History, now: time.Now,
+		git: g, audit: audit.New(locations), inspectCheckout: g.Inspect, fetch: g.Fetch, history: g.History, now: time.Now,
 	}
 	if mygo.App.IsReady() {
 		a.post = mygo.App.WhenReady
 	}
+	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
 	a.Rescan()
 	return a
 }

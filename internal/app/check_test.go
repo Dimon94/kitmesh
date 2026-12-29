@@ -407,6 +407,7 @@ func TestInterdiffRejectedQueued(t *testing.T) {
 			f := testkit.NewCheckouts(t)
 			t.Setenv("HOME", f.Home)
 			a := Open(f.Locations)
+			a.inspectCheckout = behindInspector(t, f)
 			wait := desktop(t, a)
 			a.fetch = testkit.NewTransport(f.Remote).Fetch
 			a.WindowOpened()
@@ -591,10 +592,84 @@ func TestInterdiffCopyRescan(t *testing.T) {
 	}
 }
 
+func behindInspector(t *testing.T, f testkit.Checkouts) p.Inspect {
+	t.Helper()
+	tip := strings.TrimSpace(testkit.Git(t, f.Remote, "rev-parse", "HEAD"))
+	return func(_ context.Context, c p.Checkout) (p.Facts, error) {
+		return p.Facts{
+			Identity:    p.Digest{CheckoutRoot: c.Root, CommonDirID: string(c.Root), NormalizedRemoteURL: string(c.Source), Branch: "main", UpstreamRef: "origin/main"},
+			Upstream:    p.GitUpstream{RemoteName: "origin", NormalizedRemoteURL: string(c.Source)},
+			TrackingSHA: tip, Position: &p.Position{Behind: 1},
+		}, nil
+	}
+}
+
+func TestRescanBeforeCommitTimeoutS9S14(t *testing.T) {
+	f := testkit.NewCheckouts(t)
+	t.Setenv("HOME", f.Home)
+	a := Open(f.Locations)
+	tr := testkit.NewTransport(f.Remote)
+	a.fetch = tr.Fetch
+	inspect := behindInspector(t, f)
+	a.inspectCheckout = inspect
+	a.WindowOpened()
+	root := f.Second.Root
+	last := a.Model().Records.Observations[root]
+	if !last.Succeeded || a.Model().ByRoot[root].State != p.UpdateAvailable {
+		t.Fatal(a.Model().CheckView)
+	}
+
+	head := testkit.Git(t, string(root), "rev-parse", "HEAD")
+	testkit.Write(t, filepath.Join(f.Remote, "SKILL.md"), "未确认的内容")
+	testkit.Git(t, f.Remote, "commit", "-qam", "修改技能")
+	tip := testkit.Git(t, f.Remote, "rev-parse", "HEAD")
+	wait := desktop(t, a)
+	_, release := tr.Pause(root)
+	expire := false
+	a.inspectCheckout = func(ctx context.Context, c p.Checkout) (p.Facts, error) {
+		if c.Root == root && expire {
+			ctx, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			return a.git.Inspect(ctx, c)
+		}
+		return inspect(ctx, c)
+	}
+	a.CheckNow()
+	wait(func(m SkillReadModel) bool { return m.Progress != nil && m.Progress.Completed == 1 })
+	a.Rescan()
+	<-a.scanning.done
+	expire = true
+	release()
+	<-a.inFlight.done
+	wait(finished)
+
+	m := a.Model()
+	v := m.ByRoot[root]
+	if m.Summary.Outcome != p.RunPartial || m.Summary.Failed != 1 || m.Summary.Succeeded != 1 || !errors.Is(m.Errors[root], context.DeadlineExceeded) {
+		t.Fatal(m.Summary, m.Errors)
+	}
+	if v.State != p.InspectionFailed || v.Name != "检查失败" || v.Reason != "无法读取此目录的 Git 状态。" || v.Recovery != "确认仓库可读后重新扫描。" || v.Last != nil {
+		t.Fatal(v)
+	}
+	if candidates := m.Candidates(); len(candidates) != 1 || candidates[0].Target.Checkout != f.First {
+		t.Fatal(candidates)
+	}
+	disk, err := registry.New(f.Locations).Load()
+	cached, ok := a.registry.Observation(root)
+	if err != nil || disk.Observations[root] != last || !ok || cached != last || m.Records.Observations[root] != last {
+		t.Fatal(err, disk.Observations[root], cached, m.Records.Observations[root], last)
+	}
+	if testkit.Git(t, string(root), "rev-parse", "origin/main") != tip || testkit.Git(t, string(root), "rev-parse", "HEAD") != head || testkit.Git(t, string(root), "status", "--porcelain") != "" {
+		t.Fatal("取回后应只推进跟踪分支，保留本地提交和工作树")
+	}
+	t.Logf("%+v %s %s %s %s 保留观察 %s，取回 %s", m.Summary, v.State, v.Name, v.Reason, v.Recovery, last.RemoteTipSHA, strings.TrimSpace(tip))
+}
+
 func TestRescanBeforeCommitS9S14(t *testing.T) {
 	f := testkit.NewCheckouts(t)
 	t.Setenv("HOME", f.Home)
 	a := Open(f.Locations)
+	a.inspectCheckout = behindInspector(t, f)
 	wait := desktop(t, a)
 	tr := testkit.NewTransport(f.Remote)
 	_, release := tr.Pause(f.Second.Root)

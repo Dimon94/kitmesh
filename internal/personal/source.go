@@ -44,8 +44,12 @@ type BlockedHost struct {
 	Issue
 }
 
+// Scope 与 Operation 由 M06 档位预览填写，Skipped 列出披露时已排除且不可写入的项。
 type Impact struct {
-	Targets []InstallTarget
+	Scope     SurfaceScope
+	Operation Operation
+	Targets   []InstallTarget
+	Skipped   []Skip
 }
 
 // 每个目标只对应一个宿主主张。Preserved 中的入口不授予写入权。
@@ -64,6 +68,8 @@ type InstallWork struct {
 	EntryFiles, IndexFiles  []string
 	AddIndexRow, AppendRule bool
 	IndexIssue, RuleIssue   *Issue
+	// EntryDigest 是预览时入口待写内容的摘要，确认时重算比对，随 Impact 传递。
+	EntryDigest string
 }
 
 type Readback struct {

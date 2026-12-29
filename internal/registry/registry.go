@@ -19,7 +19,7 @@ import (
 
 type Registry struct {
 	mu              sync.Mutex
-	path            string
+	home, path      string
 	loaded          bool
 	known           []byte
 	observations    map[personal.CanonicalPath]personal.Observation
@@ -31,7 +31,7 @@ type Registry struct {
 var _ personal.Registry = (*Registry)(nil)
 
 func New(locations personal.Locations) *Registry {
-	return &Registry{replace: replaceFile, path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
+	return &Registry{home: locations.Home, replace: replaceFile, path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
 }
 
 type Reason string

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
@@ -141,20 +142,66 @@ func TestOnlyDetectedHostsContributeToLevel(t *testing.T) {
 	}
 }
 
-func TestHiddenHostRecordsUnchanged(t *testing.T) {
-	l := testkit.New(t)
-	testkit.SourceHosts(t, l, "claude", "codex")
+func installAlpha(t *testing.T, l p.Locations, levels map[p.Host]p.ExposureLevel) *app.App {
+	t.Helper()
 	dir := filepath.Join(l.Home, "alpha")
 	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
 	a := app.Open(l)
 	a.PreviewSource(dir)
-	a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Claude: p.Direct, p.Codex: p.ManualOnly})
+	a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, levels)
 	a.ConfirmInstall(a.Model().Preview.Review.ID)
 	a.CancelPreview()
-	show := func(a *app.App) *ui.Tester {
-		return ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+	return a
+}
+func exposureView(a *app.App) *ui.Tester {
+	return ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+}
+func registryBytes(t *testing.T, l p.Locations) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	view := show(a)
+	return data
+}
+
+func TestLinkedHostRoot(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "claude", "codex")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Claude: p.Direct, p.Codex: p.ManualOnly})
+	root := filepath.Join(l.Home, ".claude", "skills")
+	if err := os.Rename(root, root+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+".real", root); err != nil {
+		t.Fatal(err)
+	}
+	before := registryBytes(t, l)
+	a.Rescan()
+	view := exposureView(a)
+	defer view.Close()
+	if _, ok := view.AccessNamed("alpha 档位 各不相同"); !ok {
+		t.Fatal(view.Texts())
+	}
+	for _, label := range []string{"展开 alpha", "alpha · Claude Code 档位 常驻自动", "仅手动"} {
+		if err := view.Click(label); err != nil {
+			t.Fatal(err, view.Texts())
+		}
+		view.Frame()
+	}
+	if _, ok := view.AccessNamed("确认更改"); ok || !strings.Contains(strings.Join(view.Texts(), " "), root+"　此位置需要实际目录。") {
+		t.Fatal(view.Texts())
+	}
+	if !bytes.Equal(before, registryBytes(t, l)) {
+		t.Fatal("拒绝改档后登记发生变化")
+	}
+}
+
+func TestHiddenHostRecordsUnchanged(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "claude", "codex", "pi", "antigravity")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Claude: p.Direct, p.Codex: p.ManualOnly, p.Pi: p.Direct, p.Antigravity: p.Direct})
+	view := exposureView(a)
 	for _, label := range []string{"alpha · Claude Code", "确认更改"} {
 		if err := view.Click(label); err != nil {
 			t.Fatal(err, view.Texts())
@@ -170,28 +217,32 @@ func TestHiddenHostRecordsUnchanged(t *testing.T) {
 	for _, c := range records.Claims {
 		levels[c.Host] = c.Level
 	}
-	if len(levels) != 2 || levels[p.Claude] != p.Disabled || levels[p.Codex] != p.ManualOnly {
+	if len(levels) != 4 || levels[p.Pi] != p.Direct || levels[p.Antigravity] != p.Direct || levels[p.Claude] != p.Disabled || levels[p.Codex] != p.ManualOnly {
 		t.Fatal(records.Claims)
 	}
-	t.Setenv("PATH", t.TempDir())
-	read := func() []byte {
-		data, err := os.ReadFile(filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	before := read()
-	view = show(app.Open(l))
-	defer view.Close()
-	if item, ok := view.AccessNamed("alpha 档位 停用"); !ok || !item.Disabled {
-		t.Fatal(view.Texts())
-	}
-	if err := view.Click("展开 alpha"); err != nil {
-		t.Fatal(err)
-	}
-	view.Frame()
-	if !bytes.Equal(before, read()) {
-		t.Fatal("打开界面改变了隐藏宿主的登记")
+	for _, visible := range []string{"pi", ""} {
+		t.Run("可见="+visible, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			label := "alpha 档位 停用"
+			if visible != "" {
+				if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), visible), []byte("#!/bin/sh\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				label = "alpha 档位 常驻自动"
+			}
+			before := registryBytes(t, l)
+			view := exposureView(app.Open(l))
+			defer view.Close()
+			if item, ok := view.AccessNamed(label); !ok || item.Disabled != (visible == "") {
+				t.Fatal(view.Texts())
+			}
+			if err := view.Click("展开 alpha"); err != nil {
+				t.Fatal(err)
+			}
+			view.Frame()
+			if !bytes.Equal(before, registryBytes(t, l)) {
+				t.Fatal("打开界面改变了隐藏宿主的登记")
+			}
+		})
 	}
 }

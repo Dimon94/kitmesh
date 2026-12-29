@@ -15,6 +15,17 @@ import (
 
 var _ p.Available = Available
 
+// Installed 按列表顺序返回已安装的宿主。技能目录是否可写由 InstallOptions 判断。
+func Installed(locations p.Locations) []p.Host {
+	var hosts []p.Host
+	for _, root := range discovery.Roots(locations.Home) {
+		if len(root.Hosts) == 1 && installed(locations.Home, root.Hosts[0]) {
+			hosts = append(hosts, root.Hosts[0])
+		}
+	}
+	return hosts
+}
+
 // Available 只读本次可选的宿主。Levels 首项为默认档位，SharedRoots 的读者不授予安装权。
 func Available(locations p.Locations) []p.Profile {
 	profiles, _ := InstallOptions(locations)

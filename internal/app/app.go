@@ -131,10 +131,7 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 			issues = append(issues, p.Issue{Path: string(path), Reason: mapping.Reason})
 		}
 	}
-	var hosts []p.Host
-	for _, profile := range hostprofile.Available(locations) {
-		hosts = append(hosts, profile.Host)
-	}
+	hosts := hostprofile.Installed(locations)
 	return Scan{InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 

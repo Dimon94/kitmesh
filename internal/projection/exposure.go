@@ -34,15 +34,17 @@ var (
 var personalScope = p.SurfaceScope{}
 
 type exposureRun struct {
-	s        *Projection
-	profiles map[p.Host]p.Profile
-	scan     p.ScanResult
-	origins  sources
+	s           *Projection
+	profiles    map[p.Host]p.Profile
+	unavailable []p.BlockedHost
+	scan        p.ScanResult
+	origins     sources
 }
 
 func (s *Projection) run() *exposureRun {
+	available, unavailable := hostprofile.InstallOptions(s.locations)
 	return &exposureRun{
-		s: s, profiles: s.profiles(), scan: discovery.Scan(discovery.Roots(s.locations.Home), nil),
+		s: s, profiles: profilesByHost(available), unavailable: unavailable, scan: discovery.Scan(discovery.Roots(s.locations.Home), nil),
 		origins: sources{context.Background(), make(map[p.CanonicalPath]p.ScanResult)},
 	}
 }
@@ -141,6 +143,13 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 		return p.InstallTarget{}, blocked(string(item.Location.Dir), "所选原件不是已接管的登记原件。请选择受管原件。")
 	}
 	profile, ok := x.profiles[item.Host]
+	if !ok {
+		for _, host := range x.unavailable {
+			if host.Host == item.Host {
+				return p.InstallTarget{}, blocked(host.Path, host.Reason)
+			}
+		}
+	}
 	if !ok || !slices.Contains(hostprofile.Support(profile, personalScope).Levels, item.Level) {
 		return p.InstallTarget{}, blocked(x.s.hostRoot(item.Host), "宿主不可用或不支持该档位。请重选宿主和档位。")
 	}

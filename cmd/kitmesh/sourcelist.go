@@ -78,12 +78,17 @@ func rowMenu(items []action) func(*ui.Menu) {
 	}
 }
 
+// 30 pt 开关的 1 pt 内描边，沿圆角连续排列 3 pt 实线和 2 pt 间隔。
+var mixedBorder = ui.MustParsePath("M8 .5 H22 A7.5 7.5 0 0 1 29.5 8 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 7.5 0 0 1 .5 22 V8 A7.5 7.5 0 0 1 8 .5 Z").Cap(ui.ButtCap).Dash(0, 3, 2)
+
 func agentToggle(v agentButton) {
 	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(false).Style(s.Width(30), s.Height(30), s.Radius(8),
 		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	if v.mixed {
-		b.DrawOver(func(p *ui.Painter, r ui.Rect) { p.StrokeDashed(r, s.Palette.TextMuted, 8, 1) })
+		b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Transform(ui.Translation(r.X, r.Y), func() { p.StrokePath(mixedBorder, 1, s.Palette.TextMuted) })
+		})
 	}
 	if v.toggle != nil {
 		b.OnClick(v.toggle)

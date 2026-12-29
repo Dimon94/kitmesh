@@ -210,14 +210,6 @@ func settled(e mcp.Entry) bool {
 	return true
 }
 
-// sameConnection 用 M03 规范化比较连接，忽略库内备注与扩展。
-func sameConnection(a, b definition.Definition) bool {
-	a.Notes, b.Notes, a.Extra, b.Extra = "", "", nil, nil
-	x, errA := definition.Render(a, definition.JSON)
-	y, errB := definition.Render(b, definition.JSON)
-	return errA == nil && errB == nil && x.(definition.JSONInput) == y.(definition.JSONInput)
-}
-
 func summarize(row *mcp.SourceRow, def definition.Definition) {
 	switch link := def.Link.(type) {
 	case definition.Stdio:

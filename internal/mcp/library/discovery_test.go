@@ -201,7 +201,7 @@ func TestDiscoveryPersonalScopeAndCodexDirect(t *testing.T) {
 			t.Fatalf("%s 应只读并给出原因: %+v", name, row)
 		}
 	}
-	if got["routed"].Sources[0].Origin != mcp.RoutedSource || got["plugin-tool"].Sources[0].Origin != mcp.UnknownSource || got["stopped"].Sources[0].Enabled {
+	if got["routed"].Sources[0].Origin != mcp.RoutedSource || got["plugin-tool"].Sources[0].Origin != mcp.PluginSource || got["stopped"].Sources[0].Enabled {
 		t.Fatalf("来源或启停判定错误: %+v %+v %+v", got["routed"], got["plugin-tool"], got["stopped"])
 	}
 	group, err := discovery.Confirm(echo.Selection)
@@ -294,6 +294,146 @@ func TestDiscoveryKeepsLibraryJudgement(t *testing.T) {
 	row := rows(discovery.Sources(mcp.PersonalScope{Hosts: []mcp.AgentHost{personal.Codex}}))["local-echo"]
 	if len(row.Sources) != 1 || row.Sources[0].Origin != mcp.KitMeshManaged || row.Capability == mcp.Importable || row.Selection != "" {
 		t.Fatalf("受管入口被当作新来源: %+v", row)
+	}
+	s.untouched(t, registry)
+}
+
+// reason 取行原因，行可导入时返回空值，便于逐行比较。
+func reason(row mcp.SourceRow) mcp.Failure {
+	if row.Reason == nil {
+		return mcp.Failure{}
+	}
+	return *row.Reason
+}
+
+func TestDiscoveryGroupsConflictsAcrossHosts(t *testing.T) {
+	s := newScan(t)
+	s.codexTable(t, `["--mode", ""]`, "")
+	s.write(t, filepath.Join(s.loc.Home, ".claude.json"), fmt.Sprintf(`{"mcpServers":{"local-echo":{"command":%q,"args":["--other"],"env":{"TOKEN":"${TOKEN}"}},"alias":{"command":%q,"args":["--mode",""]},"a_b":{"command":"ab"}}}`, s.sentinel, s.sentinel))
+	s.write(t, filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "mcp.json"), `{"mcpServers":{"a-b":{"command":"ab"}}}`)
+	discovery, _ := s.discovery()
+	report := discovery.Sources(allHosts)
+	got := rows(report)
+
+	// S5：同名异参合为一行，列出两端来源和字段名，整组只读。
+	echo := got["local-echo"]
+	hosts := []mcp.AgentHost{}
+	for _, source := range echo.Sources {
+		hosts = append(hosts, source.Host)
+	}
+	if echo.Capability != mcp.ReadOnlySource || echo.Selection != "" || reason(echo).Code != mcp.NameConflict || reason(echo).Field != "args" ||
+		!slices.Equal(hosts, []mcp.AgentHost{personal.Claude, personal.Codex}) {
+		t.Fatalf("同名异参未整组只读: %+v", echo)
+	}
+	// Pi 连字符与下划线等价的两个名字各自只读，异名同连接不归并。
+	for _, name := range []string{"a_b", "a-b"} {
+		if r := reason(got[name]); r.Code != mcp.NameConflict || got[name].Selection != "" {
+			t.Fatalf("%s 未按 Pi 等价名只读: %+v", name, got[name])
+		}
+	}
+	if r := reason(got["alias"]); len(got["alias"].Sources) != 1 || r.Code == mcp.NameConflict {
+		t.Fatalf("异名同连接被归并: %+v", got["alias"])
+	}
+	text := fmt.Sprintf("%+v", report)
+	for _, leak := range []string{"--other", "--mode", s.sentinel} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("冲突说明泄露 %q", leak)
+		}
+	}
+	s.untouched(t, nil)
+}
+
+func TestDiscoveryKeepsReferencesAndRefusesPlaintext(t *testing.T) {
+	s := newScan(t)
+	s.codexTable(t, `["--mode", ""]`, "")
+	s.write(t, filepath.Join(s.loc.Home, ".claude.json"), `{"mcpServers":{
+		"plain-env":{"command":"a","env":{"COLOR":"blue-secret-value"}},
+		"arg-token":{"command":"a","args":["--api-key","sk-live-value"]},
+		"arg-template":{"command":"a","args":["{{X}}"]},
+		"query":{"type":"http","url":"https://example.invalid/mcp?key=query-value"},
+		"header":{"type":"http","url":"https://example.invalid/mcp","headers":{"X-Trace":"header-value"}}
+	}}`)
+	discovery, _ := s.discovery()
+	report := discovery.Sources(allHosts)
+	got := rows(report)
+
+	// S7：Codex 的 env_vars 引用原样保留并可导入。
+	if echo := got["local-echo"]; echo.Capability != mcp.Importable || echo.References != 1 {
+		t.Fatalf("引用未保留: %+v", echo)
+	}
+	// 明文凭据和未知模板各自只读，并给出改用引用的原因。
+	for name, want := range map[string]string{
+		"plain-env":    "环境变量含明文值，无法证明不含凭据。",
+		"arg-token":    "命令参数可能含凭据。",
+		"arg-template": "命令参数含宿主不展开的模板，无法保全。",
+		"query":        "地址含用户信息或查询参数，无法证明不含凭据。",
+		"header":       "请求头含明文值，无法证明不含凭据。",
+	} {
+		row := got[name]
+		if row.Capability != mcp.ReadOnlySource || row.Selection != "" || reason(row).Code != mcp.SourceUnverified || reason(row).Reason != want || reason(row).Remedy == "" {
+			t.Fatalf("%s 未按明文只读: %+v", name, row)
+		}
+	}
+	text := fmt.Sprintf("%+v", report)
+	for _, leak := range []string{"blue-secret-value", "sk-live-value", "{{X}}", "query-value", "header-value"} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("视图泄露 %q", leak)
+		}
+	}
+	s.untouched(t, nil)
+}
+
+func TestDiscoveryIsolatesBrokenFiles(t *testing.T) {
+	s := newScan(t)
+	s.codexTable(t, `["--mode", ""]`, "")
+	claude := filepath.Join(s.loc.Home, ".claude.json")
+	s.write(t, claude, `{"mcpServers":`)
+	s.write(t, filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "mcp.json"), `{"mcpServers":{"bad":"text","ok":{"command":"pi-mcp"}}}`)
+	discovery, _ := s.discovery()
+	report := discovery.Sources(allHosts)
+	states := map[mcp.AgentHost]mcp.HostReadState{}
+	for _, read := range report.Hosts {
+		states[read.Host] = read.State
+	}
+
+	// S6：坏文件只阻断本端，缺文件为未配置，坏入口只阻断本行。
+	got := rows(report)
+	if states[personal.Claude] != mcp.HostReadFailed || states[personal.Antigravity] != mcp.HostNotConfigured || states[personal.Pi] != mcp.HostListed ||
+		got["local-echo"].Capability != mcp.Importable || got["bad"].Capability != mcp.ReadOnlySource || got["ok"].Name == "" {
+		t.Fatalf("坏文件影响范围错误: %v %+v", states, got)
+	}
+	s.untouched(t, nil)
+
+	// 修好后重扫得到新状态，旧选择失效。
+	old := got["local-echo"].Selection
+	s.write(t, claude, `{"mcpServers":{"fixed":{"command":"c"}}}`)
+	again := discovery.Sources(allHosts)
+	if rows(again)["fixed"].Name == "" || again.Hosts[0].State != mcp.HostListed {
+		t.Fatalf("重扫未读到修复: %+v", again.Hosts)
+	}
+	if _, err := discovery.Confirm(old); failure(t, err, mcp.SourceChanged) == nil {
+		t.Fatal("重扫后旧选择仍可用")
+	}
+}
+
+func TestDiscoveryMarksDriftedEntry(t *testing.T) {
+	s := newScan(t)
+	discovery, lib := s.discovery()
+	save(t, lib, mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{
+		Input:    definition.JSONInput(fmt.Sprintf(`{"name":"local-echo","command":%q,"args":["--mode",""],"env":{"TOKEN":"${TOKEN}"}}`, s.sentinel)),
+		Assigned: map[mcp.AgentHost]struct{}{personal.Codex: {}},
+	}})
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	raw, err := os.ReadFile(path)
+	must(t, err)
+	s.write(t, path, strings.Replace(string(raw), `"--mode"`, `"--drift"`, 1))
+	registry, err := os.ReadFile(filepath.Join(s.loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json"))
+	must(t, err)
+
+	// S4：外改的受管入口标为漂移，不当作新来源。
+	row := rows(discovery.Sources(mcp.PersonalScope{Hosts: []mcp.AgentHost{personal.Codex}}))["local-echo"]
+	if len(row.Sources) != 1 || row.Sources[0].Origin != mcp.KitMeshDrifted || row.Capability == mcp.Importable || row.Selection != "" {
+		t.Fatalf("漂移入口判定错误: %+v", row)
 	}
 	s.untouched(t, registry)
 }

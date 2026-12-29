@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -180,7 +182,12 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 	def, err := definition.Parse(definition.JSONInput(input))
 	if err != nil {
 		if entry.Problem == nil {
-			entry.Problem = unverifiedSource(p.location(entry.Key), "入口无法无损还原为定义。")
+			// Parse 的原因是固定文案，不含原值，可直接提示改用受支持引用。
+			reason := "入口无法无损还原为定义。"
+			if input, ok := err.(*definition.InputError); ok {
+				reason = input.Reason + input.Remedy
+			}
+			entry.Problem = unverifiedSource(p.location(entry.Key), reason)
 		}
 		return
 	}
@@ -189,8 +196,14 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 	}
 	entry.Definition = &def
 	entry.Origin = origin(def)
+	if entry.Origin == mcp.PluginSource && entry.Problem == nil {
+		entry.Problem = unverifiedSource(p.location(entry.Key), "入口依赖插件运行时，声明由插件维护。")
+	}
 	if entry.Origin != mcp.DirectPersonal && entry.Problem == nil {
-		entry.Problem = unverifiedSource(p.location(entry.Key), "入口经代理或插件加载，来源待核对。")
+		entry.Problem = unverifiedSource(p.location(entry.Key), "入口经代理或外部管理器加载，来源待核对。")
+	}
+	if reason := unsafeText(def); reason != "" && entry.Problem == nil {
+		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: reason, Remedy: "请在宿主中改用受支持的 ${VAR} 引用后重新扫描。"}
 	}
 	if !entry.Enabled && entry.Problem == nil {
 		entry.Problem = &mcp.Failure{Code: mcp.SourceUnverified, Field: p.location(entry.Key), Reason: "已停用，保留在原处。", Remedy: "在宿主中启用后重新扫描。"}
@@ -210,7 +223,7 @@ func origin(def definition.Definition) mcp.SourceOrigin {
 	for _, word := range words {
 		for _, variable := range pluginVariables {
 			if strings.Contains(word, variable) {
-				return mcp.UnknownSource
+				return mcp.PluginSource
 			}
 		}
 		base := filepath.Base(word)
@@ -223,3 +236,60 @@ func origin(def definition.Definition) mcp.SourceOrigin {
 	}
 	return mcp.DirectPersonal
 }
+
+// 凭据形状的参数词与已知令牌前缀。命中即无法证明安全，只读。
+var secretWords = []string{"token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "bearer", "credential"}
+var secretPrefixes = []string{"sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-"}
+
+// unsafeText 判定定义中无法证明不含凭据的文本，返回只读原因，不返回原值。
+// 环境变量与请求头只接受完整 ${VAR} 引用（请求头另允许认证方案前缀）。
+// 参数不经宿主展开，任何模板写法或凭据形状都只读。地址带用户信息或查询串只读。
+func unsafeText(def definition.Definition) string {
+	switch link := def.Link.(type) {
+	case definition.Stdio:
+		for _, value := range link.Env {
+			if !referenceOnly(value, false) {
+				return "环境变量含明文值，无法证明不含凭据。"
+			}
+		}
+		for _, arg := range link.Args {
+			lower := strings.ToLower(arg)
+			if strings.Contains(arg, "$") || strings.Contains(arg, "{{") || strings.Count(arg, "%") >= 2 {
+				return "命令参数含宿主不展开的模板，无法保全。"
+			}
+			if slices.ContainsFunc(secretWords, func(w string) bool { return strings.Contains(lower, w) }) ||
+				slices.ContainsFunc(secretPrefixes, func(p string) bool { return strings.HasPrefix(lower, p) }) {
+				return "命令参数可能含凭据。"
+			}
+		}
+	case definition.HTTP:
+		return remoteUnsafe(link.URL, link.Headers)
+	case definition.SSE:
+		return remoteUnsafe(link.URL, link.Headers)
+	}
+	return ""
+}
+
+func remoteUnsafe(address string, headers map[string]string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "地址含用户信息或查询参数，无法证明不含凭据。"
+	}
+	for _, value := range headers {
+		if !referenceOnly(value, true) {
+			return "请求头含明文值，无法证明不含凭据。"
+		}
+	}
+	return ""
+}
+
+// referenceOnly 去掉完整的 ${VAR} 引用后应无剩余文本。scheme 为真时允许一个认证方案前缀。
+func referenceOnly(value string, scheme bool) bool {
+	if !strings.Contains(value, "${") {
+		return false
+	}
+	rest := strings.TrimSpace(reference.ReplaceAllString(value, ""))
+	return rest == "" || scheme && slices.Contains([]string{"Bearer", "Basic", "Token"}, rest)
+}
+
+var reference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)

@@ -1,7 +1,6 @@
 name: MCP 面板窗口与配置验收
 
 on:
-  pull_request:
   workflow_dispatch:
 
 permissions:

@@ -28,9 +28,7 @@ func main() {
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
 		loc := personal.Locations{Home: home, ConfigDir: config}
-		a := app.Open(loc)
-		state := newWindowState(a)
-		state.avatars = newAvatarStore(config)
+		a, state := startApp(loc)
 		var window *mygo.Window
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "KitMesh", Width: 860, Height: 640, MinWidth: 860, MinHeight: 560,
@@ -53,6 +51,14 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func startApp(loc personal.Locations) (*app.App, *windowState) {
+	a := app.Open(loc)
+	state := newWindowState(a)
+	state.ctrl.StartRoute(loc)
+	state.avatars = newAvatarStore(loc.ConfigDir)
+	return a, state
 }
 
 func onWillQuit(a *app.App, state *windowState, tray *mygo.Tray) func(*mygo.QuitEvent) {

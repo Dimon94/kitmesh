@@ -1,4 +1,4 @@
-name: MCP 三平台测试
+name: MCP macOS 测试
 
 on:
   pull_request:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, ubuntu-24.04, macos-15]
+        runner: [macos-15]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

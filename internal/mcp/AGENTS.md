@@ -88,3 +88,18 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 5. `go test -race -count=1 -v ./internal/mcp/router` 运行 `router_test.go` 的 TestM06S1 至 TestM06S10。临时 HOME 中的 HTTP 客户端使用真实回环入口和合成 stdio 进程。`library/library_test.go` 的 TestM06RouteRegistration 核对关闭重开后的登记与陈旧提交拒绝。
 6. #338 的 `router/open_test.go` 从 HTTP 入口验证 D2–D6、D9。请求短暂持锁取得登记快照，转发前重新核对分配、连接与列举行。撤销分配后拒绝新请求和仍在排队的请求，已通过最终核对的调用可以完成。替换连接时只让同一 ID 等待旧进程树释放。同一服务器共用一条请求响应流，串行收发以保证应答对应；整表列举包含忙碌的共享服务器时也要等它。列举失败只移除该服务器的工具，`_meta["kitmesh/failures"]` 按登记名报告阶段和类别。普通工具调用的 JSON-RPC 错误保留原错误对象与连接。传输中断不重发调用。
 7. `transport/wire.go` 在登录脚本执行后恢复定义变量，隔开启动输出与协议消息。`exit_darwin.go`、`exit_linux.go`、`exit_windows.go` 观察共享主进程退出，终止仍持管道的后代，读完应答再由 EOF 结束会话。复用连接退出导致只读列举失败时重开一次。
+
+### #321 按宿主交付路由与直连
+
+1. 调用方启动或重载 Router 后，把同一份登记快照交给 `projection.NewRoute(loc).SyncRoutes(snapshot, router)`。断开时移除对应连接意图，关闭时传入 `On=false`。每个宿主独立返回 `verified`、`disconnected` 或 `uncertain`。待核实项显示「重新检查」，再次调用时先核对原证据。
+2. `projection/route.go` 用当前路由名称和该宿主的 `Router.Endpoint` 写固定入口。Claude Code 用 `type=http` 和 `url`，Codex 用 TOML 的 `url`，Pi 用 `url`，Antigravity 用 `serverUrl`。首次移除直连前核对登记归属和实际内容。单项直连保留路由条目。非受管同名键拒写，换名后重新连接。
+3. 每个宿主的 `route.json` 保存分组请求和直连归属。路由与直连共用一次文件替换、原有阶段、单槽和回执。断开按最新分配恢复直连。缺回执、原件失配、文件身份或摘要变化时，该组待核实，个人配置零写入。运行 `go test -race -count=1 -v ./internal/mcp/projection -run TestM06` 覆盖 S11–S14，S13 穷举四端各三种状态的 81 种组合。
+4. 这里的四端编码仅用于共享路由。现有 `library.Save(SetRoute)` 仍按普通 HTTP 定义限制新增连接，`library.Read` 仍按直连入口判断缺失。集成方需协调这两处登记语义，不能用连接意图代替分组回执。
+
+### 隔离 CLI 实测与恢复提示
+
+临时 HOME、空工作目录、本地合成 HTTP 入口，无模型请求。两端 `mcp get` 和 `mcp list` 均读到自身 URL。首次 `tools/list` 返回一次 HTTP 404 与成功列举后经 GET 事件流发送一次 `notifications/tools/list_changed` 分开测试。
+
+- Claude Code 2.1.358 的 stream-json 控制会话收到 404 后重新初始化并列举，收到通知后自动重列，`mcp_status` 可见新工具。单次 `mcp get` 遇到 404 则报告取工具失败。
+- Codex CLI 0.180.0 的 app-server 临时线程收到 404 后重新初始化、列举并进入 ready。通知发出后约 8 秒内未观察到自动重列。主动查询 `mcpServerStatus/list` 后可见新工具，自动刷新为 Unknown。
+- 实际模型对话中的恢复为 Unknown。工具清单未刷新或连接失效时，需新开会话。

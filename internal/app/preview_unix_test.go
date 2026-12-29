@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,4 +212,64 @@ exec /bin/sleep 30
 		t.Fatal("实际退出未终止克隆", err)
 	}
 	t.Log("实际退出等待克隆进程结束并释放暂存，无须处理窗口回调")
+}
+
+// #303：远程预览扫描检出时，退出取消必须结束 git config 的父子进程。
+func TestTerminateReapsPreviewSourceScan(t *testing.T) {
+	l, tree := testkit.NewSource(t)
+	root := string(tree.Root)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Open(l)
+	queue := make(chan func(), 1)
+	a.post = func(fn func()) { queue <- fn }
+	bin := t.TempDir()
+	pids := filepath.Join(bin, "config-pids")
+	shim := filepath.Join(bin, "git")
+	testkit.Write(t, shim, `#!/bin/sh
+if [ "$*" = "config --local --get remote.origin.url" ]; then
+  echo $$ >> "`+pids+`"
+  sleep 5 &
+  echo $! >> "`+pids+`"
+  wait
+  exit 0
+fi
+export GIT_ALLOW_PROTOCOL=file
+exec "`+git+`" -c "url.file://`+root+`.insteadOf=https://github.com/Demo/Repo.git" "$@"
+`)
+	if err := os.Chmod(shim, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	a.PreviewSource("Demo/Repo")
+	var ids []string
+	for deadline := time.Now().Add(10 * time.Second); len(ids) < 2 && time.Now().Before(deadline); {
+		data, _ := os.ReadFile(pids)
+		ids = strings.Fields(string(data))
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(ids) != 2 {
+		t.Fatal("预览未进入检出的来源扫描", ids)
+	}
+	start := time.Now()
+	a.TerminateInFlight()
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatal("退出等待未及时返回", elapsed)
+	}
+	for _, id := range ids {
+		pid, err := strconv.Atoi(id)
+		if err != nil || pid <= 0 {
+			t.Fatal(id)
+		}
+		if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			t.Fatal("Git 进程残留", pid)
+		}
+	}
+	if data, _ := os.ReadFile(pids); len(strings.Fields(string(data))) != 2 {
+		t.Fatal("取消后又启动了 Git", string(data))
+	}
+	t.Logf("退出耗时 %s，git 父子进程 %v 已回收", elapsed, ids)
 }

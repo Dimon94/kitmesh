@@ -55,7 +55,8 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 	run := func() {
 		next := v
 		next.Profiles, next.BlockedHosts = hostprofile.InstallOptions(a.locations)
-		next.Review, next.Err = a.reviewInstall(&next, m.Scan)
+		// 选择预览不占运行槽，退出也不等待它，没有可取消的本轮上下文。确认时在运行槽内用本轮 ctx 复核。
+		next.Review, next.Err = a.reviewInstall(context.Background(), &next, m.Scan)
 		next.Reviewing = false
 		publish := func() {
 			current := a.model.Peek()
@@ -124,12 +125,12 @@ func (v *SourcePreview) registrations(records p.Records) ([]p.Registration, erro
 	return items, nil
 }
 
-func (a *App) reviewInstall(v *SourcePreview, scan Scan) (*InstallReview, error) {
+func (a *App) reviewInstall(ctx context.Context, v *SourcePreview, scan Scan) (*InstallReview, error) {
 	items, err := v.registrations(scan.Records)
 	if err != nil {
 		return nil, err
 	}
-	impact, err := a.projector().PreviewInstallation(items, scan.Catalog, scan.Records)
+	impact, err := a.projector().PreviewInstallationContext(ctx, items, scan.Catalog, scan.Records)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +294,7 @@ func (a *App) install(ctx context.Context, v *SourcePreview, plan InstallReview,
 	}
 	result := &InstallResult{Originals: plan.Originals}
 	if len(plan.Impact.Targets) > 0 {
-		result.Readbacks = a.projector().Install(plan.Impact, records)
+		result.Readbacks = a.projector().InstallContext(ctx, plan.Impact, records)
 		result.PreferenceError = rememberHosts(a.locations, v.Targets)
 	}
 	*v = SourcePreview{Result: result}
@@ -312,7 +313,7 @@ func (a *App) verifySelection(ctx context.Context, v *SourcePreview, plan *Insta
 		if facts.Dirty || facts.Identity != v.digest {
 			return fmt.Errorf("%s 的仓库、分支或文件已变化。", root)
 		}
-		if err := fresh.collect(ctx, discovery.ScanSource(root), &checkout, facts, "", ""); err != nil {
+		if err := fresh.collect(ctx, discovery.ScanSourceContext(ctx, root), &checkout, facts, "", ""); err != nil {
 			return err
 		}
 		if !os.SameFile(fresh.rootInfo, v.rootInfo) {
@@ -332,7 +333,7 @@ func (a *App) verifySelection(ctx context.Context, v *SourcePreview, plan *Insta
 		}
 		v.Candidates[i] = fresh.Candidates[j]
 	}
-	current, err := a.reviewInstall(v, scan)
+	current, err := a.reviewInstall(ctx, v, scan)
 	if err != nil {
 		return err
 	}

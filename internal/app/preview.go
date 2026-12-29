@@ -184,7 +184,7 @@ func (a *App) readSource(ctx context.Context, v *SourcePreview) error {
 		return err
 	}
 	if path != "" {
-		return v.collect(ctx, discovery.ScanLocalSource(a.locations.Home, path), nil, p.Facts{}, "", "")
+		return v.collect(ctx, discovery.ScanLocalSourceContext(ctx, a.locations.Home, path), nil, p.Facts{}, "", "")
 	}
 	src, err := git.ParsePublic(input)
 	if err != nil {
@@ -204,7 +204,7 @@ func (a *App) readSource(ctx context.Context, v *SourcePreview) error {
 	}
 	v.stage, v.Destination = &stage, stage.Destination()
 	checkout := stage.Checkout()
-	return v.collect(ctx, discovery.ScanSource(checkout.Root), &checkout, stage.Facts, src.Subpath, "")
+	return v.collect(ctx, discovery.ScanSourceContext(ctx, checkout.Root), &checkout, stage.Facts, src.Subpath, "")
 }
 
 func (a *App) readRetained(ctx context.Context, v *SourcePreview, m SkillReadModel, row p.RowID) error {
@@ -212,13 +212,13 @@ func (a *App) readRetained(ctx context.Context, v *SourcePreview, m SkillReadMod
 		if o.Path != p.CanonicalPath(v.Input) {
 			continue
 		}
-		scan := discovery.Scan(nil, []p.Original{o})
+		scan := discovery.ScanContext(ctx, nil, []p.Original{o})
 		if err := scanError(scan); err != nil {
 			return err
 		}
 		e := scan.Entries[0]
 		if o.Anchor != nil {
-			return v.collect(ctx, discovery.ScanLocalSource(a.locations.Home, string(e.Dir)), nil, p.Facts{}, "", row)
+			return v.collect(ctx, discovery.ScanLocalSourceContext(ctx, a.locations.Home, string(e.Dir)), nil, p.Facts{}, "", row)
 		}
 		if e.WorktreeRoot == "" {
 			break
@@ -235,7 +235,7 @@ func (a *App) readRetained(ctx context.Context, v *SourcePreview, m SkillReadMod
 		if facts.Dirty || facts.Identity.CheckoutRoot != checkout.Root || facts.Identity.NormalizedRemoteURL != string(checkout.Source) {
 			return fmt.Errorf("%s 的来源或文件已变化。请检查工作树后重新扫描。", checkout.Root)
 		}
-		return v.collect(ctx, discovery.ScanSource(checkout.Root), &checkout, facts, "", row)
+		return v.collect(ctx, discovery.ScanSourceContext(ctx, checkout.Root), &checkout, facts, "", row)
 	}
 	return fmt.Errorf("找不到此条目在 %s 的原件。请重新扫描后选择。", v.Input)
 }

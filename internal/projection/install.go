@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,20 +49,33 @@ func readback(t p.InstallTarget) p.Readback {
 	return r
 }
 
+// canceledReason 表示本轮在写入前已取消。被取消的扫描不完整，不能据此判断重名或写入。
+const canceledReason = "本轮操作已取消，未写入。请重新预览后安装。"
+
 // Install 只消费本轮通过预览、已明确确认且成功提交的目标。调用方持有确认和登记顺序。
 func (s *Projection) Install(approved p.Impact, committed p.Records) []p.Readback {
+	return s.InstallContext(context.Background(), approved, committed)
+}
+
+// InstallContext 与 Install 相同，原件扫描的 Git 子进程随本轮上下文结束。
+func (s *Projection) InstallContext(ctx context.Context, approved p.Impact, committed p.Records) []p.Readback {
 	if len(approved.Targets) == 0 {
 		return nil
 	}
 	profiles := s.profiles()
-	scan := discovery.Scan(discovery.Roots(s.locations.Home), nil)
-	origins := sources{make(map[p.CanonicalPath]p.ScanResult)}
+	scan := discovery.ScanContext(ctx, discovery.Roots(s.locations.Home), nil)
+	origins := sources{ctx, make(map[p.CanonicalPath]p.ScanResult)}
 	results := make([]p.Readback, len(approved.Targets))
 	rows := make([]indexRow, len(results))
 	byHost := make(map[p.Host][]int)
 	hosts := []p.Host{}
 	for i, t := range approved.Targets {
 		r := readback(t)
+		if ctx.Err() != nil {
+			fail(&r, &r.Entry, t.Path, blocked(t.Path, canceledReason))
+			results[i] = r
+			continue
+		}
 		entry, err := s.installTarget(t, committed, profiles, scan, &origins)
 		if err != nil {
 			fail(&r, &r.Entry, t.Path, err)
@@ -255,7 +269,8 @@ func (s *Projection) InspectInstallation(t p.InstallTarget) p.Readback {
 		fail(&r, &r.Entry, t.Path, err)
 		return r
 	}
-	origins := sources{make(map[p.CanonicalPath]p.ScanResult)}
+	// App 的安装轮次不调用读回，只有测试与后续独立核对使用，没有可传入的本轮取消上下文。
+	origins := sources{context.Background(), make(map[p.CanonicalPath]p.ScanResult)}
 	entry, err := origins.entry(t.Original, t.Root, t.Claim.ID)
 	if err == nil {
 		var files entryFiles

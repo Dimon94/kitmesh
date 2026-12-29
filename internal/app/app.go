@@ -197,6 +197,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 		a.checkOnOpen()
 	}
 	if a.post == nil {
+		// 无事件循环时同步读取，调用返回前不会触发退出，没有可取消的本轮操作。
 		publish(read(context.Background()))
 		return
 	}

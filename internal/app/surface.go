@@ -31,6 +31,33 @@ type Inspection struct {
 	samples            []p.SessionObservation
 }
 
+// SelectedResidue 用本轮全部宿主的入口定位唯一原件，只返回当前范围的残留。
+// 入口标记缺失或归属有歧义时，不能从该入口反推原件。
+func (v *Inspection) SelectedResidue() *readmodel.SurfacePath {
+	if v.Report.Scope.Workspace != "" || v.Row.Workspace != "" || v.Row.Dir == "" {
+		return nil
+	}
+	var original p.CanonicalPath
+	for dir, hosts := range v.facts.Residue {
+		if dir != v.Row.Dir && !slices.ContainsFunc(hosts, func(h projection.HostResidue) bool {
+			return h.Entry == string(v.Row.Dir) && !slices.ContainsFunc(h.Gaps, func(g p.Issue) bool { return filepath.Dir(g.Path) == h.Entry })
+		}) {
+			continue
+		}
+		if original != "" {
+			return nil
+		}
+		original = dir
+	}
+	for i := range v.Report.Paths {
+		path := &v.Report.Paths[i]
+		if path.Location.Dir == original && len(path.Residue) > 0 {
+			return path
+		}
+	}
+	return nil
+}
+
 // LoadView 是启动时刷新的用法报表。Err 非空时 Report 为零值，不沿用旧合计。
 type LoadView struct {
 	Report loadreport.Report

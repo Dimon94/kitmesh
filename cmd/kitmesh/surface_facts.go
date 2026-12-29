@@ -15,14 +15,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func surfaceFacts(a *app.App, v *app.Inspection) {
+func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath) {
 	d := v.Detail
 	ui.Column().Style(s.Gap(7), s.Padding(10, 0, 0), s.NoShrink(true)).Children(func() {
 		hairline()
 		heading := func(text string) { ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Margin(6, 0, 0)) }
+		if lost != nil {
+			heading("失联原件")
+			surfacePath(filepath.Join(string(lost.Location.Dir), "SKILL.md"))
+			for _, h := range lost.Residue {
+				residueFacts(h)
+			}
+			ui.Text("仅列出本次检查结果，不能据此解除登记。").Style(muted)
+			if d.Problem != "" {
+				return
+			}
+		}
 		heading("检查依据")
 		if b := d.Blocked; b != nil {
-			ui.Text("宿主程序或目录不可用，请核对安装与目录权限后重查。").Selectable()
+			ui.Text(b.Reason).Selectable()
 			surfacePath(b.Path)
 		} else {
 			ui.Text("宿主版本未知，请在宿主中核对版本。")
@@ -31,6 +42,10 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 			ui.Text(d.Host.Support.Limit).Selectable()
 		}
 		if b := d.Host.Readback; b != nil {
+			for _, issue := range b.Issues {
+				ui.Text(issue.Reason).Selectable()
+				surfacePath(issue.Path)
+			}
 			state := map[p.Verification]string{p.Verified: "已核实", p.NotApplicable: "不适用", p.VerificationFailed: "未通过", p.Unchecked: "未知"}
 			ui.Text("入口 " + state[b.Entry] + "　索引 " + state[b.Index] + "　规则 " + state[b.Rule]).Selectable()
 		} else if v.Report.Scope.Workspace != "" {
@@ -116,17 +131,19 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 			surfacePath(string(pair.First.Dir))
 			surfacePath(string(pair.Second.Dir))
 		}
-		heading("原件")
-		if d.Original == "" {
-			ui.Text("无登记原件").Style(muted)
-		} else {
-			surfacePath(string(d.Original))
-			if len(d.Checkouts) > 0 {
-				surfaceEvidence(fmt.Sprintf("检出与发现位置 · %d 处", len(d.Checkouts)), func() {
-					for _, c := range d.Checkouts {
-						surfacePath(string(c.Root))
-					}
-				})
+		if lost == nil {
+			heading("原件")
+			if d.Original == "" {
+				ui.Text("无登记原件").Style(muted)
+			} else {
+				surfacePath(string(d.Original))
+				if len(d.Checkouts) > 0 {
+					surfaceEvidence(fmt.Sprintf("检出与发现位置 · %d 处", len(d.Checkouts)), func() {
+						for _, c := range d.Checkouts {
+							surfacePath(string(c.Root))
+						}
+					})
+				}
 			}
 		}
 		if len(v.HostHints) > 0 {
@@ -141,6 +158,36 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 			surfaceRequest(a, v)
 		}
 	})
+}
+
+func residueFacts(h projection.HostResidue) {
+	host := hostNames([]p.Host{h.Host})
+	ui.Text(host + " · 残留核对").Style(s.FontWeight(s.Semibold))
+	if h.Entry != "" {
+		ui.Text("入口位置").Style(muted)
+		surfacePath(h.Entry)
+	}
+	if h.Rule != "" {
+		ui.Text("受管规则").Style(muted)
+		surfacePath(h.Rule)
+	}
+	for _, row := range h.Rows {
+		label := "索引残留"
+		if row.Ambiguous {
+			label = "归属歧义"
+		}
+		ui.Text(fmt.Sprintf("%s · 数据行 %d", label, row.Row)).Selectable()
+		surfacePath(row.File)
+		ui.Text("指向").Style(muted)
+		surfacePath(row.Path)
+	}
+	for _, gap := range h.Gaps {
+		ui.Text("检查缺口 · " + gap.Reason).Selectable()
+		surfacePath(gap.Path)
+	}
+	if h.Entry == "" && h.Rule == "" && len(h.Rows) == 0 && len(h.Gaps) == 0 {
+		ui.Text("本次未发现残留。").Style(muted)
+	}
 }
 
 // 项目入口只作版本候选。除实际目标相同外，同名还要与所选入口有共同宿主。

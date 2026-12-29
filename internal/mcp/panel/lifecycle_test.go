@@ -347,3 +347,44 @@ func TestStartRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteHostWaitLayout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, connected := range []bool{false, true} {
+			r := &result{endpoints: map[mcp.AgentHost]string{personal.Pi: "http://127.0.0.1:12345/mcp/pi"}}
+			r.Route.On = true
+			title, detail := "正在接入", "正在写入路由配置并确认结果…"
+			if connected {
+				r.Route.Connected = map[mcp.AgentHost]struct{}{personal.Pi: {}}
+				r.RouteHosts = map[mcp.AgentHost]mcp.RouteGroup{personal.Pi: {State: mcp.RouteVerified}}
+				title, detail = "正在断开", "正在移除路由配置并确认结果…"
+			}
+			var done func()
+			view := ui.NewTester(func() {
+				v := &screen{uiCtx: ui.Current(), current: ui.NewSignal(r), reloading: ui.NewSignal(false), busyKeys: ui.NewSignalFunc(map[string]bool{}, nil)}
+				v.routeHosts(func(w *waitSlot, mutate func(*mcp.RouteSettings)) {
+					next := r.Route
+					mutate(&next)
+					done = w.waiter.Begin()
+				}, nil)
+			}, 540, 320)
+			frame(view)
+			const label = "接入 Pi"
+			if err := view.Focus(label); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := view.AccessNamed(label)
+			copyBefore, _ := view.AccessNamed("复制 Pi 地址")
+			view.Key(0, ui.KeySpace)
+			frame(view)
+			tick(view, uimotion.DelayShow)
+			after, _ := view.AccessNamed(label)
+			copyAfter, _ := view.AccessNamed("复制 Pi 地址")
+			if !view.HasText(title) || !view.HasText(detail) || before.Bounds != after.Bounds || copyBefore.Bounds != copyAfter.Bounds || !view.Focused(label) || len(view.OwnedWrites()) != 0 {
+				t.Fatal(title, view.Texts(), before.Bounds, after.Bounds, copyBefore.Bounds, copyAfter.Bounds)
+			}
+			done()
+			view.Close()
+		}
+	})
+}

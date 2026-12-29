@@ -74,13 +74,13 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			if v.editing.Peek() != entry {
 				return
 			}
-			// 宿主交付待办由列表处理。表单校验和陈旧提交仍在编辑器保留输入。
+			// 仅本次交付产生的待办转到列表。持锁失败和陈旧提交保留草稿。
 			if r.problem != nil && (r.Pending == nil || r.problem.Code == mcp.RegistrationChanged) {
 				message := *r.problem
 				if editing && message.Code == mcp.RegistrationChanged {
 					message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
 				}
-				for _, updated := range r.Entries {
+				for _, updated := range v.current.Peek().Entries {
 					if updated.Server.ID == server.ID {
 						enabledSig.Set(updated.Server.Enabled)
 						directSig.Set(updated.Server.Direct)

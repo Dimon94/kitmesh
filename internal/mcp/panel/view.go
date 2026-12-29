@@ -662,6 +662,9 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 						})
 						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(15), s.Translate(0, -1)).Children(func() {
 							ui.Text(transportSubtitle(server.Link)).Style(muted, s.MaxLines(1))
+							if hint := v.current.Get().routeSubtitle(e); hint != "" {
+								ui.Text("· "+hint).Style(muted, s.MaxLines(1))
+							}
 							if statusText != "" {
 								ui.Text("·").Style(muted)
 								st := s.Of(muted, s.MaxLines(1))

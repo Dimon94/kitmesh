@@ -118,10 +118,9 @@ func (r *result) routeState(h hostChoice) string {
 	}
 }
 
-func (v *screen) routeSwitch(key, label string, checked func() bool, change func(*waitSlot)) {
+func (v *screen) routeSwitch(w *waitSlot, key, label string, checked func() bool, change func(*waitSlot)) {
 	state := ui.NewSignal(checked())
 	ui.Watch(checked, func(on, _ bool) { state.Set(on) })
-	w := v.waitSlot(ui.NewSignal(false))
 	w.overlay(func() {
 		ui.Switch(state, "").Key("mcp-route-" + key).Label(label).Style(s.When(w.visible.Get, s.Opacity(0))).
 			AccessDisabled(v.blocked(routeBusyKey)).Disabled(func() bool { return v.reloading.Get() || v.current.Get().Pending != nil }).
@@ -166,7 +165,7 @@ func (v *screen) routeBar() {
 			})
 		})
 		ui.Button("管理路由").Key("mcp-route-manage").Style(s.Height(26), s.NoShrink(true)).OnClick(func() { v.routeOpen.Set(true) })
-		v.routeSwitch("toggle", "共享路由开关", func() bool { return v.current.Get().Route.On }, func(w *waitSlot) {
+		v.routeSwitch(v.waitSlot(ui.NewSignal(false)), "toggle", "共享路由开关", func() bool { return v.current.Get().Route.On }, func(w *waitSlot) {
 			next := v.current.Peek().Route
 			next.On = !next.On
 			if !next.On {
@@ -257,7 +256,7 @@ func (v *screen) routeDialog(dialog ui.Element) {
 				ui.Text("未开启").Style(muted)
 			}
 		})
-		v.routeSwitch("dialog-toggle", "管理共享路由开关", func() bool { return v.current.Get().Route.On }, func(w *waitSlot) {
+		v.routeSwitch(v.waitSlot(ui.NewSignal(false)), "dialog-toggle", "管理共享路由开关", func() bool { return v.current.Get().Route.On }, func(w *waitSlot) {
 			submit(w, func(n *mcp.RouteSettings) {
 				n.On = !n.On
 				if !n.On {
@@ -266,15 +265,20 @@ func (v *screen) routeDialog(dialog ui.Element) {
 			})
 		})
 	})
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(2, 4, 8)).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(2, 16, 8, 4)).Children(func() {
 		ui.Column().Style(card, s.Padding(10, 12), s.Gap(7)).Children(func() {
 			ui.Row().Style(s.Align(s.End), s.Gap(8)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(4)).Children(func() {
 					ui.Text("路由名称").Style(muted)
 					ui.TextInput(name).Label("路由名称").Key("mcp-route-name").Disabled(busy).Style(s.Height(30))
 				})
-				ui.Column().Style(s.Width(90), s.Gap(4)).Children(func() {
-					ui.Text("本机端口").Style(muted)
+				ui.Column().Style(s.Width(144), s.Gap(4)).Children(func() {
+					ui.Text(func() string {
+						if v.current.Get().address() != "" {
+							return "停用路由后可修改端口"
+						}
+						return "本机端口"
+					}).Style(muted)
 					ui.TextInput(port).Label("本机端口").Key("mcp-route-port").Disabled(func() bool { return busy() || v.current.Get().address() != "" }).Style(s.Height(30))
 				})
 				apply := v.waitSlot(ui.NewSignal(false))
@@ -331,58 +335,39 @@ func (v *screen) routeDialog(dialog ui.Element) {
 
 // 两个动作只重新读盘，不提交表单、不重放上次写入。保留现场后仍显示待核实徽标。
 func (v *screen) routeRecovery(message *ui.Signal[string]) {
-	pending := func() string {
+	names := func(state mcp.RouteState) string {
 		var names []string
+		r := v.current.Get()
 		for _, h := range hosts {
-			if v.current.Get().RouteHosts[h.id].State == mcp.RouteUncertain {
+			if r.RouteHosts[h.id].State == state {
 				names = append(names, h.name)
 			}
 		}
 		return strings.Join(names, "、")
 	}
-	ui.Show(func() bool { return pending() != "" }, func() {
+	ui.Show(func() bool { return names(mcp.RouteUncertain) != "" }, func() {
 		ui.Column().Style(card, s.Background(warningBG()), s.Gap(6), s.Padding(10)).Children(func() {
 			ui.Text(func() string {
-				title := pending() + " 待核实"
-				for _, h := range hosts {
-					if v.current.Get().RouteHosts[h.id].State == mcp.RouteVerified {
-						return "路由接入部分完成 · " + title
-					}
+				title := names(mcp.RouteUncertain) + " 待核实"
+				if names(mcp.RouteVerified) != "" {
+					return "路由接入部分完成 · " + title
 				}
 				return title
 			}).Style(s.TextColor(amber()), s.FontWeight(s.Semibold))
-			ui.Text("上次写入结果尚未确认，或配置文件在外部被改过，本次未改动原文件。请点「重新检查」确认当前状态，或点「保留现场」暂不处理。").Style(s.BreakAll(true), s.FontSize(12))
-			for _, h := range hosts {
-				ui.Show(func() bool {
-					r := v.current.Get()
-					_, connected := r.Route.Connected[h.id]
-					return connected && r.RouteHosts[h.id].State == mcp.RouteUncertain
-				}, func() {
-					asking := ui.NewSignal(false)
-					w := v.waitSlot(ui.NewSignal(false))
-					blocked := v.blocked(routeBusyKey)
-					w.overlay(func() {
-						ui.Button("按当前文件断开 " + h.name).Key("mcp-route-disconnect-" + h.key).AccessDisabled(blocked).Style(s.When(w.visible.Get, s.Opacity(0))).OnClick(func() {
-							if !blocked() {
-								asking.Set(true)
-							}
-						})
-					}, func() { uimotion.SpinnerIcon(14, "正在断开 "+h.name) })
-					confirm(asking, blocked, "断开 "+h.name, "保留其他配置，移除 KitMesh 路由并按最新分配恢复直连。路由入口已被修改时不会写入。", func() {
-						next := v.current.Peek().Route
-						next.Connected = maps.Clone(next.Connected)
-						delete(next.Connected, h.id)
-						v.saveRoute(next, h.id, w, func(r *result) {
-							if f := r.problem; f != nil {
-								message.Set(f.Reason + f.Remedy)
-							} else {
-								message.Set("")
-							}
-						})
-					})
-				})
-			}
-			ui.Row().Style(line).Children(func() {
+			ui.Text(func() string {
+				text := names(mcp.RouteUncertain) + " 上次写入结果尚未确认，或配置文件在外部被改过，本次未改动原文件。请点「重新检查」确认当前状态，或点「保留现场」暂不处理。"
+				if verified := names(mcp.RouteVerified); verified != "" {
+					text = verified + " 已生效；" + text
+				}
+				r := v.current.Get()
+				for h := range r.Route.Connected {
+					if r.RouteHosts[h].State == mcp.RouteUncertain {
+						return text + "点击「按当前文件断开」并确认后，KitMesh 会先核对路由条目未被外部改动，再仅移除该配置文件中由 KitMesh 写入的路由条目，保留其他内容，并按最新分配恢复直连入口。"
+					}
+				}
+				return text
+			}).Style(s.BreakAll(true), s.FontSize(12))
+			ui.Row().Style(line, s.Wrap(true), s.Justify(s.Start)).Children(func() {
 				for _, action := range []struct {
 					label, key string
 					keep       bool
@@ -401,6 +386,36 @@ func (v *screen) routeRecovery(message *ui.Signal[string]) {
 							}, "")
 						})
 					}, func() { uimotion.SpinnerIcon(14, "正在核对") })
+				}
+				for _, h := range hosts {
+					ui.Show(func() bool {
+						r := v.current.Get()
+						_, connected := r.Route.Connected[h.id]
+						return connected && r.RouteHosts[h.id].State == mcp.RouteUncertain
+					}, func() {
+						asking := ui.NewSignal(false)
+						w := v.waitSlot(ui.NewSignal(false))
+						blocked := v.blocked(routeBusyKey)
+						w.overlay(func() {
+							ui.Button("按当前文件断开 " + h.name).Key("mcp-route-disconnect-" + h.key).AccessDisabled(blocked).Style(s.When(w.visible.Get, s.Opacity(0))).OnClick(func() {
+								if !blocked() {
+									asking.Set(true)
+								}
+							})
+						}, func() { uimotion.SpinnerIcon(14, "正在断开 "+h.name) })
+						confirm(asking, blocked, "断开 "+h.name, "保留其他配置，移除 KitMesh 路由并按最新分配恢复直连。路由入口已被修改时不会写入。", func() {
+							next := v.current.Peek().Route
+							next.Connected = maps.Clone(next.Connected)
+							delete(next.Connected, h.id)
+							v.saveRoute(next, h.id, w, func(r *result) {
+								if f := r.problem; f != nil {
+									message.Set(f.Reason + f.Remedy)
+								} else {
+									message.Set("")
+								}
+							})
+						})
+					})
 				}
 			})
 		})
@@ -424,13 +439,7 @@ func (v *screen) routeDirect(message *ui.Signal[string]) {
 						if !e.Server.Enabled {
 							return "已暂停"
 						}
-						for h := range e.Server.Assignments {
-							r := v.current.Get()
-							if r.RouteHosts[h].State == mcp.RouteVerified && r.endpoints[h] != "" {
-								return "经共享路由"
-							}
-						}
-						return ""
+						return v.current.Get().routeSubtitle(e)
 					}).Style(muted)
 				})
 				ui.Box().Style(s.Grow(1))
@@ -455,40 +464,69 @@ func (v *screen) routeDirect(message *ui.Signal[string]) {
 	})
 }
 
+func (r *result) routeSubtitle(e mcp.Entry) string {
+	if !r.Route.On {
+		return ""
+	}
+	if e.Server.Direct {
+		return "直连时工具开关和默认值不生效"
+	}
+	if e.Server.Enabled {
+		for h := range e.Server.Assignments {
+			if r.RouteHosts[h].State == mcp.RouteVerified && r.endpoints[h] != "" {
+				return "经共享路由"
+			}
+		}
+	}
+	return ""
+}
+
 func (v *screen) routeHosts(submit func(*waitSlot, func(*mcp.RouteSettings)), copyText func(string)) {
 	ui.Text("宿主接入状态（逐宿主独立核实）").Style(muted, s.FontSize(12))
 	ui.Column().Style(card).Children(func() {
 		for i, h := range hosts {
-			ui.Row().Style(line, s.MinHeight(48), s.Padding(6, 10), s.When(i > 0, s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))).Children(func() {
+			ui.Row().Style(line, s.Height(48), s.NoShrink(true), s.Padding(6, 10), s.When(i > 0, s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))).Children(func() {
 				routeIcon(h, false, 20)
+				w := v.waitSlot(ui.NewSignal(false))
+				var disconnecting bool
 				ui.Dynamic(func() {
 					r := v.current.Get()
 					state := r.routeState(h)
 					ep := r.endpoints[h.id]
+					detail := ep
+					if w.visible.Get() {
+						state, detail = "正在接入", "正在写入路由配置并确认结果…"
+						if disconnecting {
+							state, detail = "正在断开", "正在移除路由配置并确认结果…"
+						}
+					}
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-						ui.Row().Style(line).Children(func() {
+						ui.Row().Style(line, s.Height(18)).Children(func() {
 							ui.Text(h.name).Style(s.FontWeight(s.Medium), s.FontSize(13))
 							switch state {
 							case "已连":
 								ui.Text("已连接").Style(muted, s.TextColor(green()))
+							case "正在接入", "正在断开":
+								ui.Text(state).Role(ui.RoleStatus).Style(muted)
 							case "未连":
 								ui.Text("未连接").Style(muted)
 							default:
 								ui.Text(state).Style(routePill(amber(), warningBG()))
 							}
 						})
+						ui.Text(detail).Style(muted, s.Height(15), s.MaxLines(1)).Selectable()
+					})
+					ui.Box().Style(s.Width(56), s.NoShrink(true)).Children(func() {
 						if ep != "" {
-							ui.Text(ep).Style(muted, s.BreakAll(true)).Selectable()
+							ui.Button("复制").Label("复制 " + h.name + " 地址").Key("mcp-route-copy-" + h.key).Style(s.Height(26)).OnClick(func() { copyText(ep) })
 						}
 					})
-					if ep != "" {
-						ui.Button("复制").Label("复制 " + h.name + " 地址").Key("mcp-route-copy-" + h.key).Style(s.Height(26)).OnClick(func() { copyText(ep) })
-					}
 				})
 				ui.Show(func() bool { return v.current.Get().RouteHosts[h.id].State != mcp.RouteUncertain }, func() {
-					v.routeSwitch("host-"+h.key, "接入 "+h.name, func() bool { return v.current.Get().RouteHosts[h.id].State == mcp.RouteVerified }, func(w *waitSlot) {
+					v.routeSwitch(w, "host-"+h.key, "接入 "+h.name, func() bool { return v.current.Get().RouteHosts[h.id].State == mcp.RouteVerified }, func(w *waitSlot) {
 						submit(w, func(n *mcp.RouteSettings) {
-							if _, ok := n.Connected[h.id]; ok {
+							_, disconnecting = n.Connected[h.id]
+							if disconnecting {
 								delete(n.Connected, h.id)
 								return
 							}

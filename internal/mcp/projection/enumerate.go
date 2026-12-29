@@ -255,7 +255,7 @@ func (p *projection) classify(entry *mcp.PersonalEntry, def definition.Definitio
 
 // 只认默认本机网关的 MCP 路径或 Magpie 专属路由，不根据服务器名推断归属。
 func magpieRoute(value string) bool {
-	u, err := url.Parse(value)
+	u, err := url.Parse(strings.TrimPrefix(value, "--url="))
 	if err != nil || u.Scheme != "http" || !slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, strings.ToLower(u.Hostname())) {
 		return false
 	}
@@ -297,6 +297,9 @@ func secretName(name string) bool {
 // Gitleaks config/gitleaks.toml 的固定前缀、JWT 和 curl 认证头规则。
 // 扫描独立字段，兼收短版 GitLab、HF 与含数字的合成样本。
 var secretValue = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])(?:sk-[a-zA-Z0-9_-]{8,}|(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|glpat-[\w-]{18,}|(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99}|npm_[a-zA-Z0-9]{36}|hf_[a-zA-Z0-9]{32,}|ey[a-zA-Z0-9]{17,}\.ey[\w/-]{17,}\.[\w/-]{10,}={0,2}|(?i:basic[ \t]+[a-z0-9+/]{8,}={0,3}|bearer[ \t]+[^$\s]+))|://[^/:@\s]+:[^/@\s]+@`)
+
+// 无协议数据库连接串以网络地址区分用户信息和 npm 包版本、镜像摘要。
+var databaseUserInfo = regexp.MustCompile(`^[^/:@\s]+:[^/@\s]+@(?:tcp[46]?|unix)\(`)
 var assignment = regexp.MustCompile(`(?:^|[/?&;\s{,])["']?([a-zA-Z0-9_-]+)["']?\s*[:=]\s*["']?([^&;\s"']+)`)
 
 var reference = regexp.MustCompile(`^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
@@ -307,7 +310,7 @@ func credential(name, value string) bool {
 	if value == "" || reference.MatchString(value) {
 		return false
 	}
-	if secretName(name) || secretValue.MatchString(value) {
+	if secretName(name) || secretValue.MatchString(value) || databaseUserInfo.MatchString(value) {
 		return true
 	}
 	// 参数值本身可能是地址或请求头，先去掉外层选项名。
@@ -341,9 +344,6 @@ func unsafeText(def definition.Definition) string {
 	case definition.Stdio:
 		var flag string
 		for _, word := range append([]string{link.Command}, link.Args...) {
-			if strings.HasPrefix(word, "-") {
-				flag = ""
-			}
 			if credential(flag, word) {
 				return reason
 			}

@@ -92,6 +92,13 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 		if v.Report.Scope.Workspace == "" {
 			relatedCandidates(v.Report, d.Entries)
 		}
+		if len(d.SameNameHints) > 0 {
+			heading("同名线索")
+			ui.Text("仅名称相同，尚未确认指向所选技能。").Style(muted)
+			for _, e := range d.SameNameHints {
+				surfacePath(e.AsFound)
+			}
+		}
 		if len(d.Conflicts) > 0 {
 			heading("同名入口 · 同范围歧义")
 			for _, e := range d.Conflicts {

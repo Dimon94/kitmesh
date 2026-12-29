@@ -8,11 +8,12 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
 
-// SurfaceDetail 仅保留原选择在当前工作区的入口。名称只用于提示冲突，不能给同名技能归属。
+// SurfaceDetail 仅保留原选择在当前工作区的入口。名称只用于提供线索或提示冲突，不能给同名技能归属。
 type SurfaceDetail struct {
 	Name, Problem, Command, Format string
 	CommandDir, Original           p.CanonicalPath
 	Entries, Conflicts             []p.Installation
+	SameNameHints                  []p.Installation
 	Checkouts                      []p.Checkout
 	Gaps                           []string
 	Host                           SurfaceHost
@@ -49,6 +50,11 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 			id, d.Name = s.RowID, s.Name
 		}
 	}
+	// 切换工作区后，单个同名入口只提供线索。歧义须有当前宿主在本范围的实际目标对。
+	ambiguous := slices.ContainsFunc(r.Collisions, func(pair NameCollision) bool {
+		return pair.Host == scope.Host && pair.First.Workspace == scope.Workspace &&
+			pair.Second.Workspace == scope.Workspace && strings.EqualFold(pair.Name, strings.TrimSpace(d.Name))
+	})
 	for _, e := range c.Installations {
 		if e.Workspace != scope.Workspace {
 			continue
@@ -59,7 +65,11 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 				d.CommandDir = e.Dir
 			}
 		} else if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(d.Name)) && slices.Contains(e.Hosts, scope.Host) {
-			d.Conflicts = append(d.Conflicts, e)
+			if ambiguous {
+				d.Conflicts = append(d.Conflicts, e)
+			} else {
+				d.SameNameHints = append(d.SameNameHints, e)
+			}
 		}
 	}
 	if scope.Workspace != "" {

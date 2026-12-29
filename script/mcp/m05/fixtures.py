@@ -28,6 +28,7 @@ class Event:
     next_cursor: str | None = None
     tools: tuple[str, ...] = ()
     blocked: tuple[str, ...] = ()
+    failure: str | None = None
 
 
 @dataclass(frozen=True)

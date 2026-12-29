@@ -57,6 +57,8 @@ type SkillReadModel struct {
 	Query        string
 	Library      readmodel.Library
 	Reader       *Selection
+	Inspection   *Inspection
+	Load         *LoadView
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -103,6 +105,7 @@ func Open(locations p.Locations) *App {
 	if mygo.App.IsReady() {
 		a.post = mygo.App.WhenReady
 	}
+	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
 	a.Rescan()
 	return a
 }

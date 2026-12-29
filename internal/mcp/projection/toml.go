@@ -49,17 +49,26 @@ func (d tomlDocument) replace(target string, desired *stdioEntry) []byte {
 		}
 	}
 	out.Write(d.raw[last:])
+	// 原文件末尾无换行时保持无换行：撤掉位于末尾的表要同时撤掉追加时补的分隔换行。
+	open := len(d.raw) != 0 && d.raw[len(d.raw)-1] != '\n'
+	if open && last == len(d.raw) {
+		out.Truncate(len(bytes.TrimSuffix(bytes.TrimSuffix(out.Bytes(), []byte("\n")), []byte("\r"))))
+	}
 	if desired != nil {
 		if out.Len() != 0 && out.Bytes()[out.Len()-1] != '\n' {
 			out.WriteByte('\n')
 		}
 		name, _ := json.Marshal(desired.name)
-		out.WriteString("[mcp_servers." + string(name) + "]\n")
+		lines := []string{"[mcp_servers." + string(name) + "]"}
 		fields := tomlStdio(desired.Stdio)
 		for _, key := range []string{"command", "args", "env_vars"} {
 			if value := fields[key]; value != "" {
-				out.WriteString(key + " = " + value + "\n")
+				lines = append(lines, key+" = "+value)
 			}
+		}
+		out.WriteString(strings.Join(lines, "\n"))
+		if !open {
+			out.WriteByte('\n')
 		}
 	}
 	// nil 表示恢复到原文件缺失。撤掉最后一个表时仍保留空配置文件。

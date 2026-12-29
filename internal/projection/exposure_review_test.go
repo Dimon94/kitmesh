@@ -1,8 +1,10 @@
 package projection_test
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,22 +48,30 @@ func TestS6StaleConfirmKeepsOldImpact(t *testing.T) {
 			if err != nil || len(impact.Targets) != 1 {
 				t.Fatalf("预览失败 %v %+v", err, impact.Skipped)
 			}
-			committed, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			entry := entryOf(r, host)
 			if level == p.Disabled {
-				if err := os.Symlink(r.x.MainDir, filepath.Join(r.x.Locations.Home, ".agents", "skills", "demo")); err != nil {
+				// 停用走撤回：确认后入口出现外来内容，Withdraw 失败，FinishExit 拒绝，主张保持启用。
+				i := slices.IndexFunc(r.records.Claims, func(c p.Claim) bool { return c.ID == r.x.ID && c.Host == host })
+				stop := p.ExitScope{ID: r.x.ID, Claims: []p.Claim{r.records.Claims[i]}, Targets: impact.Targets}
+				testkit.Write(t, filepath.Join(entry, "notes.txt"), "确认后改动\n")
+				w := r.projector.Withdraw(stop)
+				if len(w.Failed) == 0 {
+					t.Fatalf("过期影响未拒绝 %+v", w)
+				}
+				if _, err := r.reg.Commit(registry.FinishExit(stop, w)); err == nil || !present(filepath.Join(entry, "notes.txt")) {
+					t.Fatal("撤回失败仍提交停用，或删了外来内容")
+				}
+				return
+			} else {
+				committed, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
+				if err != nil {
 					t.Fatal(err)
 				}
-			} else {
 				body := filepath.Join(r.x.MainDir, "SKILL.md")
 				testkit.Write(t, body, read(t, body)+"确认后改动\n")
-			}
-			rb := r.projector.Reconcile(impact, committed)[0]
-			entry := entryOf(r, host)
-			if rb.Entry != p.VerificationFailed {
-				t.Fatalf("过期影响未拒绝 %+v", rb)
+				if rb := r.projector.Reconcile(impact, committed)[0]; rb.Entry != p.VerificationFailed {
+					t.Fatalf("过期影响未拒绝 %+v", rb)
+				}
 			}
 			if host == p.Pi {
 				if present(entry) {
@@ -110,7 +120,7 @@ func TestS8LostOriginalRuleResidue(t *testing.T) {
 		t.Fatalf("撤回后仍有待撤 %v %+v", err, impact)
 	}
 	scope.Targets = nil
-	if _, err := r.reg.Commit(registry.FinishExit(scope, p.Withdrawal{})); err != nil {
+	if _, err := r.reg.Commit(registry.FinishExit(scope, r.projector.Withdraw(scope))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -270,10 +280,7 @@ func TestPersonalReconcileAndWithdrawRejectProjectScope(t *testing.T) {
 	if err != nil || len(impact.Targets) == 0 {
 		t.Fatalf("预览 %v %+v", err, impact)
 	}
-	committed, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	committed := r.records
 	before := tree(t, r.x.Locations.Home, r.x.Locations.ConfigDir)
 	impact.Scope.Workspace = project
 	for _, rb := range r.projector.Reconcile(impact, committed) {
@@ -295,5 +302,45 @@ func TestPersonalReconcileAndWithdrawRejectProjectScope(t *testing.T) {
 	}
 	if diff := changed(before, tree(t, r.x.Locations.Home, r.x.Locations.ConfigDir)); len(diff) != 0 {
 		t.Fatalf("拒绝的撤回写入了 %v", diff)
+	}
+}
+
+// S8：零目标预览之后才出现的残留，退出执行时须重新发现，逐项写明位置并保留登记。
+func TestS8LateResidueAfterPreview(t *testing.T) {
+	for _, kind := range []string{"rule", "entry", "index"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newExposureRig(t)
+			_, rb := r.apply(t, map[p.Host]p.ExposureLevel{p.Codex: p.Disabled, p.Claude: p.Disabled, p.Antigravity: p.Indexed})
+			exposureVerified(t, rb)
+			entry := entryOf(r, p.Antigravity)
+			index := filepath.Join(filepath.Dir(entry), "kitmesh-skill-index", "catalog.tsv")
+			rule := filepath.Join(r.x.Locations.Home, ".gemini", "GEMINI.md")
+			saved := map[string]string{"rule": read(t, rule), "index": read(t, index)}
+			_, rb = r.apply(t, map[p.Host]p.ExposureLevel{p.Antigravity: p.Disabled})
+			exposureVerified(t, rb)
+			if err := os.RemoveAll(string(r.x.Main.Root)); err != nil {
+				t.Fatal(err)
+			}
+			impact, err := r.projector.PreviewExposure(p.SelectionSet{Operation: p.ReleaseManaged, Items: []p.Selection{{ID: r.x.ID}}}, p.Catalog{}, r.records)
+			if err != nil || len(impact.Targets) != 0 {
+				t.Fatalf("应为零目标预览 %v %+v", err, impact)
+			}
+			late := map[string]string{"rule": rule, "entry": filepath.Join(entry, "SKILL.md"), "index": index}[kind]
+			testkit.Write(t, late, cmp.Or(saved[kind], "---\nname: demo\ndescription: 预览后出现\n---\n"))
+			registryFile := filepath.Join(r.x.Locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
+			before := read(t, registryFile)
+			scope := p.ExitScope{ID: r.x.ID, Claims: r.records.Claims, Release: true}
+			w := r.projector.Withdraw(scope)
+			if len(w.Failed) == 0 {
+				t.Fatalf("预览后出现的 %s 未被执行点发现 %+v", kind, w)
+			}
+			_, err = r.reg.Commit(registry.FinishExit(scope, w))
+			if err == nil || !strings.Contains(err.Error(), w.Failed[0].Path) {
+				t.Fatalf("残留时仍解除或未写明位置 %v", err)
+			}
+			if read(t, registryFile) != before || !present(late) {
+				t.Fatal("残留时改了登记或删了未确认的实物")
+			}
+		})
 	}
 }

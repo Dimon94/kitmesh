@@ -93,16 +93,37 @@ func (r *exposureRig) apply(t *testing.T, levels map[p.Host]p.ExposureLevel) (p.
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 启用档先提交再调和；停用逐宿主先撤回，再经 FinishExit 提交，撤回失败时登记不动。
 	var claims []p.Claim
+	var stops []p.InstallTarget
 	for _, target := range impact.Targets {
-		claims = append(claims, target.Claim)
+		if target.Claim.Level == p.Disabled {
+			stops = append(stops, target)
+		} else {
+			claims = append(claims, target.Claim)
+		}
 	}
 	if records, err := r.reg.Commit(registry.SetExposure(claims)); err == nil {
 		r.records = records
-	} else if !errors.Is(err, registry.ErrNoChange) {
+	} else if len(claims) > 0 && !errors.Is(err, registry.ErrNoChange) {
 		t.Fatal(err)
 	}
-	return impact, r.projector.Reconcile(impact, r.records)
+	rest := impact
+	rest.Targets = slices.DeleteFunc(slices.Clone(impact.Targets), func(t p.InstallTarget) bool { return t.Claim.Level == p.Disabled })
+	readbacks := r.projector.Reconcile(rest, r.records)
+	for _, target := range stops {
+		rb := p.Readback{Target: target, Entry: p.Verified}
+		i := slices.IndexFunc(r.records.Claims, func(c p.Claim) bool { return c.ID == target.Claim.ID && c.Host == target.Claim.Host })
+		stop := p.ExitScope{ID: target.Claim.ID, Claims: []p.Claim{r.records.Claims[i]}, Targets: []p.InstallTarget{target}}
+		w := r.projector.Withdraw(stop)
+		if records, err := r.reg.Commit(registry.FinishExit(stop, w)); err == nil {
+			r.records = records
+		} else if !errors.Is(err, registry.ErrNoChange) {
+			rb.Entry, rb.Issues = p.VerificationFailed, slices.Concat(w.Failed, []p.Issue{{Path: target.Path, Reason: err.Error()}})
+		}
+		readbacks = append(readbacks, rb)
+	}
+	return impact, readbacks
 }
 
 func entryOf(r *exposureRig, host p.Host) string {

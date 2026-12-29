@@ -69,7 +69,7 @@ func TestSetExposureS5S6(t *testing.T) {
 		message string
 	}{
 		{nil, "没有选中的宿主"},
-		{[]p.Claim{{ID: id(demo), Host: p.Claude, Level: p.Unselected}}, "不支持档位"},
+		{[]p.Claim{{ID: id(demo), Host: p.Claude, Level: p.Unselected}}, "未停用"},
 		{[]p.Claim{{ID: id(demo), Host: p.Claude, Level: p.Direct}, {ID: id(demo), Host: p.Claude, Level: p.Disabled}}, "重复出现"},
 		{[]p.Claim{{ID: id(filepath.Join(l.Home, "none")), Host: p.Claude, Level: p.Direct}}, "尚未接管"},
 		{[]p.Claim{{ID: id(demo), Host: p.Antigravity, Level: p.Disabled}}, "没有已有主张"},
@@ -84,7 +84,6 @@ func TestSetExposureS5S6(t *testing.T) {
 	checkOnlyRegistry(t, registryPath(l), raw)
 
 	got := commit(t, r, registry.SetExposure([]p.Claim{
-		{ID: id(demo), Host: p.Claude, Level: p.Disabled},
 		{ID: id(demo), Host: p.Codex, Level: p.ManualOnly},
 		{ID: id(demo), Host: p.Antigravity, Level: p.Direct},
 	}))
@@ -93,7 +92,7 @@ func TestSetExposureS5S6(t *testing.T) {
 		t.Fatalf("提交返回与重开不一致\n%+v\n%+v", got, reopened)
 	}
 	want := map[p.Host]p.Claim{
-		p.Claude:      {ID: id(demo), Host: p.Claude, Level: p.Disabled, PreviousLevel: p.Indexed},
+		p.Claude:      {ID: id(demo), Host: p.Claude, Level: p.Indexed},
 		p.Codex:       {ID: id(demo), Host: p.Codex, Level: p.ManualOnly},
 		p.Pi:          {ID: id(demo), Host: p.Pi, Level: p.Disabled, PreviousLevel: p.ManualOnly},
 		p.Antigravity: {ID: id(demo), Host: p.Antigravity, Level: p.Direct},
@@ -240,7 +239,9 @@ func TestFinishExitS7S9(t *testing.T) {
 	}
 	claude = p.Claim{ID: id(demo), Host: p.Claude, Level: p.Disabled, PreviousLevel: p.Indexed}
 
-	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(demo), Claims: []p.Claim{claude, codex, pi}, Release: true}, p.Withdrawal{}))
+	release := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude, codex, pi}, Release: true}
+	rejected(t, r, registry.FinishExit(release, p.Withdrawal{}), "撤回结果为空")
+	commit(t, r, registry.FinishExit(release, p.Withdrawal{Missing: []string{target}}))
 	got = reopen(t, l)
 	if len(claimsOf(got, demo)) != 0 || len(got.Managed) != 1 || got.Managed[0].ID != id(other) || len(got.Originals) != 2 ||
 		claimsOf(got, other)[p.Antigravity].Level != p.Indexed {
@@ -264,7 +265,7 @@ func TestFinishExitLostOriginalS8(t *testing.T) {
 	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}, Release: true}, p.Withdrawal{}), "仍有启用的宿主")
 	checkFile(t, registryPath(l), before)
 
-	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}}, p.Withdrawal{}))
+	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{enabled}}, p.Withdrawal{Missing: []string{"entry"}}))
 	disabled := p.Claim{ID: id(other), Host: p.Antigravity, Level: p.Disabled, PreviousLevel: p.Indexed}
 	target := filepath.Join(l.Home, ".gemini", "skills", "other")
 	before = disk(t, l)
@@ -272,9 +273,97 @@ func TestFinishExitLostOriginalS8(t *testing.T) {
 		p.Withdrawal{Missing: []string{target}}), "仍有待撤产物")
 	checkFile(t, registryPath(l), before)
 
-	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{disabled}, Release: true}, p.Withdrawal{}))
+	commit(t, r, registry.FinishExit(p.ExitScope{ID: id(other), Claims: []p.Claim{disabled}, Release: true}, p.Withdrawal{Missing: []string{target}}))
 	got := reopen(t, l)
 	if len(got.Managed) != 1 || len(claimsOf(got, other)) != 0 || len(got.Originals) != 2 {
 		t.Fatalf("失联解除后不符 %+v", got)
 	}
+}
+
+// S6：撤回未完成时，同批停用与改档整批拒绝，登记字节不变；重开仍是原档，之后可继续退出或放弃。
+func TestSetExposureS6DisableNeedsExit(t *testing.T) {
+	l, demo, other, raw := exposureHome(t)
+	target := filepath.Join(l.Home, ".claude", "skills", "demo")
+	claude := p.Claim{ID: id(demo), Host: p.Claude, Level: p.Indexed}
+	stop := p.ExitScope{ID: id(demo), Claims: []p.Claim{claude}, Targets: []p.InstallTarget{{Path: target}}}
+	r := registry.New(l)
+	before := load(t, r)
+	rejected(t, r, registry.FinishExit(stop, p.Withdrawal{NotRun: []string{target}}), "撤回未完成")
+	checkOnlyRegistry(t, registryPath(l), raw)
+	rejected(t, r, registry.SetExposure([]p.Claim{
+		{ID: id(demo), Host: p.Claude, Level: p.Disabled},
+		{ID: id(demo), Host: p.Codex, Level: p.Indexed},
+	}), "须先撤回")
+	checkOnlyRegistry(t, registryPath(l), raw)
+	if got := reopen(t, l); !reflect.DeepEqual(got.Claims, before.Claims) || claimsOf(got, other)[p.Antigravity].Level != p.Indexed {
+		t.Fatalf("被拒后重开不是原档 %+v", got.Claims)
+	}
+
+	commit(t, r, registry.FinishExit(stop, p.Withdrawal{Removed: []string{target}}))
+	commit(t, r, registry.SetExposure([]p.Claim{{ID: id(demo), Host: p.Codex, Level: p.Indexed}}))
+	c := claimsOf(reopen(t, l), demo)
+	if c[p.Claude].Level != p.Disabled || c[p.Claude].PreviousLevel != p.Indexed || c[p.Codex].Level != p.Indexed || c[p.Pi].PreviousLevel != p.ManualOnly {
+		t.Fatalf("继续退出后不符 %+v", c)
+	}
+}
+
+// S5：停用后以未选档恢复上次启用档，缺旧档则按需；未停用的槽不接受恢复。
+func TestSetExposureS5Restore(t *testing.T) {
+	l, demo, other, _ := exposureHome(t)
+	r := registry.New(l)
+	load(t, r)
+	for _, c := range []p.Claim{
+		{ID: id(demo), Host: p.Claude, Level: p.ManualOnly},
+		{ID: id(demo), Host: p.Codex, Level: p.Indexed},
+		{ID: id(other), Host: p.Antigravity, Level: p.Direct},
+	} {
+		commit(t, r, registry.SetExposure([]p.Claim{c}))
+		commit(t, r, registry.FinishExit(p.ExitScope{ID: c.ID, Claims: []p.Claim{c}}, p.Withdrawal{Missing: []string{"entry"}}))
+	}
+	commit(t, r, registry.SetExposure([]p.Claim{
+		{ID: id(demo), Host: p.Claude}, {ID: id(demo), Host: p.Codex}, {ID: id(demo), Host: p.Pi}, {ID: id(other), Host: p.Antigravity},
+	}))
+	got := reopen(t, l)
+	want := map[p.Host]p.ExposureLevel{p.Claude: p.ManualOnly, p.Codex: p.Indexed, p.Pi: p.ManualOnly}
+	for host, c := range claimsOf(got, demo) {
+		if c.Level != want[host] || c.PreviousLevel != "" {
+			t.Fatalf("%s 未恢复上次启用档 %+v", host, c)
+		}
+	}
+	if c := claimsOf(got, other)[p.Antigravity]; c.Level != p.Direct {
+		t.Fatalf("Antigravity 未恢复 %+v", c)
+	}
+
+	raw := strings.Replace(disk(t, l), `"exposureLevel":"manualOnly"`, `"exposureLevel":"disabled"`, 1)
+	testkit.Write(t, registryPath(l), raw)
+	r = registry.New(l)
+	load(t, r)
+	rejected(t, r, registry.SetExposure([]p.Claim{{ID: id(demo), Host: p.Codex}}), "未停用")
+	checkOnlyRegistry(t, registryPath(l), raw)
+	commit(t, r, registry.SetExposure([]p.Claim{{ID: id(demo), Host: p.Claude}}))
+	if c := claimsOf(reopen(t, l), demo)[p.Claude]; c.Level != p.Indexed {
+		t.Fatalf("缺旧档应恢复为按需 %+v", c)
+	}
+}
+
+// S8：待交接时不能解除。
+func TestFinishExitHandoffS8(t *testing.T) {
+	l, demo, _, raw := exposureHome(t)
+	handoff := fmt.Sprintf(`"directorySlug":"demo","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"original","stoppedAt":"2026-09-01T01:02:03Z"}`, filepath.Join(l.Home, "entry"))
+	raw = strings.Replace(raw, `"directorySlug":"demo"`, handoff, 1)
+	testkit.Write(t, registryPath(l), raw)
+	r := registry.New(l)
+	before := load(t, r)
+	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(demo), Claims: claimSlice(before, demo), Release: true}, p.Withdrawal{Missing: []string{"entry"}}), "待交接")
+	checkOnlyRegistry(t, registryPath(l), raw)
+}
+
+func claimSlice(records p.Records, dir string) []p.Claim {
+	var out []p.Claim
+	for _, c := range records.Claims {
+		if c.ID == id(dir) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

@@ -118,6 +118,14 @@ type Claim struct {
 	Level, PreviousLevel ExposureLevel
 }
 
+// Restored 给出停用槽再启用时的档位：上次启用档，缺旧档则按需。
+func (c Claim) Restored() ExposureLevel {
+	if c.PreviousLevel == Unselected {
+		return Indexed
+	}
+	return c.PreviousLevel
+}
+
 type ProjectClaim struct {
 	Path  CanonicalPath
 	Host  Host

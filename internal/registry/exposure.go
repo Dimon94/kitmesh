@@ -29,8 +29,9 @@ type exposureChange struct {
 	withdrawal p.Withdrawal
 }
 
-// SetExposure 只改已接管技能的所选宿主槽。停用保存上次启用档，启用时清除 previousLevel。
-// 调用方传入的 PreviousLevel 不生效，由 Registry 按原登记推导。
+// SetExposure 只改已接管技能的所选宿主槽，启用时清除 previousLevel。
+// 停用须先撤回宿主入口，只经 FinishExit 提交；本入口遇到任一停用槽整批拒绝。
+// 停用槽传 Unselected 表示恢复，按 Claim.Restored 取上次启用档。调用方传入的 PreviousLevel 不生效。
 func SetExposure(items []p.Claim) Change {
 	return Change{exposure: &exposureChange{claims: append([]p.Claim{}, items...)}}
 }
@@ -62,7 +63,7 @@ func (d *document) expose(e exposureChange) (int, error) {
 	case e.exit != nil:
 		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots)
 	case e.claims != nil:
-		changed, err = s.setClaims(e.claims)
+		changed, err = s.setClaims(e.claims, false)
 	case e.projects != nil:
 		changed, err = s.setProjects(e.projects)
 	case e.host != "" || e.mode != "":
@@ -109,7 +110,8 @@ func (s *installRecords) putClaim(i int, c visibilityClaim) error {
 	return nil
 }
 
-func (s *installRecords) setClaims(items []p.Claim) (bool, error) {
+// exit 只由 FinishExit 置真：撤回已核实后才允许把启用槽改为停用。
+func (s *installRecords) setClaims(items []p.Claim, exit bool) (bool, error) {
 	if len(items) == 0 {
 		return false, errors.New("没有选中的宿主。请选择要调整的技能和宿主。")
 	}
@@ -121,7 +123,7 @@ func (s *installRecords) setClaims(items []p.Claim) (bool, error) {
 		switch {
 		case seen[slot]:
 			return false, fmt.Errorf("%s 的 %s 重复出现在本批选择中。请重新选择。", item.ID.Source, item.Host)
-		case !validHost(item.Host) || !slices.Contains(support.Levels, item.Level):
+		case !validHost(item.Host) || item.Level != p.Unselected && !slices.Contains(support.Levels, item.Level):
 			return false, fmt.Errorf("%s 不支持档位 %q。请重新选择。", item.Host, item.Level)
 		}
 		seen[slot] = true
@@ -132,7 +134,15 @@ func (s *installRecords) setClaims(items []p.Claim) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if item.Level == p.Unselected {
+			if i < 0 || c.Level != p.Disabled {
+				return false, fmt.Errorf("%s 在 %s 未停用，无法恢复上次档位。请选择具体档位。", item.ID.Source, item.Host)
+			}
+			item.Level = p.Claim{PreviousLevel: c.previous()}.Restored()
+		}
 		switch {
+		case !exit && item.Level == p.Disabled && i >= 0 && c.Level != p.Disabled:
+			return false, fmt.Errorf("停用 %s 在 %s 须先撤回宿主入口。本批未保存，请经退出确认停用。", item.ID.Source, item.Host)
 		case i < 0 && item.Level == p.Disabled:
 			return false, fmt.Errorf("%s 在 %s 没有已有主张，无法停用。请重新读取后选择。", item.ID.Source, item.Host)
 		case i < 0:
@@ -264,7 +274,11 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		return false, fmt.Errorf("%s 是项目范围。请在项目设置中调整。", scope.Scope.Workspace)
 	}
 	if len(w.Failed)+len(w.NotRun) > 0 {
-		return false, fmt.Errorf("%s 的撤回未完成，%d 项失败、%d 项未执行。登记保持原状，请重查后重新选择。", id.Source, len(w.Failed), len(w.NotRun))
+		var first string
+		if len(w.Failed) > 0 {
+			first = fmt.Sprintf("首项：%s（%s）。", w.Failed[0].Path, w.Failed[0].Reason)
+		}
+		return false, fmt.Errorf("%s 的撤回未完成，%d 项失败、%d 项未执行。%s登记保持原状，请重查后重新选择。", id.Source, len(w.Failed), len(w.NotRun), first)
 	}
 	done := slices.Concat(w.Removed, w.Missing)
 	for _, target := range scope.Targets {
@@ -304,15 +318,20 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		approved[slot] = true
 		disabled = disabled && c.Level == p.Disabled
 	}
+	// 零值不表示撤回已执行：至少要有一项按实物核实的移除或缺失。
+	empty := len(w.Removed)+len(w.Missing) == 0
 	if !scope.Release {
-		if len(approved) == 0 {
+		switch {
+		case len(approved) == 0:
 			return false, errors.New("没有选中要停用的宿主。请重新预览后确认。")
+		case empty:
+			return false, fmt.Errorf("%s 的撤回结果为空，未核实宿主入口。请重查后重新选择。", id.Source)
 		}
 		claims := slices.Clone(scope.Claims)
 		for i := range claims {
 			claims[i].Level = p.Disabled
 		}
-		return s.setClaims(claims)
+		return s.setClaims(claims, true)
 	}
 	switch {
 	case len(approved) != len(owned):
@@ -326,6 +345,9 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		}
 	} else if err != nil {
 		return false, fmt.Errorf("无法核实原件 %s。请检查权限后重新预览。%w", managed.CheckoutRoot, err)
+	}
+	if empty {
+		return false, fmt.Errorf("%s 的撤回结果为空，未核实宿主入口。请重查后重新选择。", id.Source)
 	}
 	for _, i := range slices.Backward(owned) {
 		s.claims = slices.Delete(s.claims, i, i+1)
@@ -381,4 +403,11 @@ func lostRelease(root p.CanonicalPath, claims int, disabled bool, targets int, r
 		return fmt.Errorf("原件 %s 已失联，登记锚点不唯一。请核对原件登记后重新选择。", root)
 	}
 	return nil
+}
+
+func (c visibilityClaim) previous() p.ExposureLevel {
+	if c.Previous == nil {
+		return p.Unselected
+	}
+	return *c.Previous
 }

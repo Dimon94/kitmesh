@@ -208,47 +208,53 @@ func (x *exposureRun) previewRelease(impact *p.Impact, item p.Selection, records
 		if c.ID != item.ID {
 			continue
 		}
-		root := x.s.hostRoot(c.Host)
-		profile := p.Profile{Host: c.Host, Root: root}
-		if c.Host == p.Antigravity {
-			profile.RulePath = filepath.Join(x.s.locations.Home, ".gemini/GEMINI.md")
-		}
-		t := choice(c, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
-		files, err := removeEntry(t, false)
-		if err != nil {
-			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: issue(t.Path, err)})
-			continue
-		}
-		disk, err := x.s.readIndex(t)
-		if err != nil {
-			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: issue(t.IndexPath, err)})
-			continue
-		}
-		row := filepath.Join(t.Path, "SKILL.md")
-		_, hasRow := disk.rows[row]
-		hasRule := false
-		// 规则按宿主判定：本技能撤后该宿主再无按需消费者时，残留规则须一并撤回，不看本条现档位。
-		others := slices.ContainsFunc(indexed(records, c.Host), func(m p.ManagedSkill) bool { return m.ID != item.ID })
-		if profile.RulePath != "" && !others {
-			on := c
-			on.Level = p.Indexed
-			ruled := choice(on, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
-			t.RulePath, t.Guidance, t.Undo = ruled.RulePath, ruled.Guidance, ruled.Undo
-			if _, hasRule, err = ruleRead(t.RulePath, t.Guidance); err != nil {
-				// 规则不明也列为目标，使失联原件不能只去登记。
-				t.Work.RuleIssue = new(issue(t.RulePath, err))
-				hasRule = true
-			}
-		}
-		if len(files) == 0 && !hasRow && !hasRule {
+		t, residue, err := x.s.releaseTarget(c, o, m, records)
+		switch {
+		case err != nil:
+			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: *err})
+		case !residue:
 			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: p.Issue{Path: t.Path, Reason: "入口、索引行与规则均已确认缺失，无需撤回。"}})
-			continue
+		default:
+			impact.Targets = append(impact.Targets, t)
 		}
-		t.Work.EntryFiles = files
-		t.Work.AddIndexRow = hasRow
-		t.Work.AppendRule = hasRule
-		impact.Targets = append(impact.Targets, t)
 	}
+}
+
+// releaseTarget 按实物核对一个主张撤下后的残留：入口文件、索引行，以及末位按需消费者撤后的规则。
+// 预览与 Withdraw 的执行点共用此核对，后者据此发现预览之后才出现的残留。
+func (s *Projection) releaseTarget(c p.Claim, o p.Original, m p.ManagedSkill, records p.Records) (p.InstallTarget, bool, *p.Issue) {
+	profile := p.Profile{Host: c.Host, Root: s.hostRoot(c.Host)}
+	if c.Host == p.Antigravity {
+		profile.RulePath = filepath.Join(s.locations.Home, ".gemini/GEMINI.md")
+	}
+	t := choice(c, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
+	files, err := removeEntry(t, false)
+	if err != nil {
+		return t, true, new(issue(t.Path, err))
+	}
+	disk, err := s.readIndex(t)
+	if err != nil {
+		return t, true, new(issue(t.IndexPath, err))
+	}
+	_, hasRow := disk.rows[filepath.Join(t.Path, "SKILL.md")]
+	hasRule := false
+	// 规则按宿主判定：本技能撤后该宿主再无按需消费者时，残留规则须一并撤回，不看本条现档位。
+	others := slices.ContainsFunc(indexed(records, c.Host), func(o p.ManagedSkill) bool { return o.ID != m.ID })
+	if profile.RulePath != "" && !others {
+		on := c
+		on.Level = p.Indexed
+		ruled := choice(on, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
+		t.RulePath, t.Guidance, t.Undo = ruled.RulePath, ruled.Guidance, ruled.Undo
+		if _, hasRule, err = ruleRead(t.RulePath, t.Guidance); err != nil {
+			// 规则不明也列为目标，使失联原件不能只去登记。
+			t.Work.RuleIssue = new(issue(t.RulePath, err))
+			hasRule = true
+		}
+	}
+	t.Work.EntryFiles = files
+	t.Work.AddIndexRow = hasRow
+	t.Work.AppendRule = hasRule
+	return t, len(files) > 0 || hasRow || hasRule, nil
 }
 
 type entryPlan struct {
@@ -738,5 +744,40 @@ func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
 			}
 		}
 	}
+	if len(w.Failed)+len(w.NotRun) == 0 {
+		s.recheck(&w, approved, after)
+	}
 	return w
+}
+
+// recheck 在退出执行点按撤后主张重新核对所选宿主的残留，不沿用预览。
+// 未列入确认范围的入口、索引行或规则，或核对失败，都记为失败并写明位置与原因；只读，不补撤。
+func (s *Projection) recheck(w *p.Withdrawal, approved p.ExitScope, after p.Records) {
+	m, owned := managed(after, approved.ID)
+	if !owned {
+		w.Failed = append(w.Failed, p.Issue{Path: string(approved.ID.Source), Reason: "该技能未接管或已解除。请重新预览后确认。"})
+		return
+	}
+	o, found := originalIn(after, m)
+	if !found {
+		o = p.Original{RegisteredRoot: p.RegisteredRoot{Path: p.CanonicalPath(filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir)))}}
+	}
+	for _, c := range after.Claims {
+		if c.ID != approved.ID || !slices.ContainsFunc(approved.Claims, func(a p.Claim) bool { return a.Host == c.Host }) {
+			continue
+		}
+		t, residue, issue := s.releaseTarget(c, o, m, after)
+		switch {
+		case issue != nil:
+			w.Failed = append(w.Failed, *issue)
+		case t.Work.AppendRule:
+			w.Failed = append(w.Failed, p.Issue{Path: t.RulePath, Reason: "撤回后规则仍在，未列入本次确认。请重新预览后确认。"})
+		case t.Work.AddIndexRow:
+			w.Failed = append(w.Failed, p.Issue{Path: t.IndexPath, Reason: "撤回后索引行仍在，未列入本次确认。请重新预览后确认。"})
+		case residue:
+			w.Failed = append(w.Failed, p.Issue{Path: t.Path, Reason: "撤回后入口仍在，未列入本次确认。请重新预览后确认。"})
+		case !slices.Contains(w.Removed, t.Path) && !slices.Contains(w.Missing, t.Path):
+			w.Missing = append(w.Missing, t.Path)
+		}
+	}
 }

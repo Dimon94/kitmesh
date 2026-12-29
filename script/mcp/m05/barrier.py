@@ -12,7 +12,7 @@
 `early` 名额未释放就补位；`reconnect` 同 ID 新连接；`after-cancel` 取消后启动；
 `queued-start` 应排队的项被启动；`late` 旧轮事件写入；`duplicate` 同项多行；
 `unreleased-row` 释放前写行；`outcome` 行结果不符；`done` 完成次数不为一；
-`done-early` 未全部释放就完成。
+`starts` 启动集合不符；`row-before-start` 未启动就写行；`done-early` 未全部写行或释放就完成。
 """
 
 from dataclasses import dataclass
@@ -135,7 +135,15 @@ def judge_schedule(log, round: int, expected: dict[str, str], queued=frozenset()
         found.add("reconnect")
     if any(e.kind == "start" for e in log[cancelled:]):
         found.add("after-cancel")
-    if queued & {e.item for e in starts}:
+    started = set()
+    for e in log:
+        if e.kind == "start":
+            started.add(e.item)
+        elif e.kind == "row" and e.round == round and e.item not in queued and e.item not in started:
+            found.add("row-before-start")
+    if started != expected.keys() - queued:
+        found.add("starts")
+    if queued & started:
         found.add("queued-start")
     if any(e.round != round for e in rows):
         found.add("late")
@@ -149,6 +157,6 @@ def judge_schedule(log, round: int, expected: dict[str, str], queued=frozenset()
     done = [e for e in log if e.kind == "done"]
     if len(done) != 1:
         found.add("done")
-    if any(not e.released for e in done):
+    if any(not e.released for e in done) or (done and log[-1].kind != "done"):
         found.add("done-early")
     return tuple(sorted(found))

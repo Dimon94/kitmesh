@@ -46,6 +46,9 @@ func TestM05Child(t *testing.T) {
 	out, toolName := args[len(args)-2], args[len(args)-1]
 	grandchild := exec.Command(os.Args[0], "-test.run=^TestM05Child$")
 	grandchild.Env = append(os.Environ(), "M05_MODE=sleep")
+	if mode == "detach" {
+		detach(grandchild)
+	}
 	if err := grandchild.Start(); err != nil {
 		os.Exit(5)
 	}

@@ -104,6 +104,9 @@ func dialStdio(step, owner context.Context, cancel context.CancelFunc, link defi
 }
 
 func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stop := context.AfterFunc(ctx, w.cancel)
 	defer stop()
 	if err := json.NewEncoder(w.input).Encode(req); err != nil {
@@ -115,10 +118,13 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	return awaitResponse(func() ([]byte, error) { return w.output.ReadBytes('\n') }, req.ID)
 }
 
-// close 依次释放标准输入、进程树和独占目录。目录只在进程树确认退出后删除。
+// 在关闭标准输入前捕获后代，避免对端收到 EOF 退出后丢失父子关系。
 func (w *stdioWire) close() []release {
 	var releases []release
 	if w.process != nil {
+		if w.tree != nil {
+			w.tree.kill()
+		}
 		go func() {
 			// 退出码只说明直接子进程结束，进程树是否归零由 tree.gone 判定。
 			_ = w.process.Wait()
@@ -138,7 +144,7 @@ func (w *stdioWire) close() []release {
 	}})
 }
 
-// reap 终止并确认进程树。直接子进程 Wait 返回且作业或进程组无成员后才算释放。
+// reap 终止并确认进程树。直接子进程 Wait 返回且后代全部退出后才算释放。
 func (w *stdioWire) reap() bool {
 	if w.tree != nil {
 		w.tree.kill()

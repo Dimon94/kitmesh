@@ -15,7 +15,7 @@ from threading import Event, Thread
 import time
 import unittest
 
-from barrier import LIMIT, Harness, judge_schedule
+from barrier import LIMIT, Entry, Harness, judge_schedule
 
 ROUND = 2
 
@@ -149,6 +149,16 @@ def run(items, faults=frozenset(), held=(), during=None):
 
 
 class BarrierCheck(unittest.TestCase):
+    def test_s5_start_row_done_order(self):
+        starts = [Entry("start", i) for i in SIX]
+        rows = [Entry("row", i, round=ROUND, outcome=o) for i, o in EXPECTED_SIX.items()]
+        done = [Entry("done")]
+        for log, violation in ((rows + done, "starts"), (starts[1:] + rows + done, "starts"),
+                               (rows + starts + done, "row-before-start"),
+                               (done + starts + rows, "done-early")):
+            with self.subTest(violation=violation):
+                self.assertIn(violation, judge_schedule(log, ROUND, EXPECTED_SIX))
+
     def test_s5_peak_three_backfills_one_by_one_out_of_order(self):
         held = [(i, "handshake") for i in SIX]
 

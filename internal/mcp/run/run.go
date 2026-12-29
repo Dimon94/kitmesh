@@ -73,7 +73,7 @@ type Run struct {
 	read     func() (mcp.Snapshot, error)
 	open     Open
 	lookup   func(string) (string, bool)
-	starting bool
+	starting *pendingStart
 	round    uint64
 	order    []string
 	rows     map[string]Row
@@ -82,6 +82,12 @@ type Run struct {
 	occupied int
 	stopped  bool
 	done     chan struct{}
+}
+
+type pendingStart struct {
+	shown    Selection
+	rejected error
+	synced   bool
 }
 
 // task 是本轮一项的回收身份。hidden 表示定义已变或移除，只保留资源回收，不再写行。
@@ -104,21 +110,25 @@ func New(read func() (mcp.Snapshot, error), open Open, lookup func(string) (stri
 	return &Run{read: read, open: open, lookup: lookup, rows: map[string]Row{}, tasks: map[string]*task{}, done: done}
 }
 
-// Start 在清旧结果、查变量、派发前重读资源库。读失败或范围变化都零入队且不重试。
+// Start 重读期间仍接收取消和失效。取消返回 context.Canceled，失效要求重选，均不派发。
 func (r *Run) Start(shown Selection) error {
 	r.mu.Lock()
-	if r.starting || !finished(r.done) {
+	if r.starting != nil || !finished(r.done) {
 		r.mu.Unlock()
 		return ErrBusy
 	}
-	r.starting = true
+	pending := &pendingStart{shown: shown}
+	r.starting = pending
 	r.mu.Unlock()
 
 	snapshot, err := r.read()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.starting = false
+	r.starting = nil
+	if pending.rejected != nil {
+		return pending.rejected
+	}
 	if err != nil {
 		return ErrUnreadable
 	}
@@ -126,7 +136,9 @@ func (r *Run) Start(shown Selection) error {
 	if err != nil {
 		return err
 	}
-	r.sync(snapshot.Entries)
+	if !pending.synced {
+		r.sync(snapshot.Entries)
+	}
 	r.round++
 	r.done = make(chan struct{})
 	r.stopped = false
@@ -175,6 +187,10 @@ func same(e mcp.Entry, t Target) bool {
 func (r *Run) Sync(entries []mcp.Entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if p := r.starting; p != nil && p.rejected == nil {
+		p.synced = true
+		_, p.rejected = scope(p.shown, entries)
+	}
 	r.sync(entries)
 	r.dispatch()
 }
@@ -264,6 +280,11 @@ func (r *Run) settled(t *task, result Row) {
 		result = Row{Target: t.target, Phase: Canceled}
 	}
 	t.result = result
+	r.cleaning(t)
+}
+
+// cleaning 同时处理首次清理和受阻后的重新检查（T16）。
+func (r *Run) cleaning(t *task) {
 	t.phase = Cleaning
 	r.show(t)
 }
@@ -292,6 +313,9 @@ func (r *Run) release(t *task) {
 	if t.released {
 		return
 	}
+	if t.phase == Blocked {
+		r.cleaning(t)
+	}
 	t.released = true
 	t.phase = t.result.Phase
 	r.show(t)
@@ -308,12 +332,19 @@ func (r *Run) CheckRelease(id string) error {
 		return ErrNotBlocked
 	}
 	c := t.cleanup
+	r.cleaning(t)
 	r.mu.Unlock()
-	if err := c.Check(); err != nil {
-		return err
-	}
+	err := c.Check()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if t.released {
+		return nil
+	}
+	if err != nil {
+		t.phase = Blocked
+		r.show(t)
+		return err
+	}
 	r.release(t)
 	return nil
 }
@@ -322,6 +353,9 @@ func (r *Run) CheckRelease(id string) error {
 func (r *Run) Cancel() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if p := r.starting; p != nil && p.rejected == nil {
+		p.rejected = context.Canceled
+	}
 	if finished(r.done) {
 		return
 	}

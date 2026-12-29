@@ -156,6 +156,7 @@ class Endpoint:
         self.sent: list[tuple[str, str | None]] = []
         self.connections = 0
         self.pids: set[str] = set()
+        self.stdio_pid = None
         self.outgoing: Queue = Queue()
         self.stream_open = False
         self.listener = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self))
@@ -228,8 +229,18 @@ class Endpoint:
             if self.observed and not self.observed[-1].failure:
                 self.record(Stage.RELEASE)
 
-    def released(self, headers, pid=None):
+    def matches_stdio(self, headers):
+        pid = headers.get("X-Peer-Pid", "")
+        self.pids.add(pid)
+        if self.stdio_pid is None:
+            self.stdio_pid = pid
+        return pid.isdecimal() and pid == self.stdio_pid
+
+    def released(self, headers):
         with self.lock:
+            if self.sample.protocol == "stdio" and not self.matches_stdio(headers):
+                self.record(Stage.RELEASE, failure="mismatch")
+                return 409
             if self.sample.protocol == "http":
                 self.sent.append(("DELETE", None))
                 if headers.get("Mcp-Session-Id") != self.connection:
@@ -244,6 +255,11 @@ class Endpoint:
             method = request.get("method")
             params = request.get("params") or {}
             self.sent.append((method, params.get("cursor")))
+            if sample.protocol == "stdio" and not self.matches_stdio(headers):
+                self.record(Stage.LIST if method == "tools/list" else Stage.PROTOCOL, failure="mismatch")
+                if "id" not in request:
+                    return 202, None
+                return 200, dict(jsonrpc="2.0", id=request["id"], error=dict(code=-32600, message="进程不匹配"))
             if method == "tools/call":
                 self.record(Stage.CALL)
                 return 200, dict(jsonrpc="2.0", id=request.get("id"), error=dict(code=-32601, message="列举测试不接受调用"))
@@ -367,14 +383,11 @@ def handler_for(endpoint: Endpoint):
             protocol = endpoint.sample.protocol
             path = urlsplit(self.path)
             raw = self.rfile.read(int(self.headers["Content-Length"]))
-            if protocol == "stdio":
-                with endpoint.lock:
-                    endpoint.pids.add(self.headers.get("X-Peer-Pid", ""))
-                if path.path == "/stdio-eof":
-                    endpoint.released(self.headers)
-                    self.send_response(202)
-                    self.end_headers()
-                    return
+            if protocol == "stdio" and path.path == "/stdio-eof":
+                status = endpoint.released(self.headers)
+                self.send_response(202 if status == 200 else status)
+                self.end_headers()
+                return
             if path.path != {"sse": "/inbox", "http": "/mcp", "stdio": "/stdio"}[protocol]:
                 self.send_error(404)
                 return

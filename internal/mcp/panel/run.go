@@ -11,13 +11,14 @@ import (
 // Open 组装面板与它独占的本轮测试。Run.Start 经同一面板的 Reload 读取资源库；
 // 变量只在用户开始后、本项执行时从进程环境查询。
 func Open(library mcp.Library) (mcp.Panel, *run.Run) {
-	p := panel{library: library}
-	p.run = run.New(p.Reload, transport.Open, os.LookupEnv)
-	return p, p.run
+	// Start 自己在锁内提交读回，避免旧快照经 Sync 抢先覆盖期间的更新。
+	reader := panel{library: library}
+	r := run.New(reader.Reload, transport.Open, os.LookupEnv)
+	return panel{library: library, run: r}, r
 }
 
 func (p panel) synced(s mcp.Snapshot, err error) (mcp.Snapshot, error) {
-	if err == nil {
+	if err == nil && p.run != nil {
 		p.run.Sync(s.Entries)
 	}
 	return s, err

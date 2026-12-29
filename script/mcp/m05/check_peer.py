@@ -219,6 +219,23 @@ class PeerCheck(unittest.TestCase):
             settle(endpoint)
             return judge_list(SAMPLES[name], endpoint)
 
+    def test_s1_split_stdio(self):
+        for split in ("notification", "eof"):
+            with self.subTest(split=split), running("stdio-round-1") as endpoint:
+                a, b = StdioClient(endpoint), StdioClient(endpoint)
+                try:
+                    a.send(request("initialize", 1, dict(protocolVersion="2025-11-25", capabilities={})))
+                    client = b if split == "notification" else a
+                    client.send(request("notifications/initialized"))
+                    client.send(request("tools/list", 2))
+                    b.release()
+                    self.assertIsNone(a.process.poll())
+                    self.assertEqual(judge_list(endpoint.sample, endpoint).failure, "mismatch")
+                finally:
+                    a.release()
+                    a.process.stdout.close()
+                    b.process.stdout.close()
+
     def test_s1_two_stdio_rounds_change_tools_and_process(self):
         seen = {}
         for name in ("stdio-round-1", "stdio-round-2"):

@@ -22,6 +22,79 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func TestInheritedOutput(t *testing.T) {
+	if leader := os.Getenv("KITMESH_PIPE_LEADER"); leader != "" {
+		// 脱离原组，确保取消时只能靠管道兜底结束等待。
+		if err := syscall.Setpgid(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		for strconv.Itoa(os.Getppid()) == leader {
+			time.Sleep(time.Millisecond)
+		}
+		gate := os.NewFile(3, "gate")
+		fmt.Fprintln(gate, "ready")
+		if _, err := gate.Read(make([]byte, 1)); err == nil {
+			fmt.Println("tail")
+		}
+		os.Exit(0)
+	}
+
+	dir := t.TempDir()
+	script(t, dir, "git", `echo head
+KITMESH_PIPE_LEADER=$$ "$1" -test.run=^TestInheritedOutput$ &
+exit 0`)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, name := range []string{"complete", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			syscall.CloseOnExec(pair[0])
+			syscall.CloseOnExec(pair[1])
+			gate := os.NewFile(uintptr(pair[0]), "gate")
+			defer gate.Close()
+			child := os.NewFile(uintptr(pair[1]), "child")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := git.CommandContext(ctx, os.Args[0])
+			cmd.ExtraFiles = []*os.File{child}
+			var out []byte
+			done := make(chan struct{})
+			go func() {
+				out, err = cmd.Output()
+				child.Close()
+				close(done)
+			}()
+			var ready string
+			if _, err := fmt.Fscanln(gate, &ready); err != nil || ready != "ready" {
+				t.Fatal("未观察到组长退出", err)
+			}
+			// 两条路径都在组长退出超过一秒后才放行或取消。
+			time.Sleep(1300 * time.Millisecond)
+			if name == "complete" {
+				if _, err := gate.Write([]byte{1}); err != nil {
+					t.Fatal(err)
+				}
+				<-done
+				if err != nil || string(out) != "head\ntail\n" {
+					t.Fatalf("输出 %q，返回 %v", out, err)
+				}
+				return
+			}
+			cancel()
+			select {
+			case <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("等待管道时取消返回 %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("取消后仍在等待管道")
+			}
+		})
+	}
+}
+
 func TestCancelDuringSpawn(t *testing.T) {
 	// 用重新入组固定 fork 窗口：首轮信号看不到孙进程，组长退出后它才带着管道入组。
 	if os.Getenv("KITMESH_LATE_CHILD") == "1" {

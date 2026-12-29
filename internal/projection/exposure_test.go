@@ -130,7 +130,7 @@ func mtimes(t *testing.T, home string) map[string]time.Time {
 	return out
 }
 
-func allVerified(t *testing.T, readbacks []p.Readback) {
+func exposureVerified(t *testing.T, readbacks []p.Readback) {
 	t.Helper()
 	for _, rb := range readbacks {
 		if len(rb.Issues) != 0 || rb.Entry != p.Verified || rb.Index == p.VerificationFailed || rb.Rule == p.VerificationFailed {
@@ -146,7 +146,7 @@ func TestS5S12S14ReconcileLevels(t *testing.T) {
 	if len(impact.Targets) != 3 || len(impact.Skipped) != 0 {
 		t.Fatalf("影响不符 %+v", impact)
 	}
-	allVerified(t, readbacks)
+	exposureVerified(t, readbacks)
 
 	codex, claude, gemini := entryOf(r, p.Codex), entryOf(r, p.Claude), entryOf(r, p.Antigravity)
 	if present(filepath.Join(codex, "agents", "openai.yaml")) {
@@ -178,7 +178,7 @@ func TestS5S12S14ReconcileLevels(t *testing.T) {
 
 	before := mtimes(t, r.x.Locations.Home)
 	again, readbacks := r.apply(t, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Claude: p.ManualOnly, p.Antigravity: p.Indexed})
-	allVerified(t, readbacks)
+	exposureVerified(t, readbacks)
 	for _, target := range again.Targets {
 		if len(target.Work.EntryFiles) != 0 || target.Work.AddIndexRow || target.Work.AppendRule {
 			t.Fatalf("重跑仍有待写 %+v", target.Work)
@@ -193,7 +193,7 @@ func TestS5S12S14ReconcileLevels(t *testing.T) {
 
 	// S14：切回按需，Claude Code 按 CLI 生成可查询索引，Codex 仍为常驻。
 	_, readbacks = r.apply(t, map[p.Host]p.ExposureLevel{p.Claude: p.Indexed})
-	allVerified(t, readbacks)
+	exposureVerified(t, readbacks)
 	search := exec.Command("./search", "demo")
 	search.Dir = filepath.Join(filepath.Dir(claude), "kitmesh-skill-index")
 	if out, err := search.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != filepath.Join(claude, "SKILL.md") {
@@ -280,7 +280,7 @@ func TestS7S9DisableAndRelease(t *testing.T) {
 	if len(impact.Targets) != 1 || len(impact.Targets[0].Work.EntryFiles) == 0 {
 		t.Fatalf("停用未列出待删 %+v", impact)
 	}
-	allVerified(t, readbacks)
+	exposureVerified(t, readbacks)
 	if present(entryOf(r, p.Codex)) || present(filepath.Join(r.x.Locations.Home, ".codex", "skills", "kitmesh-skill-index")) {
 		t.Fatal("停用未撤回入口或索引")
 	}

@@ -1,7 +1,10 @@
 package panel_test
 
 import (
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,4 +228,109 @@ func TestRoutePanelDirect(t *testing.T) {
 	u.click("编辑 sample")
 	u.toggle("单项直连 sample", false)
 	check(false)
+}
+
+func TestRouteConfirmedDisconnect(t *testing.T) {
+	for _, tamper := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unrelated", true: "changedEndpoint"}[tamper], func(t *testing.T) {
+			u := newRouteUI(t, false)
+			path := filepath.Join(u.loc.Home, ".claude.json")
+			testkit.Write(t, path, `{"numStartups":1}`)
+			u.click("管理路由")
+			u.toggle("接入 Claude Code", true)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := strings.Replace(string(raw), `"numStartups":1`, `"numStartups":2`, 1)
+			if tamper {
+				changed = strings.Replace(changed, u.addr, "127.0.0.1:1", 1)
+			}
+			testkit.Write(t, path, changed)
+			u.ctrl.Reload()
+			waitText(t, u.view, "Claude Code 待核实")
+			u.click("按当前文件断开 Claude Code")
+			if b, _ := os.ReadFile(path); string(b) != changed {
+				t.Fatal("确认前改写了文件")
+			}
+			u.click("确认断开 Claude Code")
+			if tamper {
+				waitText(t, u.view, "受管入口已更改或缺失")
+				if b, _ := os.ReadFile(path); string(b) != changed || len(u.read().Route.Connected) != 1 {
+					t.Fatal("绕过了入口归属核对")
+				}
+				return
+			}
+			waitFor(t, u.view, func() bool { return !u.view.HasText("Claude Code 待核实") })
+			b, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(b), `"numStartups":2`) || strings.Contains(string(b), u.addr) || len(u.read().Route.Connected) != 0 {
+				t.Fatal("断开后文件或登记不符", string(b))
+			}
+			u.toggle("管理共享路由开关", false)
+			if u.read().Route.On {
+				t.Fatal("总路由没有关闭")
+			}
+		})
+	}
+}
+
+func TestRouteShutdownCancelsPreload(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+		}
+	}))
+	defer upstream.Close()
+	u := newRouteUI(t, false)
+	_, err := u.lib.Save(mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.FormInput{Name: "blocked", Type: "http", URL: upstream.URL}, Assigned: map[personal.Host]struct{}{personal.Claude: {}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.ctrl.Reload()
+	waitEditReady(t, u.view, "编辑 blocked")
+	u.toggle("共享路由开关", true)
+	ep := "http://" + u.addr + mcp.RoutePrefix + "claude"
+	res, err := http.Post(ep, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	req, _ := http.NewRequest("GET", ep, nil)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Mcp-Session-Id", res.Header.Get("Mcp-Session-Id"))
+	stream, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode != 200 {
+		t.Fatal(stream.Status)
+	}
+	u.click("管理路由")
+	u.click("接入 Claude Code")
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未触发上游预加载")
+	}
+	u.ctrl.Reload()
+	start := time.Now()
+	u.ctrl.Shutdown()
+	elapsed := time.Since(start)
+	t.Log("退出耗时", elapsed)
+	if elapsed >= 2*time.Second || u.read().RouteHosts[personal.Claude].State != mcp.RouteVerified {
+		t.Fatal("退出等待上游或丢失接入写入")
+	}
+	ln, err := net.Listen("tcp4", u.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
 }

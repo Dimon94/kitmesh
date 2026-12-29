@@ -100,7 +100,7 @@ class Desktop:
         self.close()
         self.start()
 
-    def observe(self, path, labels):
+    def observe(self, path, labels, wait_list=False):
         deadline = time.monotonic() + 8
         while True:
             self.request("idle")
@@ -108,8 +108,12 @@ class Desktop:
             nodes = tree["nodes"]
             visible = [n for n in nodes if "offscreen" not in n.get("states", [])]
             shown = [n.get("label", "") for n in visible]
-            if all(label in shown for label in labels) or time.monotonic() >= deadline:
+            keys = {n.get("key") for n in visible}
+            ready = not wait_list or ("mcp-save" not in keys and {"mcp-reload", "mcp-create"} <= keys)
+            if (ready and all(label in shown for label in labels)) or time.monotonic() >= deadline:
                 break
+        if wait_list:
+            require(ready, "提交后未回到 MCP 列表")
         controls = {n["key"]: dict(label=n.get("label", ""), value=n.get("value", ""),
                                     visible="offscreen" not in n.get("states", []),
                                     checked="checked" in n.get("states", []), focused=tree.get("focus") == n["id"],
@@ -137,10 +141,10 @@ class Desktop:
         path.write_bytes(png)
         return dict(summary, image=digest(png))
 
-    def screen(self, title, *labels):
+    def screen(self, title, *labels, wait_list=False):
         self.number += 1
         path = self.t.output / f"{self.t.scenario}-{self.number:02d}-{title}.png"
-        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels))
+        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list))
         png = path.read_bytes()
         require(png.startswith(b"\x89PNG\r\n\x1a\n") and digest(png) == seen["image"], f"{title} 截图不符")
         require(all(label in seen["labels"] for label in labels), f"{title} 缺少预期文案")
@@ -202,7 +206,7 @@ class Desktop:
             self.toggle_enable(self.t.identity)
         else:
             self.press("mcp-assign-" + self.t.identity + "-claude")
-        controls = self.screen("提交")
+        controls = self.screen("提交", wait_list=kind in ("add", "edit"))
         require("mcp-reload" in controls and "mcp-create" in controls, "提交后未回到 MCP 列表")
 
     def row(self, name, assigned, enabled):

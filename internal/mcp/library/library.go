@@ -143,7 +143,7 @@ func (l *library) save(c mcp.Change) (mcp.Snapshot, error) {
 				return db.entries(), fieldError("route", "总路由未开启。", "请先开启总路由。")
 			}
 		}
-		return l.setRoute(db, c.Route)
+		return l.setRoute(db, c.Route, c.ConfirmedDisconnect)
 	}
 	change, f := db.plan(c, added)
 	if f != nil {

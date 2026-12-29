@@ -29,15 +29,26 @@ func (r *result) address() string {
 	return addr
 }
 
-func (v *screen) startRoute(route mcp.RouteSettings) *mcp.Failure {
-	if err := v.ctrl.router.Start(route); err != nil {
-		reason := "共享路由启动失败。"
-		if strings.Contains(err.Error(), "已被占用") {
-			reason = fmt.Sprintf("共享路由启动失败：127.0.0.1:%d 已被占用。", route.Port)
-		}
-		return &mcp.Failure{Code: mcp.WriteFailed, Field: "port", Reason: reason, Remedy: "未自动更换端口，已保持原配置不变。请释放端口或修改端口号后重试。"}
+func (c *Controller) startRoute(route mcp.RouteSettings) *mcp.Failure {
+	if err := c.router.Start(route); err != nil {
+		return routeFailure(route, err)
 	}
 	return nil
+}
+
+func routeFailure(route mcp.RouteSettings, err error) *mcp.Failure {
+	f := &mcp.Failure{Code: mcp.WriteFailed, Field: "routeStart", Reason: "共享路由启动失败。", Remedy: "请检查本机监听地址后重试。"}
+	if cause, ok := err.(*mcp.Failure); ok {
+		f.Code = cause.Code
+		if cause.Code == mcp.PortInUse {
+			f.Reason = fmt.Sprintf("共享路由启动失败：127.0.0.1:%d 已被占用。", route.Port)
+			f.Remedy = "未自动更换端口，已保持原配置不变。请释放端口或修改端口号后重试。"
+		} else {
+			f.Reason += cause.Reason
+			f.Remedy = cause.Remedy
+		}
+	}
+	return f
 }
 
 func (v *screen) reconcileRoute(r *result) {
@@ -46,7 +57,7 @@ func (v *screen) reconcileRoute(r *result) {
 	if !r.Route.On || r.address() != fmt.Sprintf("127.0.0.1:%d", r.Route.Port) {
 		_ = router.Stop()
 		if r.Route.On {
-			r.startErr = v.startRoute(r.Route)
+			r.startErr = v.ctrl.startRoute(r.Route)
 		}
 		v.readEndpoints(r)
 	} else {
@@ -55,16 +66,16 @@ func (v *screen) reconcileRoute(r *result) {
 }
 
 // Start 会读登记，必须先于 Save 的登记锁。部分关闭以保存后的总开关为准。
-func (v *screen) saveRoute(next mcp.RouteSettings, w *waitSlot, finish func(*result)) {
+func (v *screen) saveRoute(next mcp.RouteSettings, confirmed mcp.AgentHost, w *waitSlot, finish func(*result)) {
 	before := v.current.Peek().Route
 	v.write(routeBusyKey, w, func() (mcp.Snapshot, error) {
 		router := v.ctrl.router
 		if next.On && router.Endpoint(personal.Claude) == "" {
-			if f := v.startRoute(next); f != nil {
+			if f := v.ctrl.startRoute(next); f != nil {
 				return mcp.Snapshot{}, f
 			}
 		}
-		snap, err := v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &before, Route: next}})
+		snap, err := v.api.Submit(mcp.Action{Change: &mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &before, Route: next, ConfirmedDisconnect: confirmed}})
 		if err == nil && !snap.Route.On {
 			_ = router.Stop()
 		}
@@ -161,7 +172,7 @@ func (v *screen) routeBar() {
 			if !next.On {
 				next.Connected = nil
 			}
-			v.saveRoute(next, w, nil)
+			v.saveRoute(next, "", w, nil)
 		})
 	})
 	ui.Dynamic(func() {
@@ -214,7 +225,7 @@ func (v *screen) routeDialog(dialog ui.Element) {
 		}
 		message.Set("")
 		copied.Set("")
-		v.saveRoute(next, w, func(r *result) {
+		v.saveRoute(next, "", w, func(r *result) {
 			if !v.routeOpen.Peek() {
 				return
 			}
@@ -227,7 +238,7 @@ func (v *screen) routeDialog(dialog ui.Element) {
 						}
 					}
 				}
-				if f.Field != "port" {
+				if f.Field != "routeStart" {
 					message.Set(f.Reason + f.Remedy)
 				}
 			}
@@ -340,7 +351,37 @@ func (v *screen) routeRecovery(message *ui.Signal[string]) {
 				}
 				return title
 			}).Style(s.TextColor(amber()), s.FontWeight(s.Semibold))
-			ui.Text("上次写入结果尚未确认，本次未改动原文件。请点「重新检查」确认当前状态，或点「保留现场」暂不处理。").Style(s.BreakAll(true), s.FontSize(12))
+			ui.Text("上次写入结果尚未确认，或配置文件在外部被改过，本次未改动原文件。请点「重新检查」确认当前状态，或点「保留现场」暂不处理。").Style(s.BreakAll(true), s.FontSize(12))
+			for _, h := range hosts {
+				ui.Show(func() bool {
+					r := v.current.Get()
+					_, connected := r.Route.Connected[h.id]
+					return connected && r.RouteHosts[h.id].State == mcp.RouteUncertain
+				}, func() {
+					asking := ui.NewSignal(false)
+					w := v.waitSlot(ui.NewSignal(false))
+					blocked := v.blocked(routeBusyKey)
+					w.overlay(func() {
+						ui.Button("按当前文件断开 " + h.name).Key("mcp-route-disconnect-" + h.key).AccessDisabled(blocked).Style(s.When(w.visible.Get, s.Opacity(0))).OnClick(func() {
+							if !blocked() {
+								asking.Set(true)
+							}
+						})
+					}, func() { uimotion.SpinnerIcon(14, "正在断开 "+h.name) })
+					confirm(asking, blocked, "断开 "+h.name, "保留其他配置，移除 KitMesh 路由并按最新分配恢复直连。路由入口已被修改时不会写入。", func() {
+						next := v.current.Peek().Route
+						next.Connected = maps.Clone(next.Connected)
+						delete(next.Connected, h.id)
+						v.saveRoute(next, h.id, w, func(r *result) {
+							if f := r.problem; f != nil {
+								message.Set(f.Reason + f.Remedy)
+							} else {
+								message.Set("")
+							}
+						})
+					})
+				})
+			}
 			ui.Row().Style(line).Children(func() {
 				for _, action := range []struct {
 					label, key string

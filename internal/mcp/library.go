@@ -114,16 +114,18 @@ const (
 // 不写待办或个人入口。
 type Change struct {
 	// SetToolPolicy 整体替换策略。InputSchemas 按原工具名提供离线校验依据，不落盘。
-	ToolPolicy        ToolPolicy
-	InputSchemas      map[string]json.RawMessage
-	Kind              ChangeKind
-	BeforeRoute       *RouteSettings
-	Route             RouteSettings
-	Direct, KeepAlive bool
-	ServerID          string
-	Before            *Entry
-	Draft             Draft
-	Host              AgentHost
+	ToolPolicy   ToolPolicy
+	InputSchemas map[string]json.RawMessage
+	Kind         ChangeKind
+	BeforeRoute  *RouteSettings
+	// ConfirmedDisconnect 仅授权这次断开指定宿主时采用当前文件，仍核对受管入口。
+	ConfirmedDisconnect AgentHost
+	Route               RouteSettings
+	Direct, KeepAlive   bool
+	ServerID            string
+	Before              *Entry
+	Draft               Draft
+	Host                AgentHost
 }
 
 // Input 保留当前表单或 JSON 草稿。Assigned 只用于新增，空集合表示仅入库。
@@ -156,6 +158,8 @@ type Snapshot struct {
 	// 仅本次保存返回清理结果，不写入登记。
 	OAuthCleanup *oauth.LogoutResult
 	Route        RouteSettings
+	// ConfirmedDisconnect 只在这次交付中传给 Projection，不进入登记或读回。
+	ConfirmedDisconnect AgentHost `json:"-"`
 	// RouteHosts 为只读核对的逐宿主共享路由状态，不写入登记。
 	RouteHosts map[AgentHost]RouteGroup `json:"-"`
 	Entries    []Entry
@@ -198,6 +202,7 @@ type Delivery struct {
 type FailureCode string
 
 const (
+	PortInUse           FailureCode = "portInUse"
 	InvalidField        FailureCode = "invalidField"
 	NameConflict        FailureCode = "nameConflict"
 	TargetChanged       FailureCode = "targetChanged"

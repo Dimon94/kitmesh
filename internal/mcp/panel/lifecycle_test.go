@@ -1,15 +1,22 @@
 package panel
 
 import (
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/library"
+	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/mcp/router"
 	"github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/testkit"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -219,4 +226,124 @@ func TestRouteApplyWait(t *testing.T) {
 			t.Fatal("改名没有正确结束", err, snap.Route, view.OwnedWrites())
 		}
 	})
+}
+
+func TestStartRoute(t *testing.T) {
+	for _, scenario := range []string{"off", "tray", "shutdown", "mount", "occupied", "unreadable"} {
+		t.Run(scenario, func(t *testing.T) {
+			loc := testkit.New(t)
+			t.Setenv("HOME", loc.Home)
+			t.Setenv("CODEX_HOME", "")
+			t.Setenv("PI_CODING_AGENT_DIR", "")
+			lib := library.New(loc, projection.New(loc))
+			before, err := lib.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			addr := ln.Addr().String()
+			route := before.Route
+			route.Port = ln.Addr().(*net.TCPAddr).Port
+			route.On = scenario != "off"
+			if _, err = lib.Save(mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &before.Route, Route: route}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "occupied" {
+				ln.Close()
+			}
+			path := filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "mcp", "library", "registry.json")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "unreadable" {
+				testkit.Write(t, path, "{")
+			}
+			c := NewController()
+			defer c.Shutdown()
+			// 阻住队首，让首次挂载确定发生在后台启动完成前。
+			gate := make(chan struct{})
+			if scenario == "mount" {
+				c.enqueue(func() { <-gate })
+			}
+			c.StartRoute(loc)
+			first := c.router
+			checkFree := func() {
+				l, err := net.Listen("tcp4", addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				l.Close()
+			}
+			if scenario == "shutdown" {
+				c.Shutdown()
+				tail := c.tail
+				c.StartRoute(loc)
+				if c.tail != tail || c.router != first || first.Endpoint(personal.Claude) != "" {
+					t.Fatal("退出后重新启动了监听")
+				}
+				checkFree()
+				return
+			}
+			if scenario != "mount" {
+				<-c.tail
+			}
+			switch scenario {
+			case "off":
+				checkFree()
+				return
+			case "tray":
+				c.Leave()
+				conn, err := net.DialTimeout("tcp4", addr, time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn.Close()
+				c.Shutdown()
+				checkFree()
+				return
+			case "occupied":
+				ln.Close()
+			case "unreadable":
+				testkit.Write(t, path, string(original))
+			}
+			// 与后台启动同一队列，挂载不能覆盖启动错误，也不能重复启动。
+			view := ui.NewTester(func() { ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { ViewWith(loc, c) }) }, 860, 640)
+			defer view.Close()
+			close(gate)
+			<-c.tail
+			view.Frame()
+			view.Advance(time.Second)
+			if c.router != first {
+				t.Fatal("挂载时替换了路由")
+			}
+			switch scenario {
+			case "mount":
+				if !view.Checked("共享路由开关") || !view.HasText(addr) {
+					t.Fatal(view.Texts())
+				}
+				click(t, view, "共享路由开关")
+				c.StartRoute(loc)
+				<-c.tail
+				view.Frame()
+				saved, err := lib.Read()
+				if err != nil || saved.Route.On || view.Checked("共享路由开关") {
+					t.Fatal("后台启动覆盖了用户关闭", err)
+				}
+			case "occupied":
+				if !view.HasText(addr + " 已被占用") {
+					t.Fatal(view.Texts())
+				}
+			case "unreadable":
+				if !view.HasText("无法读取 MCP 资源库") || view.HasText("释放端口") {
+					t.Fatal(view.Texts())
+				}
+			}
+			checkFree()
+		})
+	}
 }

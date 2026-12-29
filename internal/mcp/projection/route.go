@@ -106,7 +106,8 @@ func (p *projection) syncRoute(s mcp.Snapshot, endpoint string, direct map[strin
 			return mcp.RouteUncertain, err
 		}
 		// 必须在同一把锁内使用核对过的文件。重新读入会把并发外改误当成新的写入基线。
-		doc, _, _, err = p.restoreSource(last)
+		confirmed := s.ConfirmedDisconnect == p.host && endpoint == "" && last.Result.Ownership != "" && last.Result.Name == s.Route.Name
+		doc, _, _, err = p.checkedSource(last, confirmed)
 		target = last.Result
 		if err == nil && target.Ownership == "" {
 			// 断开已提交，但进程在清除待办前退出。读回成功后不再重放恢复。

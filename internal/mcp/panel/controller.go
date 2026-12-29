@@ -1,10 +1,16 @@
 package panel
 
 import (
+	"context"
 	"sync"
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/library"
+	"github.com/Dimon94/kitmesh/internal/mcp/projection"
+	"github.com/Dimon94/kitmesh/internal/mcp/router"
+	"github.com/Dimon94/kitmesh/internal/mcp/transport"
+	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,16 +27,18 @@ type Controller struct {
 	toastPending bool
 	toastUntil   time.Time
 
-	router     mcp.Router
-	writes     sync.WaitGroup
-	closed     bool
-	onStop     func()
-	tail       <-chan struct{}
-	mu         sync.Mutex
-	unreported map[string]*mcp.Failure
-	onReload   func()
-	onCreate   func()
-	onLeave    func()
+	router      mcp.Router
+	cancelRoute context.CancelFunc
+	startupErr  *mcp.Failure
+	writes      sync.WaitGroup
+	closed      bool
+	onStop      func()
+	tail        <-chan struct{}
+	mu          sync.Mutex
+	unreported  map[string]*mcp.Failure
+	onReload    func()
+	onCreate    func()
+	onLeave     func()
 }
 
 // NewController 创建一个新的顶栏对接控制器。
@@ -94,13 +102,48 @@ func (c *Controller) Leave() {
 	}
 }
 
-// Shutdown 在退出时停止接收写入，取消连接测试，等待已提交的写入和路由启动完成，再释放监听端口。
+// StartRoute 与首次挂载共用一个 Router。登记和入队在锁内完成，后台只读，不依赖窗口。
+func (c *Controller) StartRoute(loc personal.Locations) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.router != nil {
+		return
+	}
+	reader := c.initRouter(loc, projection.New(loc))
+	c.writes.Add(1)
+	c.enqueue(func() {
+		defer c.writes.Done()
+		snapshot, err := reader.Read()
+		if err != nil {
+			c.startupErr = routeFailure(snapshot.Route, err)
+			return
+		}
+		if snapshot.Route.On {
+			c.startupErr = c.startRoute(snapshot.Route)
+		}
+	})
+}
+
+// 调用方持有 mu。生命周期覆盖托盘和所有挂载。
+func (c *Controller) initRouter(loc personal.Locations, p mcp.Projection) mcp.Library {
+	reader := library.New(loc, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancelRoute = cancel
+	c.router = router.NewWithContext(ctx, reader, transport.OpenRouted)
+	return reader
+}
+
+// Shutdown 拒绝新写入并取消上游，等已提交的本地写入和启动完成，再释放监听端口。
 // 可在界面线程同步调用。写入完成不依赖界面事件循环。
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
 	c.closed = true
 	stop := c.onStop
+	cancel := c.cancelRoute
 	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if stop != nil {
 		stop()
 	}

@@ -34,7 +34,13 @@ func (v *screen) read() {
 	read := func() {
 		r := newResult(v.api.Reload())
 		if v.ctrl.router != nil {
-			v.reconcileRoute(r)
+			if v.ctrl.startupErr != nil {
+				r.startErr = v.ctrl.startupErr
+				v.ctrl.startupErr = nil
+				v.readEndpoints(r)
+			} else {
+				v.reconcileRoute(r)
+			}
 			v.ctrl.writes.Done()
 		}
 		done()
@@ -58,12 +64,15 @@ func (v *screen) read() {
 	}
 	// 真实路由的读回会启停监听，必须和交付串行，退出不能越过它。
 	if v.ctrl.router != nil {
+		v.ctrl.mu.Lock()
 		if v.ctrl.closed {
+			v.ctrl.mu.Unlock()
 			done()
 			return
 		}
 		v.ctrl.writes.Add(1)
 		v.ctrl.enqueue(read)
+		v.ctrl.mu.Unlock()
 		return
 	}
 	go func() {
@@ -116,7 +125,7 @@ func (v *screen) perform(key string, wait *waitSlot, work func() (mcp.Snapshot, 
 			r.Snapshot = disk.Snapshot
 		}
 		if v.ctrl.router != nil {
-			if key == routeBusyKey && err != nil && r.problem.Field == "port" {
+			if key == routeBusyKey && err != nil && r.problem.Field == "routeStart" {
 				disk.startErr = r.problem
 			} else if key == routeBusyKey && err != nil {
 				v.reconcileRoute(disk)

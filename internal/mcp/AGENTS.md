@@ -125,3 +125,5 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 
 - `projection.go` 的 `RouteInspector.InspectRoutes(RouteSettings)` 只读。由 `projection/route.go` 逐宿主核对分组请求、回执、原件、当前文件和登记名称及地址。缺证或不一致返回待核实。路由同名冲突通过 Failure.Field 标识宿主。`RouteConfig` 用相同编码在空文档生成复制片段。
 - `library/library.go` 把核对结果放入 `library.go` 的 `Snapshot.RouteHosts`，不写进登记。连接集合只表示意图。`router/router.go` 与核对逻辑共用 `RoutePrefix`。面板用 Controller 管理实际监听，读取和保存分别接入 `library.New` 与 `library.NewWithRouter`。
+- `library.go` 的 `Change.ConfirmedDisconnect` 只适用于用户确认断开的一个已连接宿主。`library/route.go` 仅为本次交付传递确认。`projection/route.go` 与 `projection/projection.go` 仍核对回执、原件和受管入口，以当前文件为替换基线，保留无关字段。普通写入、刷新与恢复原件仍要求整份文件匹配。
+- `router.NewWithContext` 由 Controller 持有取消权。退出先取消预加载和在途请求，排队交付仍能取得监听地址，最后由 Stop 释放端口。仅端口占用返回 `PortInUse`。

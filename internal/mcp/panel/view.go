@@ -14,7 +14,6 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
-	"github.com/Dimon94/kitmesh/internal/mcp/router"
 	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
@@ -114,9 +113,15 @@ func ViewWith(loc personal.Locations, ctrl *Controller) {
 func renderView(loc personal.Locations, ctrl *Controller, standalone bool) {
 	ctrl.ensure()
 	proj := projection.New(loc)
-	if ctrl.router == nil {
-		ctrl.router = router.New(library.New(loc, proj), transport.OpenRouted)
+	ctrl.mu.Lock()
+	if ctrl.closed {
+		ctrl.mu.Unlock()
+		return
 	}
+	if ctrl.router == nil {
+		ctrl.initRouter(loc, proj)
+	}
+	ctrl.mu.Unlock()
 	lib := library.NewWithRouter(loc, proj, ctrl.router)
 	// 只有通过代次检查的快照才能更新本轮连接测试。
 	_, runner := Open(lib)

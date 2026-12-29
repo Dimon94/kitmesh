@@ -17,7 +17,9 @@
 
 ## #322 共享路由
 
-- `view.go` 首次挂载用同一组个人目录组装 Router 和 `library.NewWithRouter`。Controller 持有监听，切页不关闭。独立 View 卸载或主窗口调用 `Shutdown` 时，等已提交的启动和写入结束再停止路由。
+- `view.go` 首次挂载复用 Controller 持有的 Router，用同一组个人目录组装 `library.NewWithRouter`。Controller 持有监听，切页不关闭。独立 View 卸载或主窗口调用 `Shutdown` 时，先取消上游，再等已提交的启动和写入结束，最后关闭监听。
 - `route.go` 从后台读回的 `Router.Endpoint` 和 `Snapshot.RouteHosts` 生成 44px 状态条与管理弹窗。端口停止监听后可改。接入、断开和改名提交 `SetRoute` 与 `BeforeRoute`。冲突保留输入。复制配置按宿主分段，复制地址使用实际入口。重新检查和保留现场都只读，后者关闭弹窗，未核实徽标保留。
 - `async.go` 把涉及监听的刷新与写入放在同一队列。先在登记锁外启动，再保存。部分完成后按磁盘登记核对监听。管理弹窗与 `editor.go` 的单项直连共用服务器写入守卫，以 `SetServerRoute` 保留 KeepAlive。
 - `route_test.go` 用 MyGo Tester、临时个人目录和回环端口验证四端接入、复制、冲突改名、部分完成、恢复、单项直连与退出重开。`lifecycle_test.go` 用虚拟时间验证等待期间防重入、焦点和构建期零信号写入。
+- `controller.go` 的 `StartRoute(loc personal.Locations)` 供应用启动调用。与首次挂载共用同一实例和队列。在锁内检查退出状态并登记工作，后台只读。登记开启才监听。启动失败留给首次挂载展示。无需打开窗口即可退出。
+- `route.go` 在待核实宿主旁提供「按当前文件断开」。确认后仅提交该宿主的断开请求，不带入未保存的名称或端口。`route_test.go` 验证无关外改保留、入口外改拒绝和上游阻塞时退出。`lifecycle_test.go` 验证托盘监听、挂载与退出顺序。

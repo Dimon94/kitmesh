@@ -1,6 +1,9 @@
 package panel
 
 import (
+	"image"
+	"image/color"
+	"math"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -8,6 +11,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -250,4 +254,124 @@ func TestRowMotion(t *testing.T) {
 			t.Error("减少动态效果时弹窗未直接移除")
 		}
 	})
+}
+
+func relativeLuminance(c color.RGBA) float64 {
+	channel := func(v uint8) float64 {
+		f := float64(v) / 255
+		if f <= 0.03928 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
+	}
+	return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
+}
+
+func contrastRatio(a, b color.RGBA) float64 {
+	la, lb := relativeLuminance(a), relativeLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func maxContrastInRect(img *image.RGBA, x0, y0, x1, y1 int, bg color.RGBA) float64 {
+	best := 1.0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if r := contrastRatio(img.RGBAAt(x, y), bg); r > best {
+				best = r
+			}
+		}
+	}
+	return best
+}
+
+func TestSaveWaitContrast(t *testing.T) {
+	api := fixture(t)
+	api.delay = 350 * time.Millisecond
+	ctrl := NewController()
+	view := ui.NewTester(func() {
+		light, dark := *ui.LightTheme(), *ui.DarkTheme()
+		light.Background, light.Surface, light.SurfaceHover = s.Hex("#ffffff"), s.Hex("#fafafa"), s.RGBA(0, 0, 0, 20.0/255)
+		dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1b1b1d"), s.Hex("#222225"), s.RGBA(255, 255, 255, 30.0/255)
+		light.Text, light.TextMuted, light.Border = s.Hex("#272727"), s.Hex("#777777"), s.RGBA(0, 0, 0, 31.0/255)
+		dark.Text, dark.TextMuted, dark.Border = s.Hex("#dddddd"), s.Hex("#9a9a9b"), s.RGBA(255, 255, 255, 33.0/255)
+		light.Accent, dark.Accent = s.Hex("#161616"), dark.Text
+		light.AccentText, dark.AccentText = light.Background, s.Hex("#161616")
+		ui.Current().SetThemes(&light, &dark)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			v := &screen{api: api, ctrl: ctrl, uiCtx: ui.Current()}
+			v.mount(true)
+		})
+	}, 860, 900)
+	defer view.Close()
+	waitUntil := func(ready func() bool) {
+		t.Helper()
+		for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+			view.Frame()
+			if ready() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("等待状态超时 texts=%v", view.Texts())
+	}
+	waitUntil(func() bool { return view.HasText("编辑 alpha") })
+	view.Advance(time.Second)
+
+	click(t, view, "编辑 alpha")
+	view.Advance(time.Second)
+
+	if err := view.Focus("保存"); err != nil {
+		t.Fatal(err)
+	}
+	view.Key(0, ui.KeySpace)
+	waitUntil(func() bool { return view.HasText("正在保存") })
+	if !view.Focused("保存") {
+		t.Fatal("保存等待时键盘焦点丢失")
+	}
+
+	btn, ok := view.Find("保存")
+	if !ok {
+		t.Fatal("未找到保存按钮")
+	}
+	// 按钮宽 112px，左右各留 6px 避开圆角与描边；左半含转圈，右半含“正在保存”。
+	bx0, by0 := int(btn.X)+6, int(btn.Y)+4
+	bx1, by1 := int(btn.X+btn.W)-6, int(btn.Y+btn.H)-4
+	midX := int(btn.X) + 38
+
+	cases := []struct {
+		name   string
+		dark   bool
+		active bool
+	}{
+		{"light-active", false, true},
+		{"light-inactive", false, false},
+		{"dark-active", true, true},
+		{"dark-inactive", true, false},
+	}
+	for _, tc := range cases {
+		view.SetDark(tc.dark)
+		view.SetWindowActive(tc.active)
+		view.Frame()
+		img := view.Image()
+		bg := img.RGBAAt(int(btn.X)+4, int(btn.Y)+4)
+		spinnerContrast := maxContrastInRect(img, bx0, by0, midX, by1, bg)
+		textContrast := maxContrastInRect(img, midX, by0, bx1, by1, bg)
+		if spinnerContrast < 4.5 || textContrast < 4.5 {
+			t.Errorf("%s: 保存等待态对比度不足 bg=%v spinner=%.2f text=%.2f (want >= 4.5)", tc.name, bg, spinnerContrast, textContrast)
+		}
+		if !view.Focused("保存") {
+			t.Errorf("%s: 切换主题/活跃态后焦点丢失", tc.name)
+		}
+	}
+	waitUntil(func() bool { return !view.HasText("编辑方式") })
+	view.Advance(time.Second)
+	if !view.Focused("编辑 alpha") {
+		t.Error("保存关闭后焦点未回到原编辑入口")
+	}
+	if writes := view.OwnedWrites(); len(writes) > 0 {
+		t.Errorf("构建期发生 signal 写入: %v", writes)
+	}
 }

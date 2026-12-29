@@ -102,7 +102,7 @@ class Desktop:
         self.close()
         self.start()
 
-    def observe(self, path, labels, wait_list=False, deadline=None, checked=None):
+    def observe(self, path, labels, wait_list=False, deadline=None, checked=None, invalid_key=None):
         if deadline is None:
             deadline = time.monotonic() + 8
         while True:
@@ -117,8 +117,17 @@ class Desktop:
                 states = {n.get("key"): n.get("states", []) for n in visible}
                 ready = ready and all(key in states and ("checked" in states[key]) == expected
                                       for key, expected in checked.items())
+            if invalid_key:
+                fields = {n["key"]: n for n in nodes if n.get("key")}
+                target = fields.get(invalid_key)
+                invalid = target is not None and "invalid" in target.get("states", [])
+                focused = target is not None and tree.get("focus") == target["id"]
+                error = bool(fields.get("mcp-error", {}).get("label"))
+                ready = ready and invalid and focused and error
             if (ready and all(label in shown for label in labels)) or time.monotonic() >= deadline:
                 break
+        if invalid_key:
+            require(ready, f"{invalid_key} 校验未就绪，错误提示={error}，无效标记={invalid}，焦点={focused}")
         if wait_list:
             require(ready, "提交后未回到 MCP 列表")
         if checked is not None:
@@ -150,13 +159,13 @@ class Desktop:
         path.write_bytes(png)
         return dict(summary, image=digest(png))
 
-    def screen(self, title, *labels, wait_list=False, deadline=None, checked=None):
+    def screen(self, title, *labels, wait_list=False, deadline=None, checked=None, invalid_key=None):
         if deadline is None:
             deadline = self.action_deadline
         self.action_deadline = None
         self.number += 1
         path = self.t.output / f"{self.t.scenario}-{self.number:02d}-{title}.png"
-        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list, deadline, checked))
+        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list, deadline, checked, invalid_key))
         png = path.read_bytes()
         require(png.startswith(b"\x89PNG\r\n\x1a\n") and digest(png) == seen["image"], f"{title} 截图不符")
         require(all(label in seen["labels"] for label in labels), f"{title} 缺少预期文案")
@@ -171,7 +180,7 @@ class Desktop:
                 return states
             require(time.monotonic() < deadline, message)
 
-    def press(self, key):
+    def press(self, key, *, expect_list=False):
         if not self.f:
             return
         asynchronous = self.t.scenario.startswith(("M02-", "M03-"))
@@ -198,10 +207,11 @@ class Desktop:
                 if "mcp-confirm" in states:
                     return False
                 if "mcp-save" in states:
-                    return "mcp-error" in states and "disabled" not in states["mcp-save"]
+                    return not expect_list and "mcp-error" in states and "disabled" not in states["mcp-save"]
                 return ("mcp-reload" in states and "mcp-create" in states
                         and "disabled" not in states.get("mcp-restore", []))
-            self.wait_controls(submitted, deadline, "提交后未返回列表或显示编辑错误")
+            message = "保存后未返回 MCP 列表" if expect_list else "提交后未返回列表或显示编辑错误"
+            self.wait_controls(submitted, deadline, message)
         elif key == "mcp-cancel" or key.startswith(("mcp-retry-", "mcp-keepHost-", "mcp-completeRegistration-")):
             self.wait_controls(lambda states: key not in states, deadline, "宿主待办尚未处理完成")
         else:

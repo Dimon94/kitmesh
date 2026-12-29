@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 )
@@ -49,37 +52,77 @@ func awaitResponse(next func() ([]byte, error), id int64) (json.RawMessage, erro
 }
 
 type stdioWire struct {
-	cancel  context.CancelFunc
-	process *exec.Cmd
-	input   io.WriteCloser
-	output  *bufio.Reader
+	cancel    context.CancelFunc
+	stop      func()
+	streamErr error
+	waited    bool
+	tree      *tree
+	box       *sandbox
+	input     io.WriteCloser
+	output    *bufio.Reader
+	exited    chan struct{}
+	ended     bool
 }
 
+// dialStdio 在独占目录中启动会话。只继承执行路径、定义变量和隔离目录，不改动本进程环境。
+// 失败时返回已取得的资源，由 Open 统一回收。
 func dialStdio(step, owner context.Context, cancel context.CancelFunc, link definition.Stdio, values map[string]string) (*stdioWire, error) {
 	if err := step.Err(); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(owner, link.Command, link.Args...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	box, err := newSandbox()
+	if box == nil {
+		return nil, err
+	}
+	w := &stdioWire{cancel: cancel, box: box, exited: make(chan struct{})}
+	if err != nil {
+		return w, err
+	}
+	cmd := exec.Command(link.Command, link.Args...)
+	cmd.Dir = box.work
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, box.env...)
 	for key, value := range values {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
+	prepareTree(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return w, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = in.Close()
-		return nil, err
+		return w, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return w, err
 	}
-	return &stdioWire{cancel: cancel, process: cmd, input: in, output: bufio.NewReader(out)}, nil
+	w.input, w.output = in, bufio.NewReader(out)
+	w.tree, err = attachTree(cmd)
+	w.stop = sync.OnceFunc(func() {
+		w.streamErr = errors.Join(in.Close(), out.Close())
+		go func() {
+			if w.tree != nil {
+				time.Sleep(stopGrace)
+				w.tree.stop()
+			}
+			_ = cmd.Wait()
+			w.waited = cmd.ProcessState != nil
+			close(w.exited)
+		}()
+	})
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return w, err
+	}
+	context.AfterFunc(owner, w.stop)
+	return w, nil
 }
 
 func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stop := context.AfterFunc(ctx, w.cancel)
 	defer stop()
 	if err := json.NewEncoder(w.input).Encode(req); err != nil {
@@ -91,9 +134,38 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	return awaitResponse(func() ([]byte, error) { return w.output.ReadBytes('\n') }, req.ID)
 }
 
-func (w *stdioWire) close() {
-	_ = w.input.Close()
-	_ = w.process.Wait()
+// EOF 和 Unix 的 SIGTERM 各留一个宽限期，均计入 settleWindow。
+const stopGrace = 100 * time.Millisecond
+
+// 取消、超时和主动关闭共用一次管道关闭与后台回收。
+func (w *stdioWire) close() []release {
+	var releases []release
+	if w.stop != nil {
+		w.stop()
+		releases = append(releases, release{ResourceStream, func() bool { return w.streamErr == nil }}, release{ResourceProcessTree, w.reap})
+	} else {
+		w.ended = true
+	}
+	return append(releases, release{ResourceDirectory, func() bool { return w.ended && os.RemoveAll(w.box.root) == nil }})
+}
+
+func (w *stdioWire) reap() bool {
+	select {
+	case <-w.exited:
+	default:
+		return false
+	}
+	if !w.waited {
+		return false
+	}
+	if w.tree != nil {
+		if !w.tree.gone() {
+			return false
+		}
+		w.tree.free()
+	}
+	w.ended = true
+	return true
 }
 
 func nextEvent(stream *bufio.Reader) (string, []byte, error) {

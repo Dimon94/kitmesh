@@ -10,6 +10,7 @@
 | #285 | `internal/mcp/projection/` 及其测试 | `Inspect`、`Apply`、`RestoreLastWrite` 和内部 `HostProfile`。只写注入的个人配置目标及 `ConfigDir/com.dimon.kitmesh/mcp/projection/` 下按宿主隔离的阶段、单槽和回执。 |
 | #286 | `internal/mcp/library/` 及其测试 | `Save`、`Read`、`Resolve`。只写 `ConfigDir/com.dimon.kitmesh/mcp/library/` 的定义、版本、待办和关联登记。 |
 | #289 | `internal/mcp/panel/`、`script/mcp/`、`script/verify_mcp.py`，以及愿景、词表和系统地图的相关段 | `Submit`、`Reload`、草稿、确认和隔离验收。公共窗口与导航归 #193。 |
+| #311 | `internal/mcp/run/`、`internal/mcp/transport/cleanup.go`、`internal/app/mcp.go`、`script/mcp/m05/` 及其测试 | M05 连接测试合同与拒绝桩：`Run`、`Cleanup`、`HoldMCP`、`LeaveMCP`、`WaitMCP`。零进程、零网络、零个人配置读写。场景索引见 `script/mcp/m05/SCENARIOS.md`。 |
 | #287 | 共享登记和草稿、`server_record.go`、`host_definition.go`、`internal/mcp/library/` 与相关合同 | 保存同一份类型化定义并读回旧登记。调用点按新类型接线。个人配置新编码归 #288，编辑体验与共用旅程归 #290。 |
 
 Library 与 Projection 分别依赖共享合同，可独立实现。面板只经 Library 操作。四个 Agent Host 使用 `personal.Host` 的 `claude`、`codex`、`pi`、`antigravity`。旧登记中顶层 `Unverified` 的兼容读回归 #286。

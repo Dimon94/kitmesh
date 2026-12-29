@@ -1,6 +1,8 @@
 package app_test
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -262,4 +264,98 @@ func TestProjectSettingsS4S5S6S8S9(t *testing.T) {
 		t.Fatal(m)
 	}
 	t.Log("拒写保留旧清单，重试和重开保序，失联复原，外部改写后按盘面重读")
+}
+
+func TestProjectExposureRejectsUnboundAndFailedReadback(t *testing.T) {
+	for _, tc := range []string{"入口移出项目", "宿主不读取", "配置损坏", "第二宿主失败", "登记漂移"} {
+		t.Run(tc, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex", "pi")
+			root := filepath.Join(l.Home, "demo")
+			dir := filepath.Join(root, ".agents", "skills", "lint")
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("lint"))
+			a := app.Open(l)
+			if err := a.AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			it := p.Selection{Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)}, Host: p.Pi, Level: p.Indexed}
+			items := []p.Selection{it}
+			if tc == "第二宿主失败" {
+				it.Host, it.Level = p.Codex, p.Disabled
+				items = append([]p.Selection{it}, items...)
+			}
+			review, err := a.PreviewExposure(items)
+			if err != nil || len(review.Targets) != len(items) {
+				t.Fatal(err, review)
+			}
+			reg := filepath.Join(support(l), "registry.json")
+			switch tc {
+			case "入口移出项目":
+				if err := os.Rename(dir, filepath.Join(l.Home, "moved")); err != nil {
+					t.Fatal(err)
+				}
+			case "宿主不读取":
+				other := filepath.Join(root, ".claude", "skills", "lint")
+				testkit.Write(t, filepath.Join(other, "SKILL.md"), skill("lint"))
+				review.Targets[0].Path = other
+			case "配置损坏", "第二宿主失败":
+				testkit.Write(t, filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json"), "{")
+			case "登记漂移":
+				data, err := os.ReadFile(reg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, reg, string(data)+" ")
+			}
+			before, err := os.ReadFile(reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.ConfirmExposure(review); err == nil || a.Model().Exposure.Err == nil {
+				t.Fatal("未核实项目写入却报告成功")
+			}
+			after, err := os.ReadFile(reg)
+			if err != nil || !bytes.Equal(before, after) || len(a.Model().Records.ProjectClaims) != 0 {
+				t.Fatal(err, string(after))
+			}
+		})
+	}
+}
+
+func TestProjectExposureQueue(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "pi")
+	root := filepath.Join(l.Home, "sample")
+	for _, name := range []string{"alpha", "beta"} {
+		testkit.Write(t, filepath.Join(root, ".agents", "skills", name, "SKILL.md"), skill(name))
+	}
+	testkit.Write(t, filepath.Join(l.Home, ".claude.json"), fmt.Sprintf(`{"projects":{%q:{}}}`, root))
+	posted := make(chan func(), 4)
+	a := app.OpenWithPost(l, func(f func()) { posted <- f })
+	defer a.TerminateInFlight()
+	(<-posted)()
+	for _, name := range []string{"alpha", "alpha", "beta"} {
+		dir := filepath.Join(root, ".agents", "skills", name)
+		review, err := a.PreviewExposure([]p.Selection{{Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)}, Host: p.Pi, Level: p.Indexed}})
+		if err != nil || len(review.Targets) != 1 {
+			t.Fatal(err, review)
+		}
+		review.Origin = name
+		if err := a.ConfirmExposure(review); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(a.Model().PendingExposure) != 2 {
+		t.Fatal(a.Model().PendingExposure)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		(<-posted)()
+		if result := a.Model().Exposure; result.Err != nil || result.Origin != name {
+			t.Fatal(result)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json"))
+	if err != nil || len(a.Model().Records.ProjectClaims) != 2 || !bytes.Contains(data, []byte("alpha/SKILL.md")) || !bytes.Contains(data, []byte("beta/SKILL.md")) {
+		t.Fatal(err, string(data))
+	}
 }

@@ -23,13 +23,13 @@ type action struct {
 }
 
 type agentButton struct {
-	key         string
-	edit        editExposure
-	rows        []member
-	name, label string
-	on, mixed   bool
-	opacity     float32
-	toggle      func()
+	key                 string
+	edit                editExposure
+	rows                []member
+	name, label, reason string
+	on, mixed           bool
+	opacity             float32
+	toggle              func()
 }
 
 type listRow struct {
@@ -75,8 +75,6 @@ func rowMenu(items []action) func(*ui.Menu) {
 // 30 pt 开关的 1 pt 内描边，沿圆角连续排列 3 pt 实线和 2 pt 间隔。
 var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 7.5 0 0 1 .5 22 V8 A7.5 7.5 0 0 1 8 .5 H22 A7.5 7.5 0 0 1 29.5 8 Z").Cap(ui.ButtCap).Dash(0, 3, 2)
 
-const projectReadOnly = "当前版本仅支持查看项目技能的档位和宿主状态，暂不支持修改。"
-
 func agentToggle(v agentButton, project bool, current func() agentButton) {
 	busy := func() bool { return false }
 	if v.edit != nil {
@@ -102,8 +100,8 @@ func agentToggle(v agentButton, project bool, current func() agentButton) {
 				current().toggle()
 			}
 		})
-	} else if project {
-		b.Tooltip(projectReadOnly)
+	} else if v.reason != "" {
+		b.Tooltip(v.reason)
 	}
 	b.Children(func() {
 		ui.Show(busy, func() { uimotion.SpinnerIcon(18, "正在更改 "+v.label) }, func() {
@@ -261,13 +259,6 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 			candidates[id] = true
 		}
 	}
-	projectLevels := map[p.CanonicalPath]map[p.Host]p.ExposureLevel{}
-	for _, claim := range m.Records.ProjectClaims {
-		if projectLevels[claim.Path] == nil {
-			projectLevels[claim.Path] = map[p.Host]p.ExposureLevel{}
-		}
-		projectLevels[claim.Path][claim.Host] = claim.Level
-	}
 	byKey := map[string]*group{}
 	var out []*group
 	add := func(k p.Skill) {
@@ -294,9 +285,7 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 			out = append(out, g)
 		}
 		r := member{Entry: readmodel.Entry{Row: k.Row, Hosts: hosts[k.RowID], BindableCopies: copies[k.RowID], Checkouts: k.Checkouts}, id: k.ID}
-		if project {
-			r.projectLevels = projectLevels[k.Dir]
-		} else if !local {
+		if !project && !local {
 			r.bind(m.Records)
 		}
 		g.all = append(g.all, r)
@@ -542,8 +531,8 @@ func welcome(a *app.App) {
 }
 
 type levelChoice struct {
-	title, summary, example string
-	run                     func()
+	title, summary, example, reason string
+	run                             func()
 }
 
 func levelButton(v listRow) {
@@ -581,14 +570,13 @@ func levelButton(v listRow) {
 			}))
 			ui.Show(busy, func() { uimotion.SpinnerIcon(13, "正在更改 "+v.title) }, func() { symbol("chevron-down", 13) })
 		})
-	if v.project && len(v.levels) == 0 {
-		anchor.Tooltip(projectReadOnly)
-		return
-	}
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Style(transition(uimotion.Dropdown), s.Origin(0, 0), s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
 		for _, choice := range ui.Untrack(current).levels {
 			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			if choice.reason != "" {
+				b.Tooltip(choice.reason)
+			}
 			if choice.run != nil {
 				b.OnClick(func() { open.Set(false); anchor.Focus(); choice.run() })
 			}

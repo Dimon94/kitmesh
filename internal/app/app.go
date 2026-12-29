@@ -99,7 +99,7 @@ type App struct {
 	previewReads                       sync.WaitGroup
 	readFile                           p.Reader[readmodel.Reading]
 	writeExposure                      func(ExposureReview) error
-	exposureTail                       chan struct{}
+	exposureTail                       *exposureBatch
 	exposureVersion, publishedExposure uint64
 	nextPreview                        PreviewID
 	afterScan                          []func()

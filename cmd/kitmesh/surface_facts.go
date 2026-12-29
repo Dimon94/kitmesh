@@ -89,12 +89,25 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 				ui.Text("扫描根 " + e.Root).Selectable()
 			})
 		}
+		if v.Report.Scope.Workspace == "" {
+			relatedCandidates(v.Report, d.Entries)
+		}
 		if len(d.Conflicts) > 0 {
-			heading("同名入口")
+			heading("同名入口 · 同范围歧义")
 			for _, e := range d.Conflicts {
 				surfacePath(e.AsFound)
 			}
 			ui.Text("请核对各宿主实际读取的路径。")
+		}
+		for _, pair := range v.Report.Collisions {
+			if !pair.Shadows || !slices.ContainsFunc(d.Entries, func(e p.Installation) bool {
+				return e.Workspace == pair.First.Workspace && e.Dir == pair.First.Dir || e.Workspace == pair.Second.Workspace && e.Dir == pair.Second.Dir
+			}) {
+				continue
+			}
+			heading("Claude Code · 个人入口遮蔽项目入口")
+			surfacePath(string(pair.First.Dir))
+			surfacePath(string(pair.Second.Dir))
 		}
 		heading("原件")
 		if d.Original == "" {
@@ -121,6 +134,34 @@ func surfaceFacts(a *app.App, v *app.Inspection) {
 			surfaceRequest(a, v)
 		}
 	})
+}
+
+// 项目入口只作版本候选。除实际目标相同外，同名还要与所选入口有共同宿主。
+func relatedCandidates(report readmodel.SurfaceReport, entries []p.Installation) {
+	type key struct {
+		workspace p.CanonicalPath
+		path      string
+	}
+	seen := map[key]bool{}
+	for _, path := range report.Paths {
+		for _, route := range path.Routes {
+			k := key{route.Workspace, route.Path}
+			if route.Kind != p.ReachCandidate || seen[k] {
+				continue
+			}
+			if !slices.ContainsFunc(entries, func(e p.Installation) bool {
+				return e.Dir == path.Location.Dir || strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(path.Name)) && slices.Contains(e.Hosts, route.Host)
+			}) {
+				continue
+			}
+			if len(seen) == 0 {
+				ui.Text("相关项目候选").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Margin(6, 0, 0))
+			}
+			seen[k] = true
+			surfacePath(route.Path)
+			surfaceRoutes(report, p.Installation{Dir: path.Location.Dir, Workspace: route.Workspace, AsFound: route.Path})
+		}
+	}
 }
 
 // 同一实际目录可从多个入口读到。按原见路径和工作区分开，避免把共享读者算到独立入口。

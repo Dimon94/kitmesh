@@ -40,6 +40,11 @@ func newProjectFixture(t *testing.T) projectFixture {
 	testkit.Write(t, filepath.Join(f.a, "scratch.txt"), "未跟踪\n")
 	testkit.Write(t, filepath.Join(f.b, ".agents", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: B 项目的同名技能\n---\n正文。\n")
 	testkit.Repository(t, f.b, "")
+	projects, err := json.Marshal(map[string]any{"projects": map[string]any{f.a: map[string]any{}, f.b: map[string]any{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(f.l.Home, ".claude.json"), string(projects))
 	return f
 }
 
@@ -86,6 +91,48 @@ func allVerified(t *testing.T, got []p.Readback, n int) {
 			t.Fatalf("%s 未核实：%+v", r.Target.Path, r)
 		}
 	}
+}
+
+// rejected 断言整批拒绝，且 Home 与配置目录（含两个项目和个人层）字节不变。
+func (f projectFixture) rejected(t *testing.T, impact p.Impact, current p.Records) {
+	t.Helper()
+	before := tree(t, f.l.Home, f.l.ConfigDir)
+	got := f.proj.ApplyProject(impact, current)
+	if len(got) != len(impact.Targets) {
+		t.Fatalf("读回 %d 项，期望 %d", len(got), len(impact.Targets))
+	}
+	for _, r := range got {
+		if r.Entry != p.VerificationFailed || len(r.Issues) != 1 || r.Issues[0].Reason == "" {
+			t.Fatalf("%s 应被拒绝：%+v", r.Target.Path, r)
+		}
+	}
+	if diff := changed(before, tree(t, f.l.Home, f.l.ConfigDir)); len(diff) > 0 {
+		t.Fatalf("拒绝后仍写入：%v", diff)
+	}
+}
+
+// 确认绑定项目、宿主、技能目录与档位。换成另一项目的同名技能或清空工作区都整批拒绝。
+func TestApplyProjectRejectsOtherProjectSkillAndEmptyWorkspace(t *testing.T) {
+	f := newProjectFixture(t)
+	for _, host := range []p.Host{p.Codex, p.Pi} {
+		other := f.impact(f.a, host, map[string]p.ExposureLevel{"alpha": p.Disabled})
+		other.Targets[0].Path = f.skill(f.b, "alpha")
+		f.rejected(t, other, p.Records{})
+
+		mixed := f.impact(f.a, host, map[string]p.ExposureLevel{"alpha": p.Disabled, "beta": p.Disabled})
+		mixed.Targets[1].Path = f.skill(f.b, "alpha")
+		f.rejected(t, mixed, p.Records{})
+
+		empty := f.impact(f.a, host, map[string]p.ExposureLevel{"alpha": p.Disabled})
+		empty.Scope.Workspace = ""
+		f.rejected(t, empty, p.Records{})
+
+		missing := f.impact(f.a, host, map[string]p.ExposureLevel{"alpha": p.Disabled})
+		missing.Targets[0].Path = f.skill(f.a, "omega")
+		f.rejected(t, missing, p.Records{})
+	}
+	// 拒绝后同一项目内的正常确认仍可执行，证明拒绝来自绑定而非装置。
+	allVerified(t, f.proj.ApplyProject(f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled}), p.Records{}), 1)
 }
 
 // tree 记录 Home 与配置目录下全部文件的摘要，Git 内部对象除外。

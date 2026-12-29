@@ -37,10 +37,20 @@ const (
 // approved.Scope.Workspace 是项目工作区，Scope.Host 取 Pi 或 Codex，Operation 为 ProjectLevel。
 // 每个 Target.Path 是项目技能的规范目录，与 ProjectClaim.Path 相同；Target.Claim 给出宿主和目标档位。
 // current 是本批提交前的登记。宿主配置跨项目共用，因此按 current.ProjectClaims 叠加本批得到完整期望。
-// 任一目标不在 hostprofile.Support 内时整批拒绝且零写入。写入后逐目标从磁盘重新读回。
+// 工作区为空、任一目标不是该工作区供该宿主读取的实际项目入口，或不在 hostprofile.Support 内时，整批拒绝且零写入。写入后逐目标从磁盘重新读回。
 // 调用方只在全部读回无 Issues 时经 registry.SetProjectExposure 与 Commit 保存。
 func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Readback {
 	host := approved.Scope.Host
+	// 按已确认工作区的实际项目入口核对每个目标：同一工作区、同一规范目录、该宿主读取。
+	// 空工作区匹配不到任何项目入口，因此不会落到个人能力表。
+	entries := discovery.ScanProjects(s.locations.Home, current.ProjectRoots).Entries
+	for _, t := range approved.Targets {
+		if !slices.ContainsFunc(entries, func(e p.Entry) bool {
+			return e.Workspace == approved.Scope.Workspace && string(e.Dir) == t.Path && slices.Contains(e.Hosts, host)
+		}) {
+			return rejectAll(approved.Targets, fmt.Sprintf("%s 不在已确认项目 %q 中供 %s 读取。请重新扫描后从该项目设置重新选择。", t.Path, approved.Scope.Workspace, host))
+		}
+	}
 	support := hostprofile.Support(p.Profile{Host: host}, approved.Scope)
 	for _, t := range approved.Targets {
 		if t.Claim.Host != host || !slices.Contains(support.Levels, t.Claim.Level) {

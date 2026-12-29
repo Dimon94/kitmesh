@@ -100,8 +100,9 @@ class Desktop:
         self.close()
         self.start()
 
-    def observe(self, path, labels, wait_list=False):
-        deadline = time.monotonic() + 8
+    def observe(self, path, labels, wait_list=False, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + 8
         while True:
             self.request("idle")
             tree = self.request("tree")
@@ -141,10 +142,10 @@ class Desktop:
         path.write_bytes(png)
         return dict(summary, image=digest(png))
 
-    def screen(self, title, *labels, wait_list=False):
+    def screen(self, title, *labels, wait_list=False, deadline=None):
         self.number += 1
         path = self.t.output / f"{self.t.scenario}-{self.number:02d}-{title}.png"
-        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list))
+        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list, deadline))
         png = path.read_bytes()
         require(png.startswith(b"\x89PNG\r\n\x1a\n") and digest(png) == seen["image"], f"{title} 截图不符")
         require(all(label in seen["labels"] for label in labels), f"{title} 缺少预期文案")
@@ -191,22 +192,34 @@ class Desktop:
     def toggle_enable(self, server_id, close_after=True):
         self.press("mcp-edit-" + server_id)
         controls = self.screen("详情")
-        require("mcp-enable-" + server_id in controls, "详情内缺少暂停/启用开关")
-        self.press("mcp-enable-" + server_id)
-        if close_after:
+        key = "mcp-enable-" + server_id
+        require(key in controls, "详情内缺少暂停/启用开关")
+        self.press(key)
+        if close_after and self.f:
+            # 异步启停期间关闭按钮不可用，等待开关读回且局部等待结束。
+            deadline = time.monotonic() + 8
+            while True:
+                self.request("idle")
+                nodes = {n.get("key"): n.get("states", []) for n in self.request("tree")["nodes"]}
+                if (key in nodes and ("checked" in nodes[key]) != controls[key]["checked"]
+                        and "mcp-dismiss" in nodes and "disabled" not in nodes["mcp-dismiss"]):
+                    break
+                require(time.monotonic() < deadline, "启停后开关未更新或详情不能关闭")
             self.press("mcp-dismiss")
+            return deadline
 
     def submit(self, kind, **params):
+        deadline = None
         if kind in ("add", "edit"):
             before = self.t.disk()
             self.form(params["Draft"], kind == "edit")
             require(self.t.disk() == before, "提交前已启动或写入")
             self.press("mcp-save")
         elif kind in ("pause", "resume"):
-            self.toggle_enable(self.t.identity)
+            deadline = self.toggle_enable(self.t.identity)
         else:
             self.press("mcp-assign-" + self.t.identity + "-claude")
-        controls = self.screen("提交", wait_list=kind in ("add", "edit"))
+        controls = self.screen("提交", wait_list=kind in ("add", "edit", "pause", "resume"), deadline=deadline)
         require("mcp-reload" in controls and "mcp-create" in controls, "提交后未回到 MCP 列表")
 
     def row(self, name, assigned, enabled):

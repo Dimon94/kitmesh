@@ -17,7 +17,7 @@ var assets embed.FS
 func setTheme() {
 	light, dark := *ui.LightTheme(), *ui.DarkTheme()
 	light.Background, light.Surface, light.SurfaceHover = s.Hex("#ffffff"), s.Hex("#fafafa"), s.RGBA(0, 0, 0, 20.0/255)
-	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1a1a1b"), s.Hex("#1f1f21"), s.RGBA(255, 255, 255, 30.0/255)
+	dark.Background, dark.Surface, dark.SurfaceHover = s.Hex("#1b1b1d"), s.Hex("#222225"), s.RGBA(255, 255, 255, 30.0/255)
 	light.Text, light.TextMuted, light.Border = s.Hex("#272727"), s.Hex("#777777"), s.RGBA(0, 0, 0, 31.0/255)
 	dark.Text, dark.TextMuted, dark.Border = s.Hex("#dddddd"), s.Hex("#9a9a9b"), s.RGBA(255, 255, 255, 33.0/255)
 	light.AccentText, dark.AccentText = light.Background, s.Hex("#161616")

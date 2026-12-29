@@ -3,6 +3,7 @@ import base64
 from contextlib import ExitStack
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -73,8 +74,10 @@ class Desktop:
             sock = self.connections.enter_context(connect(self.process, address))
             self.stream = self.connections.enter_context(sock.makefile("rwb", buffering=0))
         for visit in range(2):
-            skills = self.screen("技能", "个人", "项目", "可更新")
-            require("lookup" in skills and "tab-mcp" in skills, "技能页缺少搜索框或 MCP 入口")
+            skills = self.screen("技能", "SKILL", "MCP", "可更新")
+            require("tab-skill" in skills and "tab-mcp" in skills, "技能页缺少顶栏切换入口")
+            require("lookup" in skills and re.fullmatch(r"搜索 [0-9]+ 个技能", skills["lookup"]["label"]),
+                    "技能页缺少显示技能数量的搜索框")
             self.press("tab-mcp")
             panel = self.screen("资源库", "资源库中", "重新核对")
             if visit == 0:

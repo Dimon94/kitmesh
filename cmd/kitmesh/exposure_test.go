@@ -106,3 +106,36 @@ func TestRowExposure(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyDetectedHostsContributeToLevel(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "claude")
+	dir := filepath.Join(l.Home, "alpha")
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
+	a := app.Open(l)
+	a.PreviewSource(dir)
+	a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Claude: p.Direct})
+	a.ConfirmInstall(a.Model().Preview.Review.ID)
+	a.CancelPreview()
+	if err := os.Rename(filepath.Join(l.Home, "bin"), filepath.Join(l.Home, "old-bin")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "codex")
+	a.Rescan()
+	view := ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+	defer view.Close()
+	if _, ok := view.AccessNamed("alpha 档位 停用"); !ok {
+		t.Fatal(view.Texts())
+	}
+	if err := view.Click("展开 alpha"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	for _, name := range []string{"Codex", "Claude Code", "Pi", "Antigravity"} {
+		for _, suffix := range []string{"", " 档位 停用"} {
+			if _, ok := view.AccessNamed("alpha · " + name + suffix); ok != (name == "Codex") {
+				t.Fatal(name, suffix, view.Texts())
+			}
+		}
+	}
+}

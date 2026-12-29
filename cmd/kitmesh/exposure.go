@@ -11,8 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var agents = []p.Host{p.Claude, p.Codex, p.Pi, p.Antigravity}
-
 type editExposure func([]p.Selection)
 
 func (r *member) bind(records p.Records) {
@@ -47,10 +45,10 @@ func (r member) selection(h p.Host, l p.ExposureLevel) p.Selection {
 	return p.Selection{Location: p.Location{RowID: r.RowID, Dir: r.Dir, DirectoryID: r.DirectoryID}, ID: r.id, Original: *r.original, Host: h, Level: l}
 }
 
-func (v *listRow) controls(rows []member, edit editExposure) {
+func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
 	writable := !slices.ContainsFunc(rows, func(r member) bool { return r.original == nil })
 	active := map[p.ExposureLevel]bool{}
-	for _, h := range agents {
+	for _, h := range hosts {
 		count := 0
 		for _, r := range rows {
 			if l := r.level(h); l != p.Disabled {
@@ -84,7 +82,9 @@ func (v *listRow) controls(rows []member, edit editExposure) {
 	if len(active) > 1 {
 		v.level = "各不相同"
 	}
-	v.levels = levels(rows, "", edit)
+	if len(hosts) > 0 {
+		v.levels = levels(rows, hosts, edit)
+	}
 }
 
 var levelUsage = map[p.ExposureLevel]struct{ summary, example string }{
@@ -94,7 +94,7 @@ var levelUsage = map[p.ExposureLevel]struct{ summary, example string }{
 	p.Disabled:   {"不给 AI 用，随时可以恢复", "例：暂时用不到的技能"},
 }
 
-func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
+func levels(rows []member, hosts []p.Host, edit editExposure) []levelChoice {
 	var choices []levelChoice
 	if slices.ContainsFunc(rows, func(r member) bool { return r.original == nil }) {
 		rows = nil
@@ -102,9 +102,9 @@ func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
 	for _, l := range []p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly, p.Disabled} {
 		var items []p.Selection
 		for _, r := range rows {
-			allOff := !slices.ContainsFunc(agents, func(h p.Host) bool { return r.level(h) != p.Disabled })
-			for _, h := range agents {
-				if host != "" && host != h || host == "" && !allOff && r.level(h) == p.Disabled || r.level(h) == l {
+			allOff := !slices.ContainsFunc(hosts, func(h p.Host) bool { return r.level(h) != p.Disabled })
+			for _, h := range hosts {
+				if !allOff && r.level(h) == p.Disabled || r.level(h) == l {
 					continue
 				}
 				items = append(items, r.selection(h, l))
@@ -119,17 +119,17 @@ func levels(rows []member, host p.Host, edit editExposure) []levelChoice {
 	return choices
 }
 
-func hostRows(a *app.App, r member, indent float32, edit editExposure) {
+func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExposure) {
 	hairline()
 	ui.Column().Style(s.Padding(4, 9, 8, indent-1)).Children(func() {
-		for _, h := range agents {
+		for _, h := range hosts {
 			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinHeight(36)).Children(func() {
 				ctx := ui.Current()
 				ui.Image(func() ui.ImageSource { return logo(string(h)+"@2x", false, ctx.Theme().Dark && h == p.Pi) }).Style(s.Width(18), s.Height(18))
 				name := hostNames([]p.Host{h})
 				ui.Text(name).Style(s.Grow(1))
 				row := listRow{title: r.Name + " · " + name, level: levelNames[r.level(h)]}
-				row.levels = levels([]member{r}, h, edit)
+				row.levels = levels([]member{r}, []p.Host{h}, edit)
 				levelButton(row)
 			})
 		}

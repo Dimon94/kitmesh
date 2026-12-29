@@ -330,7 +330,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 				if m.Query != "" && !single {
 					header.open = ui.NewSignal(true)
 				}
-				header.controls(g.all, edit)
+				header.controls(g.all, m.InstalledHosts, edit)
 				if !g.project {
 					footer = header.detail + "来自 " + g.title
 					if window.avatars != nil {
@@ -348,7 +348,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 						hairline()
 						child := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
 						child.actions(a, r)
-						child.controls([]member{r}, edit)
+						child.controls([]member{r}, m.InstalledHosts, edit)
 						if g.local {
 							child.level = ""
 							renderRow(child)
@@ -356,9 +356,9 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 						}
 						child.open = state(child.key, false)
 						renderRow(child)
-						inlineExpansion(child.open, func() { hostRows(a, r, 64, edit) })
+						inlineExpansion(child.open, func() { hostRows(a, r, 64, m.InstalledHosts, edit) })
 					} else {
-						hostRows(a, r, 48, edit)
+						hostRows(a, r, 48, m.InstalledHosts, edit)
 					}
 				}
 			}})
@@ -402,7 +402,7 @@ type levelChoice struct {
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
 	open := ui.NewSignal(false)
-	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).OnClick(func() { open.Set(!open.Peek()) }).Style(
+	anchor := ui.ButtonBase().Label(v.title+" 档位 "+v.level).Expanded(open).Disabled(len(v.levels) == 0).OnClick(func() { open.Set(!open.Peek()) }).Style(
 		s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
@@ -411,7 +411,7 @@ func levelButton(v listRow) {
 		})
 
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#303030"))))
+		panel.Style(s.Width(266), s.Padding(5), s.Gap(2), s.Radius(20), s.Background(tone(s.Hex("#f1f1f1"), s.Hex("#313134"))))
 		for _, choice := range v.levels {
 			b := ui.ButtonBase().Label(choice.title).Disabled(choice.run == nil).DimDisabled(false).Style(s.Gap(6), s.Align(s.Start), s.Padding(7, 16, 7, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			if choice.run != nil {

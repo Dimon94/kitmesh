@@ -68,14 +68,10 @@ func (a *avatarStore) badge(rows []member) *ui.Signal[*ui.Bitmap] {
 	a.images[owner] = img
 	ctx := ui.Current()
 	go func() {
-		bitmap := a.load(owner)
-		ctx.Post(func() {
-			if bitmap == nil {
-				delete(a.images, owner)
-				return
-			}
-			img.Set(bitmap)
-		})
+		// 失败时保留空信号，重建来源行沿用首字母。
+		if bitmap := a.load(owner); bitmap != nil {
+			ctx.Post(func() { img.Set(bitmap) })
+		}
 	}()
 	return img
 }

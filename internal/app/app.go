@@ -11,6 +11,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/audit"
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/git"
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	"github.com/Dimon94/kitmesh/internal/identity"
 	"github.com/Dimon94/kitmesh/internal/legacyresidue"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -31,17 +32,18 @@ const (
 )
 
 type Scan struct {
-	Residue  Residue
-	Located  *readmodel.Location
-	Mapping  *MappingReceipt
-	Blocked  error
-	Records  p.Records
-	Roots    []p.RootReport
-	Outcome  p.ScanOutcome
-	Issues   []p.Issue
-	Catalog  p.Catalog
-	Projects discovery.ProjectScan
-	evidence p.LocalEvidence
+	InstalledHosts []p.Host
+	Residue        Residue
+	Located        *readmodel.Location
+	Mapping        *MappingReceipt
+	Blocked        error
+	Records        p.Records
+	Roots          []p.RootReport
+	Outcome        p.ScanOutcome
+	Issues         []p.Issue
+	Catalog        p.Catalog
+	Projects       discovery.ProjectScan
+	evidence       p.LocalEvidence
 }
 
 type SkillReadModel struct {
@@ -129,7 +131,11 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 			issues = append(issues, p.Issue{Path: string(path), Reason: mapping.Reason})
 		}
 	}
-	return Scan{Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
+	var hosts []p.Host
+	for _, profile := range hostprofile.Available(locations) {
+		hosts = append(hosts, profile.Host)
+	}
+	return Scan{InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。

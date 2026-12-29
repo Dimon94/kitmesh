@@ -94,3 +94,30 @@ func (w *waitSlot) overlay(control func(), indicator func()) {
 		})
 	})
 }
+
+// 跟随 PrimaryButton 在活跃与失活窗口下的底色，返回对应可读前景色。
+func primaryWaitColor() func() s.Color {
+	ctx := ui.Current()
+	active := ctx.WindowActive()
+	return func() s.Color {
+		t := ctx.Theme()
+		if !active.Get() && t != nil && t.InactiveAccent.IsSet() && t.Resolve(t.InactiveAccent) != t.Resolve(t.Accent) {
+			return s.Palette.Text
+		}
+		return s.Palette.AccentText
+	}
+}
+
+// 与 uimotion.Spinner 保持一致的布局与读屏结构，并将前景色直接作用于转圈与文字。
+func waitSpinner(size float32, label string, color func() s.Color) ui.Element {
+	return ui.Row().Role(ui.RoleStatus).Label(label).Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.TextColor(color)).Children(func() {
+		ui.Box().AccessHidden(true).Style(s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Show(uimotion.Reduced, func() {
+				ui.Text("⋯").AccessHidden(true).Style(s.FontSize(size), s.TextColor(color))
+			}, func() {
+				ui.Spinner().AccessHidden(true).Style(s.Width(size), s.Height(size), s.TextColor(color))
+			})
+		})
+		ui.Text(label).AccessHidden(true)
+	})
+}

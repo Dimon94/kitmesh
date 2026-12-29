@@ -203,7 +203,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 				ui.Text(save).Style(s.When(saveWait.visible.Get, s.Opacity(0)))
 			})
 		}, func() {
-			uimotion.Spinner(14, "正在保存").Style(s.TextColor(s.Palette.AccentText))
+			waitSpinner(14, "正在保存", primaryWaitColor())
 		})
 	})
 

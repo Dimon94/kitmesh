@@ -65,3 +65,22 @@ type HostFact struct {
 	State    EntryState
 	Evidence WriteEvidence
 }
+
+// RouteProjection 按宿主独立交付。调用方先启动或重载 Router，再传入同一登记快照。
+// 关闭或断开时只恢复回执与现场一致的分组。再次调用会重新核对待核实项。
+type RouteProjection interface {
+	SyncRoutes(Snapshot, Router) map[AgentHost]RouteGroup
+}
+
+type RouteState string
+
+const (
+	RouteVerified     RouteState = "verified"
+	RouteUncertain    RouteState = "uncertain"
+	RouteDisconnected RouteState = "disconnected"
+)
+
+type RouteGroup struct {
+	State   RouteState
+	Problem *Failure
+}

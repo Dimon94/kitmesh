@@ -29,7 +29,8 @@ func (l *library) Import(g mcp.ConfirmedGroup) (mcp.ImportResult, error) {
 	operations.Lock()
 	defer operations.Unlock()
 	source, ok := l.host.(mcp.SourceProjection)
-	if !ok || len(g.Sources) == 0 || g.Before != nil {
+	if !ok || len(g.Sources) == 0 || g.Before != nil ||
+		!slices.Equal(g.Scope.Hosts, hostOrder[:]) || !slices.Equal(g.Sources, confirmations[g.Selection]) {
 		return rejected(sourceChanged())
 	}
 	if err := os.MkdirAll(filepath.Dir(l.path), 0700); err != nil {
@@ -57,7 +58,7 @@ func (l *library) Import(g mcp.ConfirmedGroup) (mcp.ImportResult, error) {
 	var group []sighting
 	// 全部键名供 row 判定 Pi 等价名，与列表一致。
 	seen := map[string][]sighting{}
-	for _, host := range g.Scope.Hosts {
+	for _, host := range hostOrder {
 		read, _ := source.Enumerate(host)
 		for _, e := range read.Entries {
 			seen[e.Key] = append(seen[e.Key], sighting{host, read.Path, e})
@@ -68,7 +69,7 @@ func (l *library) Import(g mcp.ConfirmedGroup) (mcp.ImportResult, error) {
 	}
 	// 与列表共用 row 的裁决；临时实例只为承接 row 记下的复核组，不影响任何扫描轮次。
 	probe := &discovery{groups: map[mcp.SelectionID]mcp.ConfirmedGroup{}}
-	row := probe.row(g.Scope, name, group, slicesSortedKeys(seen), snap, snapErr)
+	row := probe.row(name, group, slicesSortedKeys(seen), snap, snapErr)
 	if !sameGroup(g, group) {
 		return rejected(sourceChanged())
 	}

@@ -3,6 +3,7 @@ package library_test
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -50,6 +51,15 @@ func confirm(t *testing.T, d mcp.Discovery, scope mcp.PersonalScope, name string
 }
 
 func importer(lib mcp.Library) mcp.SourceLibrary { return lib.(mcp.SourceLibrary) }
+
+// confirmAndImport 按窗口提交路径先确认本轮选择，再逐组导入。
+func confirmAndImport(d mcp.Discovery, lib mcp.Library, selection mcp.SelectionID) (mcp.ImportResult, error) {
+	group, err := d.Confirm(selection)
+	if err != nil {
+		return mcp.ImportResult{Status: mcp.Rejected}, err
+	}
+	return importer(lib).Import(group)
+}
 
 func named(snap mcp.Snapshot, name string) []mcp.Entry {
 	var out []mcp.Entry
@@ -346,7 +356,9 @@ func TestImportS5NameJudgement(t *testing.T) {
 		g := confirm(t, d, allHosts, "local-echo")
 		stored := save(t, lib, libraryOnly(echoInput(s, "local-echo", `["--mode",""]`, `,"notes":"keep me"`))).Entries[0]
 		registry := s.registry(t)
-		if row := rows(d.Sources(allHosts))["local-echo"]; row.Capability != mcp.AlreadyInLibrary || row.Selection != "" {
+		// 另一窗口核对已入库状态，保留原窗口的同轮确认。
+		other, _ := s.discovery()
+		if row := rows(other.Sources(allHosts))["local-echo"]; row.Capability != mcp.AlreadyInLibrary || row.Selection != "" {
 			t.Fatalf("既有项可选: %+v", row)
 		}
 		res, err := importer(lib).Import(g)
@@ -458,7 +470,7 @@ func TestImportS8RejectsBlockedLibrary(t *testing.T) {
 			t.Fatal("拒绝改动了待办或登记")
 		}
 	})
-	t.Run("暂停的同定义只读", func(t *testing.T) {
+	t.Run("暂停拒绝且无成功ID", func(t *testing.T) {
 		s := newScan(t)
 		s.codexTable(t, `["--mode", ""]`, "")
 		d, lib := s.discovery()
@@ -467,7 +479,7 @@ func TestImportS8RejectsBlockedLibrary(t *testing.T) {
 		paused := save(t, lib, action(mcp.Pause, stored)).Entries[0]
 		registry := s.registry(t)
 		res, err := importer(lib).Import(g)
-		if res.Status == mcp.Created || (res.Status == mcp.Existing) != (err == nil) {
+		if res.Status != mcp.Rejected || res.ServerID != "" || err == nil || err.(*mcp.Failure).Remedy == "" {
 			t.Fatalf("暂停项结果不符: %+v %v", res, err)
 		}
 		if got := named(read(t, lib), "local-echo"); len(got) != 1 || got[0].Server.ID != paused.Server.ID || got[0].Server.Enabled {
@@ -651,4 +663,134 @@ func permutations(items []string) [][]string {
 		}
 	}
 	return out
+}
+
+func TestDiscoveryRejectsUnsafeLaunch(t *testing.T) {
+	for _, c := range []struct{ name, command, args string }{
+		{"URL用户信息", "demo", `["https://demo:synthetic@example.invalid/path"]`},
+		{"URL查询", "demo", `["--url=https://example.invalid/?key=synthetic"]`},
+		{"命令模板", "${UNRESOLVED_ROOT}/server", `[]`},
+		{"包装路由", "sh", `["-c","npx mcp-remote https://example.invalid/service"]`},
+		{"未知包装", "/bin/bash", `["-lc","run-service"]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newScan(t)
+			s.sentinel = c.command
+			s.codexTable(t, c.args, "")
+			s.codex(t, "codex-cli 0.180.0", c.args)
+			d, _ := s.discovery()
+			r := rows(d.Sources(allHosts))["local-echo"]
+			if r.Capability != mcp.ReadOnlySource || r.Selection != "" || r.Reason == nil || len(s.calls(t)) != 0 {
+				t.Fatal("不安全的启动声明进入查询或可选")
+			}
+			s.untouched(t, nil)
+		})
+	}
+}
+
+func TestDiscoveryRedactsInvalidKey(t *testing.T) {
+	s := newScan(t)
+	s.write(t, filepath.Join(s.loc.Home, ".claude.json"), `{"mcpServers":{"https://demo:synthetic@example.invalid":{"command":"demo"}}}`)
+	d, _ := s.discovery()
+	report := d.Sources(allHosts)
+	raw, err := json.Marshal(report)
+	must(t, err)
+	if len(report.Rows) != 1 || report.Rows[0].Capability != mcp.ReadOnlySource || report.Rows[0].Reason == nil || bytes.Contains(raw, []byte("synthetic")) {
+		t.Fatal("无效键未脱敏或缺少只读提示")
+	}
+}
+
+func TestDiscoveryRequiresUnambiguousReadback(t *testing.T) {
+	for _, c := range []struct{ file, old, new string }{
+		{"list.json", `"enabled":true`, `"enabled":false,"enabled":true`},
+		{"get.json", `"type":"stdio"`, `"type":"http","type":"stdio"`},
+		{"get.json", `,"env_vars":[]`, ""},
+	} {
+		t.Run(c.file, func(t *testing.T) {
+			s := newScan(t)
+			s.codexTable(t, `["--mode",""]`, "")
+			for _, p := range []string{filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), filepath.Join(s.root, "list.json"), filepath.Join(s.root, "get.json")} {
+				raw, err := os.ReadFile(p)
+				must(t, err)
+				v := strings.ReplaceAll(string(raw), `["TOKEN"]`, `[]`)
+				if filepath.Base(p) == c.file {
+					v = strings.Replace(v, c.old, c.new, 1)
+				}
+				s.write(t, p, v)
+			}
+			d, _ := s.discovery()
+			r := rows(d.Sources(allHosts))["local-echo"]
+			if r.Capability != mcp.ReadOnlySource || r.Selection != "" || reason(r).Code != mcp.SourceUnverified {
+				t.Fatal("缺证或重键仍可选择")
+			}
+		})
+	}
+}
+
+func TestImportBindsScan(t *testing.T) {
+	t.Run("重扫", func(t *testing.T) {
+		s := newScan(t)
+		s.codexTable(t, `["--mode",""]`, "")
+		d, lib := s.discovery()
+		g := confirm(t, d, allHosts, "local-echo")
+		d.Sources(allHosts)
+		res, err := importer(lib).Import(g)
+		if res.Status != mcp.Rejected || res.ServerID != "" || err == nil {
+			t.Fatal("重扫前的确认组仍可提交")
+		}
+		s.untouched(t, nil)
+	})
+	t.Run("跨窗口", func(t *testing.T) {
+		s := newScan(t)
+		s.codexTable(t, `["--mode",""]`, "")
+		first, _ := s.discovery()
+		id := rows(first.Sources(allHosts))["local-echo"].Selection
+		args := `["changed",""]`
+		s.codexTable(t, args, "")
+		s.codex(t, "codex-cli 0.180.0", args)
+		d, lib := s.discovery()
+		next := rows(d.Sources(allHosts))["local-echo"].Selection
+		res, err := confirmAndImport(d, lib, id)
+		if id == "" || next == "" || id == next || res.Status != mcp.Rejected || res.ServerID != "" || err == nil {
+			t.Fatal("另一窗口接受了旧选择")
+		}
+		s.untouched(t, nil)
+	})
+}
+
+func TestImportChecksPiOutsideFilter(t *testing.T) {
+	s := newScan(t)
+	s.codexTable(t, `["--mode",""]`, "")
+	d, lib := s.discovery()
+	g := confirm(t, d, codexOnly, "local-echo")
+	s.write(t, filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "mcp.json"), `{"mcpServers":{"local_echo":{"command":"other"}}}`)
+	res, err := importer(lib).Import(g)
+	if res.Status != mcp.Rejected || res.ServerID != "" || err == nil {
+		t.Error("确认未检查 Pi 占位")
+	}
+	r := rows(d.Sources(codexOnly))["local-echo"]
+	if r.Capability != mcp.ReadOnlySource || reason(r).Code != mcp.NameConflict {
+		t.Error("筛选绕过 Pi 占位")
+	}
+	s.untouched(t, nil)
+}
+
+func TestImportIsolatesUnrelatedDrift(t *testing.T) {
+	s := newScan(t)
+	d, lib := s.discovery()
+	save(t, lib, mcp.Change{Kind: mcp.Add, Draft: mcp.Draft{Input: definition.JSONInput(`{"name":"other","command":"demo"}`), Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}}}})
+	s.write(t, filepath.Join(s.loc.Home, ".claude.json"), `{"mcpServers":{"other":{"command":"changed"}}}`)
+	s.codexTable(t, `["--mode",""]`, "")
+	rr := rows(d.Sources(allHosts))
+	if rr["other"].Capability != mcp.ReadOnlySource || rr["other"].Sources[0].Origin != mcp.KitMeshDrifted {
+		t.Fatal("漂移项未隔离")
+	}
+	g, err := d.Confirm(rr["local-echo"].Selection)
+	must(t, err)
+	res, err := importer(lib).Import(g)
+	must(t, err)
+	if res.Status != mcp.Created || res.ServerID == "" {
+		t.Fatal("无关组未登记")
+	}
+	s.untouched(t, s.registry(t))
 }

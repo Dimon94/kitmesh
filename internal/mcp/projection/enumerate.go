@@ -211,7 +211,8 @@ func (p *projection) restore(entry *mcp.PersonalEntry, draft map[string]any) {
 }
 
 // 已知代理启动器转发到别处，插件目录变量依赖插件运行时。两者都不能当作个人直连。
-var routers = []string{"mcp-remote", "supergateway", "mcp-proxy"}
+var router = regexp.MustCompile(`(^|[^[:alnum:]_-])(mcp-remote|supergateway|mcp-proxy)($|[^[:alnum:]_-])`)
+var shells = []string{"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"}
 var pluginVariables = []string{"${CLAUDE_PLUGIN_ROOT}", "${extensionPath}"}
 
 func origin(def definition.Definition) mcp.SourceOrigin {
@@ -226,13 +227,13 @@ func origin(def definition.Definition) mcp.SourceOrigin {
 				return mcp.PluginSource
 			}
 		}
-		base := filepath.Base(word)
-		if at := strings.LastIndexByte(base, '@'); at > 0 {
-			base = base[:at]
-		}
-		if slices.Contains(routers, base) {
+		if router.MatchString(word) {
 			return mcp.RoutedSource
 		}
+	}
+	// 包装器可在运行时拼接命令，列举结果无法证明最终入口。
+	if slices.Contains(shells, strings.ToLower(filepath.Base(link.Command))) {
+		return mcp.UnknownSource
 	}
 	return mcp.DirectPersonal
 }
@@ -252,7 +253,10 @@ func unsafeText(def definition.Definition) string {
 				return "环境变量含明文值，无法证明不含凭据。"
 			}
 		}
-		for _, arg := range link.Args {
+		for _, arg := range append([]string{link.Command}, link.Args...) {
+			if strings.Contains(arg, "://") && strings.ContainsAny(arg, "@?#") {
+				return "启动内容中的地址可能含凭据。"
+			}
 			lower := strings.ToLower(arg)
 			if strings.Contains(arg, "$") || strings.Contains(arg, "{{") || strings.Count(arg, "%") >= 2 {
 				return "命令参数含宿主不展开的模板，无法保全。"

@@ -11,6 +11,16 @@ type LocalEvidence struct {
 	Associations map[CanonicalPath]Upstream
 	History      map[CanonicalPath][]Upstream
 	Issues       []Issue
+	Magpie       []MagpieSkill
+	// MagpieLinks 用扫描入口的原见路径定位 Magpie 中对应的名单条目。
+	MagpieLinks map[string]int
+}
+
+type MagpieSkill struct {
+	Name, LibraryPath string
+	Agents            []string
+	OffHere           bool
+	Installations     []Installation
 }
 
 type Takeover struct {
@@ -23,6 +33,7 @@ type RowID string
 
 type Catalog struct {
 	Projects      map[CanonicalPath]Project
+	Magpie        []MagpieSkill
 	Skills        []Skill
 	Unattributed  []Row
 	Installations []Installation

@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -502,7 +503,11 @@ func hostNames(hosts []p.Host) []string {
 
 // Reconcile 只消费已确认影响与成功提交的 Records。按需目标先写入口，再按宿主交 SyncIndex；
 // 其他档位须等该宿主的索引行撤回后才去掉隔离或删除入口，索引失败时入口保持原样。实物一致时零写。
+// 项目范围不经此入口，非空 Scope.Workspace 整批拒绝且零写入。
 func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readback {
+	if approved.Scope.Workspace != "" {
+		return rejectAll(approved.Targets, fmt.Sprintf("%s 是项目范围，不经个人调和。请从项目设置调整。", approved.Scope.Workspace))
+	}
 	x := s.run()
 	results := make([]p.Readback, len(approved.Targets))
 	rows := make([]indexRow, len(results))
@@ -661,17 +666,22 @@ func currentClaims(records p.Records, approved p.ExitScope) bool {
 
 // Withdraw 按已确认的旧范围逐宿主撤回：先按撤后主张重建该宿主索引并在末位消费者时撤规则，
 // 再删入口。该宿主任一步失败后，余下入口记为未执行；重查时按实物重新核对，不沿用旧观察。
+// 项目范围不经此入口，非空 Scope.Workspace 全部记为未执行且零写入。
 func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
 	var w p.Withdrawal
 	for _, kept := range approved.Preserved {
 		w.Preserved = append(w.Preserved, kept.Path)
 	}
-	records, err := registry.New(s.locations).Load()
-	if err == nil && !currentClaims(records, approved) {
+	failed := filepath.Join(s.locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	var records p.Records
+	var err error
+	if approved.Scope.Workspace != "" {
+		failed, err = string(approved.Scope.Workspace), errors.New("这是项目范围，不经个人撤回。请从项目设置调整。")
+	} else if records, err = registry.New(s.locations).Load(); err == nil && !currentClaims(records, approved) {
 		err = errors.New("主张在确认后已变化。未执行撤回，请重新预览后确认。")
 	}
 	if err != nil {
-		w.Failed = append(w.Failed, issue(filepath.Join(s.locations.ConfigDir, "com.dimon.kitmesh", "registry.json"), err))
+		w.Failed = append(w.Failed, issue(failed, err))
 		for _, t := range approved.Targets {
 			w.NotRun = append(w.NotRun, t.Path)
 		}

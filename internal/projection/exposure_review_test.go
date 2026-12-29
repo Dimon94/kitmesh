@@ -260,3 +260,40 @@ func TestS6ConfirmBindsPreviewedBody(t *testing.T) {
 		}
 	})
 }
+
+// 个人调和与撤回不接受项目范围：带非空 Scope.Workspace 时整批拒绝，Home 与个人层零写入。
+func TestPersonalReconcileAndWithdrawRejectProjectScope(t *testing.T) {
+	r := newExposureRig(t)
+	project := p.CanonicalPath(r.x.Main.Root)
+	catalog := r.catalog(t, r.records)
+	impact, err := r.projector.PreviewExposure(r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Codex: p.Disabled}), catalog, r.records)
+	if err != nil || len(impact.Targets) == 0 {
+		t.Fatalf("预览 %v %+v", err, impact)
+	}
+	committed, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, r.x.Locations.Home, r.x.Locations.ConfigDir)
+	impact.Scope.Workspace = project
+	for _, rb := range r.projector.Reconcile(impact, committed) {
+		if rb.Entry != p.VerificationFailed || len(rb.Issues) != 1 {
+			t.Fatalf("项目范围的调和应被拒绝 %+v", rb)
+		}
+	}
+	if diff := changed(before, tree(t, r.x.Locations.Home, r.x.Locations.ConfigDir)); len(diff) != 0 {
+		t.Fatalf("拒绝的调和写入了 %v", diff)
+	}
+
+	release, err := r.projector.PreviewExposure(p.SelectionSet{Operation: p.ReleaseManaged, Items: []p.Selection{{ID: r.x.ID}}}, p.Catalog{}, committed)
+	if err != nil || len(release.Targets) == 0 {
+		t.Fatalf("解除预览 %v %+v", err, release)
+	}
+	scope := p.ExitScope{Scope: p.SurfaceScope{Workspace: project}, ID: r.x.ID, Claims: committed.Claims, Release: true, Targets: release.Targets}
+	if w := r.projector.Withdraw(scope); len(w.Failed) != 1 || len(w.NotRun) != len(scope.Targets) || len(w.Removed) != 0 {
+		t.Fatalf("项目范围的撤回应全部未执行 %+v", w)
+	}
+	if diff := changed(before, tree(t, r.x.Locations.Home, r.x.Locations.ConfigDir)); len(diff) != 0 {
+		t.Fatalf("拒绝的撤回写入了 %v", diff)
+	}
+}

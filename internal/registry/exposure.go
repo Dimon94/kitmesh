@@ -36,6 +36,7 @@ func SetExposure(items []p.Claim) Change {
 }
 
 // SetProjectExposure 按规范技能路径与宿主保存项目主张。常驻自动是项目缺省，提交时撤掉该例外。
+// 前提：本函数不核对项目根与技能身份。调用方只能传 projection.ApplyProject 已按项目入口绑定、且全部读回无 Issues 的目标。
 func SetProjectExposure(items []p.ProjectClaim) Change {
 	return Change{exposure: &exposureChange{projects: append([]p.ProjectClaim{}, items...)}}
 }

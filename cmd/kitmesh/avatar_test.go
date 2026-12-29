@@ -95,7 +95,7 @@ func TestFailedAvatarOnRowRebuild(t *testing.T) {
 	rows := []member{{id: p.SkillID{Source: id}, Entry: readmodel.Entry{Checkouts: []p.Checkout{{Source: id, Root: p.CanonicalPath(filepath.Join(store.support, "Sources", "team"))}}}}}
 	revision := ui.NewSignal(0)
 	view := ui.NewTester(func() {
-		ui.Dynamic(func() { revision.Get(); rowTitle("team", "示例", "T", store.badge(rows)) })
+		ui.Dynamic(func() { revision.Get(); rowTitle("team", "示例", "T", store.badge(rows), false) })
 	}, 320, 80)
 	defer view.Close()
 	for i := 1; i <= 5; i++ {

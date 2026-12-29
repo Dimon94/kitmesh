@@ -81,7 +81,7 @@ def check_files(home, env):
 def check_window(home, config, request, press, key, search, expect, capture):
     first, local = (home / ".agents/skills" / name for name in ("demo", "local"))
     gate = home / "proceed"
-    summary = "检查完成：成功 1 · 失败 0 · 不适用 1"
+    summary = "检查全部完成：成功 1 · 失败 0 · 不适用 1"
     row = "one　核对上游版本"
     assert "检查更新" not in expect("检查中 0/1")
     gate.touch()
@@ -583,9 +583,12 @@ def exercise(stream, home, config, output, phase):
     key("CmdOrCtrl+R")
     expect("还没有找到技能", "个人 · 0 个技能")
     press("projects")
-    expect("0 个项目 · 0 个技能", "还没有找到项目技能", "用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。",
-           str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
+    expect("0 个项目 · 0 个技能", "还没有找到项目技能", "用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。")
     capture("project-empty")
+    request("menu", path=["KitMesh", "设置…"])
+    expect("项目文件夹", str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
+    press("done")
+    expect("还没有找到项目技能")
     press("personal")
     root.write_text("not a directory")
     key("CmdOrCtrl+R")

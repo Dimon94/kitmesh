@@ -25,7 +25,7 @@ func checkMessage(m app.SkillReadModel) string {
 	if summary := m.Summary; summary != nil {
 		var parts []string
 		if summary.Succeeded+summary.Failed > 0 {
-			result := map[p.Outcome]string{p.RunComplete: "检查完成", p.RunFailed: "检查失败", p.RunPartial: "部分完成"}
+			result := map[p.Outcome]string{p.RunComplete: "检查全部完成", p.RunFailed: "检查失败", p.RunPartial: "部分完成"}
 			parts = append(parts, result[summary.Outcome], fmt.Sprintf("成功 %d · 失败 %d · 可更新 %d", summary.Succeeded, summary.Failed, len(m.Candidates())))
 		} else if len(m.Copies) == 0 {
 			parts = append(parts, "没有可检查的目录")
@@ -76,7 +76,7 @@ func checkStatus(a *app.App) {
 			return
 		}
 		if v := m.Summary; v != nil {
-			title, icon, color := "检查完成", "circle-check", s.Hex("#34c759")
+			title, icon, color := "检查全部完成", "circle-check", s.Hex("#34c759")
 			if v.Outcome == p.RunFailed {
 				title, icon, color = "检查失败", "circle-x", s.Hex("#ff3b30")
 			} else if v.Outcome == p.RunPartial {

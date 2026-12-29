@@ -100,7 +100,7 @@ def exercise(process, stream, home, registry, scenario):
         window(False)
         menu(status, check="正在检查 · 已完成 0 / 1 个目录")
         (home / "proceed").touch()
-        summary = "检查完成 · 成功 1 · 失败 0 · 可更新 1 · 跳过 1"
+        summary = "检查全部完成 · 成功 1 · 失败 0 · 可更新 1 · 跳过 1"
         deadline = time.monotonic() + 10
         while [summary, False] not in native("menu", True):
             assert time.monotonic() < deadline, "未收到原批检查摘要"

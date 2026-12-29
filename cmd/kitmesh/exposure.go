@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -36,7 +37,7 @@ func (r member) level(h p.Host) p.ExposureLevel {
 		return cmp.Or(r.claims[h].Level, p.Disabled)
 	}
 	if slices.Contains(r.Hosts, h) {
-		return p.Direct
+		return cmp.Or(r.projectLevels[h], p.Direct)
 	}
 	return p.Disabled
 }
@@ -46,6 +47,13 @@ func (r member) selection(h p.Host, l p.ExposureLevel) p.Selection {
 }
 
 func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
+	if rows[0].Workspace != "" {
+		v.projectControls(rows, hosts)
+		if v.level != "" {
+			v.levels = levels(nil, nil, nil)
+		}
+		return
+	}
 	writable := !slices.ContainsFunc(rows, func(r member) bool { return r.original == nil })
 	active := map[p.ExposureLevel]bool{}
 	for _, h := range hosts {
@@ -84,6 +92,44 @@ func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
 	}
 	if len(hosts) > 0 {
 		v.levels = levels(rows, hosts, edit)
+	}
+}
+
+// 项目只展示扫描到的读者和登记档位。未关联的技能不参与该宿主的混合态。
+func (v *listRow) projectControls(rows []member, hosts []p.Host) {
+	for _, h := range hosts {
+		support := hostprofile.Support(p.Profile{Host: h}, p.SurfaceScope{Workspace: rows[0].Workspace, Host: h})
+		readable, enabled := 0, 0
+		for _, r := range rows {
+			if !slices.Contains(r.Hosts, h) {
+				continue
+			}
+			readable++
+			level := r.level(h)
+			if level != p.Disabled {
+				enabled++
+			}
+			if len(support.Levels) > 0 {
+				label := levelNames[level]
+				if v.level == "" {
+					v.level = label
+				} else if v.level != label {
+					v.level = "各不相同"
+				}
+			}
+		}
+		b := agentButton{name: string(h), label: v.title + " · " + hostNames([]p.Host{h}), on: enabled > 0 && enabled == readable, mixed: enabled > 0 && enabled < readable}
+		switch {
+		case readable == 0:
+			b.opacity = 0.2
+		case len(support.Levels) == 0:
+			b.opacity = 0.45
+		case enabled == 0:
+			b.opacity = 0.35
+		default:
+			b.opacity = 1
+		}
+		v.agents = append(v.agents, b)
 	}
 }
 

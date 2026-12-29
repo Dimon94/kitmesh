@@ -246,3 +246,37 @@ func TestHiddenHostRecordsUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectCardReaders(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "claude", "codex", "pi", "antigravity")
+	root := filepath.Join(l.Home, "demo-app")
+	testkit.Write(t, filepath.Join(root, ".claude/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: 发布\n---\n")
+	testkit.Write(t, filepath.Join(root, ".agents/skills/lint/SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+	a := app.Open(l)
+	if err := a.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectScope(app.Projects)
+	view := ui.NewTester(func() { library(a, newWindowState(a), exposureDialog(a)) }, 860, 640)
+	defer view.Close()
+	for _, label := range []string{"demo-app 档位 常驻自动", "lint 档位 常驻自动", root + " · 文件留在项目里，用法只在你的电脑上生效"} {
+		if _, ok := view.AccessNamed(label); !ok {
+			t.Fatal(label, view.Texts())
+		}
+	}
+	if _, ok := view.AccessNamed("deploy 档位 常驻自动"); ok {
+		t.Fatal("Claude Code 不支持项目调档")
+	}
+	m := a.Model()
+	var row listRow
+	row.controls(groups(m, windowScope{Kind: app.Projects}, false)[0].all, m.InstalledHosts, nil)
+	if len(row.agents) != 4 {
+		t.Fatal(row.agents)
+	}
+	for _, b := range row.agents {
+		if b.mixed || !b.on || b.toggle != nil {
+			t.Fatal(b)
+		}
+	}
+}

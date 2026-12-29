@@ -23,6 +23,7 @@ type action struct {
 type agentButton struct {
 	name, label string
 	on, mixed   bool
+	opacity     float32
 	toggle      func()
 }
 
@@ -32,7 +33,7 @@ type listRow struct {
 	avatar                           *ui.Signal[*ui.Bitmap]
 	levels                           []levelChoice
 	agents                           []agentButton
-	update                           bool
+	update, project                  bool
 	read                             func()
 	open                             *ui.Signal[bool]
 }
@@ -51,7 +52,11 @@ func sourceCard(v listCard) {
 			v.body()
 			if v.footer != "" {
 				hairline()
-				ui.Text(v.footer).Style(muted, s.Height(30), s.Padding(6, 10, 6, 47), s.MaxLines(1))
+				left := 47
+				if v.header.project {
+					left = 14
+				}
+				ui.Text(v.footer).Style(muted, s.Height(30), s.Padding(6, 10, 6, float32(left)), s.MaxLines(1))
 			}
 		})
 	})
@@ -102,16 +107,20 @@ func agentToggle(v agentButton) {
 				name += "@2x"
 			}
 			return logo(name, !v.on && !v.mixed, c.Theme().Dark && v.name == "pi")
-		}).Style(s.Width(18), s.Height(18), s.When(!v.on && !v.mixed, s.Opacity(0.3)), s.When(v.mixed, s.Opacity(0.7)))
+		}).Style(s.Width(18), s.Height(18), s.When(!v.on && !v.mixed, s.Opacity(0.3)), s.When(v.mixed, s.Opacity(0.7)), s.When(v.opacity > 0, s.Opacity(v.opacity)))
 	})
 }
 
-func rowTitle(title, detail, badge string, avatar *ui.Signal[*ui.Bitmap]) {
+func rowTitle(title, detail, badge string, avatar *ui.Signal[*ui.Bitmap], project bool) {
 	if badge != "" {
 		ui.Show(func() bool { return avatar != nil && avatar.Get() != nil }, func() {
 			ui.Image(avatar.Peek()).Fit(ui.Cover).Label(title+" 头像").Style(s.Width(28), s.Height(28), s.Radius(7))
 		}, func() {
 			ui.Box().Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(inset()), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				if project {
+					symbol("folder", 17)
+					return
+				}
 				ui.Text(badge).Style(s.TextColor(tone(s.Palette.TextMuted, s.Hex("#a2a2a3"))), s.FontWeight(s.Medium), s.When(badge == "+", s.FontSize(16), s.FontWeight(s.Semibold), s.Translate(0, -0.5)))
 			})
 		})
@@ -158,7 +167,7 @@ func renderRow(v listRow) {
 				return true
 			})
 		}
-		title.Children(func() { rowTitle(v.title, v.detail, v.badge, v.avatar) })
+		title.Children(func() { rowTitle(v.title, v.detail, v.badge, v.avatar, v.project) })
 		if len(v.menu) > 0 {
 			ui.ButtonBase().Label("更多 "+v.title).PopoverMenuButton(rowMenu(v.menu)).Style(
 				s.Width(24), s.Height(26), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Focused(s.Opacity(1))).
@@ -192,9 +201,10 @@ func renderRow(v listRow) {
 
 type member struct {
 	readmodel.Entry
-	id       p.SkillID
-	original *p.Original
-	claims   map[p.Host]p.Claim
+	id            p.SkillID
+	original      *p.Original
+	claims        map[p.Host]p.Claim
+	projectLevels map[p.Host]p.ExposureLevel
 }
 
 type group struct {
@@ -225,6 +235,13 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 			candidates[id] = true
 		}
 	}
+	projectLevels := map[p.CanonicalPath]map[p.Host]p.ExposureLevel{}
+	for _, claim := range m.Records.ProjectClaims {
+		if projectLevels[claim.Path] == nil {
+			projectLevels[claim.Path] = map[p.Host]p.ExposureLevel{}
+		}
+		projectLevels[claim.Path][claim.Host] = claim.Level
+	}
 	byKey := map[string]*group{}
 	var out []*group
 	add := func(k p.Skill) {
@@ -251,7 +268,9 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool) []*group {
 			out = append(out, g)
 		}
 		r := member{Entry: readmodel.Entry{Row: k.Row, Hosts: hosts[k.RowID], BindableCopies: copies[k.RowID], Checkouts: k.Checkouts}, id: k.ID}
-		if !project && !local {
+		if project {
+			r.projectLevels = projectLevels[k.Dir]
+		} else if !local {
 			r.bind(m.Records)
 		}
 		g.all = append(g.all, r)
@@ -336,7 +355,10 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 					header.open = ui.NewSignal(true)
 				}
 				header.controls(g.all, m.InstalledHosts, edit)
-				if !g.project {
+				if g.project {
+					header.project = true
+					footer = string(g.all[0].Workspace) + " · 文件留在项目里，用法只在你的电脑上生效"
+				} else {
 					footer = header.detail + "来自 " + g.title
 					if window.avatars != nil {
 						header.avatar = window.avatars.badge(g.all)
@@ -393,7 +415,7 @@ func welcome(a *app.App) {
 		ui.Text("还没有找到技能").Style(s.FontSize(20), s.Height(24), s.FontWeight(s.Semibold), s.LetterSpacing(-1), s.Translate(0, -2))
 		ui.Text("以后在这一个列表里，决定哪个 AI 能用、什么时候用。").Style(s.TextColor(canvasMuted()), s.Height(16), s.LetterSpacing(-0.12), s.Margin(4, 0, 16))
 		ui.Row().Style(card, line, s.Gap(12), s.MinHeight(52), s.Padding(6, 9)).Children(func() {
-			rowTitle("添加技能", "链接或本机文件夹", "+", nil)
+			rowTitle("添加技能", "链接或本机文件夹", "+", nil, false)
 			addSourceButton(a, "添加", "empty-source")
 		})
 	})

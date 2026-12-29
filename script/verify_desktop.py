@@ -582,6 +582,7 @@ def exercise(stream, home, config, output, phase):
     root.rename(home / "outside")
     key("CmdOrCtrl+R")
     expect("还没有找到技能", "个人 · 0 个技能")
+    press("scope-picker")
     press("projects")
     expect("0 个项目 · 0 个技能", "还没有找到项目技能", "用 Claude Code 或 Codex 打开过且包含技能的项目会自动列出；其余项目可在设置页手动添加。")
     capture("project-empty")
@@ -589,6 +590,7 @@ def exercise(stream, home, config, output, phase):
     expect("项目文件夹", str(home / ".claude.json") + " 尚无项目记录。可在设置中手动添加项目文件夹。")
     press("done")
     expect("还没有找到项目技能")
+    press("scope-picker")
     press("personal")
     root.write_text("not a directory")
     key("CmdOrCtrl+R")
@@ -600,9 +602,21 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
     manual, auto = home / "Handbook", home / "Atlas"
 
     def selected(name):
-        tabs = [n for n in request("tree")["nodes"] if n.get("key") in ("personal", "projects")]
-        assert [(n["key"], n["role"]) for n in tabs] == [("personal", "button"), ("projects", "button")]
-        assert [n["key"] for n in tabs if "selected" in n.get("states", [])] == [name], tabs
+        nodes = request("tree")["nodes"]
+        tabs = [n for n in nodes if n.get("key") in ("tab-skill", "tab-mcp")]
+        assert [(n["key"], n["role"], n["label"]) for n in tabs] == [
+            ("tab-skill", "button", "SKILL"), ("tab-mcp", "button", "MCP")]
+        assert [n["key"] for n in tabs if "selected" in n.get("states", [])] == ["tab-skill"], tabs
+        picker = next(n for n in nodes if n.get("key") == "scope-picker")
+        assert picker["label"] == {"personal": "范围：个人", "projects": "范围：全部项目"}[name], picker
+        press("scope-picker")
+        expect("管理项目文件夹…")
+        choices = [n for n in request("tree")["nodes"] if n.get("key") in ("personal", "projects")
+                   or n.get("key", "").startswith("scope:")]
+        assert [(n["key"], n["role"]) for n in choices[:2]] == [("personal", "button"), ("projects", "button")]
+        assert [n["key"] for n in choices if "selected" in n.get("states", [])] == [name], choices
+        key("Escape")
+        request("idle")
 
     def read(summary, directory, after):
         label = "release　" + summary
@@ -619,11 +633,14 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         expect("1 个项目 · 1 个技能", "Atlas　1 个技能", ATLAS)
         selected("projects")
         capture("project-only")
+        press("scope-picker")
         press("personal")
         expect("还没有找到技能")
         selected("personal")
+        press("scope-picker")
         press("projects")
-        request("menu", path=["KitMesh", "设置…"])
+        press("scope-picker")
+        press("manage-projects")
         expect("自动发现", str(auto), "Claude Code · 1 个技能", "手动添加")
         press("add")
         press("cancel")
@@ -688,10 +705,26 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         search("无此技能", 0, [])
         key("Escape")
         expect("个人 · 3 个技能", REVIEW, RELEASE)
+        press("scope-picker")
         press("projects")
         expect("2 个项目 · 2 个技能", "Atlas　1 个技能")
         selected("projects")
         capture("project-restart")
+        press("scope-picker")
+        press("scope:" + str(auto))
+        assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能", "全部", "可更新")
+        press("tab-mcp")
+        expect("重新核对", "添加服务器")
+        controls = {n["key"]: n for n in request("tree")["nodes"] if n.get("key")}
+        assert {"mcp-count", "mcp-reload", "mcp-create"} <= controls.keys()
+        assert not {"scope-picker", "all", "updates"} & controls.keys()
+        assert "selected" in controls["tab-mcp"]["states"]
+        assert "selected" not in controls["tab-skill"].get("states", [])
+        press("tab-skill")
+        assert DRAFT not in expect("范围：Atlas", ATLAS, "搜索 5 个技能")
+        press("scope-picker")
+        press("projects")
+        expect("2 个项目 · 2 个技能", ATLAS, DRAFT)
         press("workspace:" + str(manual))
         expect(ATLAS, "展开 Handbook")
         search("rEleASe", 3, [RELEASE, ATLAS, DRAFT])

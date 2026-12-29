@@ -36,7 +36,7 @@ func main() {
 			TitleBarStyle: mygo.TitleBarHiddenInset,
 			Content: ui.View(func() {
 				ui.Shortcut(ui.Cmd, ui.KeyW, window.Close)
-				mainWindow(a, avatars)
+				mainWindow(a, loc, avatars)
 			}),
 		})
 		window.OnShow(a.WindowOpened)

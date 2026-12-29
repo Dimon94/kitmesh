@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/mcp/panel"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -85,16 +86,15 @@ func hostNames(hosts []p.Host) string {
 	return strings.Join(names, " · ")
 }
 
-func mainWindow(a *app.App, avatars *avatarStore) {
+func mainWindow(a *app.App, loc p.Locations, avatars *avatarStore) {
 	setTheme()
 	settings, mapping := ui.NewSignal(false), ui.NewSignal(false)
 	state := newWindowState(a)
 	state.avatars = avatars
-	edit := exposureDialog(a)
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 			m := a.Model()
-			if !m.Loading && m.Reader == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() {
+			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() {
 				run()
 			}
 		}}
@@ -116,6 +116,11 @@ func mainWindow(a *app.App, avatars *avatarStore) {
 		{Label: "帮助", Submenu: []*mygo.MenuItem{menuItem("操作记录…", "", a.OpenHistory)}},
 	}))
 	mappingPanel(a, mapping, "来源映射", 560, func(finish func(error)) { mappingRecords(a, ui.Untrack(a.Model), finish) })
+	windowContent(a, loc, state, settings)
+}
+
+func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui.Signal[bool]) {
+	edit := exposureDialog(a)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
 			ui.Column().Style(s.Height(s.Fill), s.Padding(52, 24, 0), s.Gap(16)).Children(func() {
@@ -126,9 +131,13 @@ func mainWindow(a *app.App, avatars *avatarStore) {
 				})
 			})
 		}, func() {
-			toolbar(a, state)
-			ui.Show(func() bool { return a.Model().Loading }, loading, func() {
-				ui.Show(func() bool { return a.Model().Blocked != nil }, func() { recoveryView(a) }, func() { library(a, state, edit) })
+			toolbar(a, state, settings)
+			ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(16), s.Padding(2, 14, 12)).Children(func() { panel.View(loc) })
+			}, func() {
+				ui.Show(func() bool { return a.Model().Loading }, loading, func() {
+					ui.Show(func() bool { return a.Model().Blocked != nil }, func() { recoveryView(a) }, func() { library(a, state, edit) })
+				})
 			})
 		})
 	})
@@ -189,6 +198,7 @@ type windowScope struct {
 }
 
 type windowState struct {
+	tab      *ui.Signal[int]
 	scope    *ui.Signal[windowScope]
 	query    *ui.Signal[string]
 	filter   *ui.Signal[int]
@@ -198,7 +208,7 @@ type windowState struct {
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
+	state := &windowState{tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
 	ui.Watch(state.query.Get, func(value, _ string) {
 		a.Search(value)
 		if strings.TrimSpace(value) == "" && state.scope.Peek().Kind != a.Model().Scope {
@@ -213,11 +223,15 @@ func (state *windowState) current(m app.SkillReadModel) windowScope {
 	if scope.Kind == app.Automatic {
 		scope.Kind = m.ActiveScope()
 	}
+	if path := scope.Project; path != "" && m.Catalog.Projects[path].Representative != path &&
+		!slices.ContainsFunc(m.Records.ProjectRoots, func(root p.RegisteredRoot) bool { return root.Path == path }) {
+		// 已从设置移除且宿主不再记录该项目，回到全部项目。
+		scope.Project = ""
+	}
 	return scope
 }
 
-func toolbar(a *app.App, state *windowState) {
-	query, filter := state.query, state.filter
+func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 	titleBar := ui.Current().TitleBar()
 	insetLeft := 14
 	if runtime.GOOS == "darwin" {
@@ -227,45 +241,48 @@ func toolbar(a *app.App, state *windowState) {
 		bar := titleBar.Get()
 		return s.Padding(0, 14+bar.Right, 0, max(float32(insetLeft), bar.Left+14))
 	})).Children(func() {
-		segmented(segments{[]string{"个人", "项目"}, []string{"personal", "projects"}, func() int { return int(state.current(a.Model()).Kind - app.Personal) }, func(i int) {
-			kind := app.Personal + app.Scope(i)
-			state.scope.Set(windowScope{Kind: kind})
-			if kind == app.Projects {
-				filter.Set(0)
-			}
-			a.SelectScope(kind)
-		}, false})
-		placeholder := func() string {
-			c := a.Model().Catalog
-			return fmt.Sprintf("搜索 %d 个技能", len(c.Skills)+len(c.Unattributed))
-		}
-		search := ui.TextInput(query).Placeholder(placeholder)
-		search.Label(placeholder).Key("lookup").Style(
-			s.PlaceholderColor(controlMuted()), s.MaxWidth(240), s.Grow(1), s.Basis(240), s.Height(28), s.Padding(0, 10), s.Radius(7), s.BorderWidth(0), s.Background(inset())).
-			Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil })
-		search.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key == ui.KeyEscape {
-				query.Set("")
-				return true
-			}
-			return false
-		})
-		ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
-		ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
-		segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
-		ui.Show(func() bool { return a.Model().Progress != nil }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
-			ui.Text(func() string { return checkMessage(a.Model()) }).Style(muted)
+		segmented(segments{[]string{"SKILL", "MCP"}, []string{"tab-skill", "tab-mcp"}, state.tab.Get, state.tab.Set, false})
+		searchStyle := s.Of(s.PlaceholderColor(controlMuted()), s.MaxWidth(240), s.Grow(1), s.Basis(240), s.Height(28), s.Padding(0, 10), s.Radius(7), s.BorderWidth(0), s.Background(inset()))
+		ui.Show(func() bool { return state.tab.Get() == 1 }, func() {
+			// panel.View 自持重新核对和添加操作，顶栏不触发技能命令。
+			ui.TextInput(ui.NewSignal("")).Placeholder("暂不支持搜索 MCP").Disabled(true).Style(searchStyle)
+			ui.Box().Style(s.Width(scopeWidth + 120 + 8))
+			ui.ButtonBase().Disabled(true).Label("请在下方重新核对").Tooltip("请在下方重新核对").Style(s.Width(24), s.Height(28)).Children(func() { symbol("rotate-cw", 15) })
+			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
+			pill("添加", false).Disabled(true).Tooltip("请在下方添加服务器")
 		}, func() {
-			ui.ButtonBase().Label("检查更新").Key("check").Style(
-				s.Width(24), s.Height(28)).
-				Disabled(func() bool { m := a.Model(); return m.Blocked != nil || m.Loading || m.CheckBlocked != "" }).
-				OnClick(a.CheckNow).
-				Children(func() { symbol("rotate-cw", 15) })
+			query, filter := state.query, state.filter
+			scopePicker(a, state, settings)
+			placeholder := ui.NewMemo(func() string {
+				return fmt.Sprintf("搜索 %d 个技能", scopeCounts(a.Model()).total)
+			})
+			search := ui.TextInput(query).Placeholder(placeholder)
+			search.Label(placeholder).Key("lookup").Style(searchStyle).
+				Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil })
+			search.OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape {
+					query.Set("")
+					return true
+				}
+				return false
+			})
+			ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
+			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
+			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
+			ui.Show(func() bool { return a.Model().Progress != nil }, func() {
+				ui.Spinner().Style(s.Width(14), s.Height(14))
+				ui.Text(func() string { return checkMessage(a.Model()) }).Style(muted)
+			}, func() {
+				ui.ButtonBase().Label("检查更新").Key("check").Style(
+					s.Width(24), s.Height(28)).
+					Disabled(func() bool { m := a.Model(); return m.Blocked != nil || m.Loading || m.CheckBlocked != "" }).
+					OnClick(a.CheckNow).
+					Children(func() { symbol("rotate-cw", 15) })
+			})
+			ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
+			ui.Show(func() bool { return len(a.Model().Candidates()) > 0 }, func() { pill("全部更新", true).Disabled(true) })
+			ui.Show(func() bool { return a.Model().Blocked == nil }, func() { addSourceButton(a, "添加", "add-source") })
 		})
-		ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
-		ui.Show(func() bool { return len(a.Model().Candidates()) > 0 }, func() { pill("全部更新", true).Disabled(true) })
-		ui.Show(func() bool { return a.Model().Blocked == nil }, func() { addSourceButton(a, "添加", "add-source") })
 	})
 }
 

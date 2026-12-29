@@ -61,6 +61,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			closeEditor()
 		}
 	})
+	policyError := ui.NewSignal("")
 	submit := func(change mcp.Change) {
 		if pauseWait.visible.Peek() || saveWait.visible.Peek() || directWait.visible.Peek() {
 			return
@@ -71,7 +72,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 			wait = pauseWait
 		case mcp.SetServerRoute:
 			wait = directWait
-		case mcp.Add, mcp.Edit:
+		case mcp.Add, mcp.Edit, mcp.SetToolPolicy:
 			wait = saveWait
 		}
 		if editing {
@@ -82,7 +83,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 				return
 			}
 			// 仅本次交付产生的待办转到列表。持锁失败和陈旧提交保留草稿。
-			if r.problem != nil && (r.Pending == nil || r.problem.Code == mcp.RegistrationChanged) {
+			if r.problem != nil && (change.Kind == mcp.SetToolPolicy || r.Pending == nil || r.problem.Code == mcp.RegistrationChanged) {
 				message := *r.problem
 				if editing && message.Code == mcp.RegistrationChanged {
 					message.Remedy = "请点「取消」退出编辑，再点「重新核对」，打开最新登记后重新确认。"
@@ -92,6 +93,10 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 						enabledSig.Set(updated.Server.Enabled)
 						directSig.Set(updated.Server.Direct)
 					}
+				}
+				if change.Kind == mcp.SetToolPolicy {
+					policyError.Set(policyProblem(change, message))
+					return
 				}
 				editor.report(&message)
 				return
@@ -120,131 +125,145 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	saving := func() bool {
 		return v.busyKeys.Get()[server.ID] || saveWait.visible.Get() || pauseWait.visible.Get() || directWait.visible.Get()
 	}
-	dialog.Style(transition(uimotion.Detail), s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+	page := ui.NewSignal(0)
+	tools := func() bool { return page.Get() == 1 }
+	dialog.Style(transition(uimotion.Detail), s.Width(640), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
 	ui.Row().Disabled(saving).Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 		if !editing && v.discovery != nil && v.sourceLib != nil {
 			ui.Button("从已有配置导入").Key("mcp-import-open").OnClick(func() { importing.Set(true) })
 		}
-		switcher := ui.Segmented(mode, "表单", "JSON")
-		switcher.Label("编辑方式")
-		switcher.Choice(0).Key("mcp-show-form")
-		switcher.Choice(1).Key("mcp-show-json")
+		if editing {
+			tabs := ui.Segmented(page, "连接与认证", "工具策略")
+			tabs.Label("服务器设置")
+			tabs.Choice(1).Key("mcp-tools")
+		}
+		ui.Row().Hidden(tools).Children(func() {
+			switcher := ui.Segmented(mode, "表单", "JSON")
+			switcher.Label("编辑方式")
+			switcher.Choice(0).Key("mcp-show-form")
+			switcher.Choice(1).Key("mcp-show-json")
+		})
 	})
 	editor.switchMode(mode, input, editing)
 
 	if editing {
-		v.editorStatusStrip(currentEntry, enabledSig, directSig, pauseWait, directWait, submit)
+		v.toolEditor(entry, currentEntry, tools, saving, saveWait, policyError, submit)
 	}
-
-	ui.ScrollView().Disabled(func() bool { return saving() && v.logins[server.ID] == nil }).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
+	ui.Column().Hidden(tools).Style(s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
 		if editing {
-			v.editorTestResult(currentEntry)
+			v.editorStatusStrip(currentEntry, enabledSig, directSig, pauseWait, directWait, submit)
 		}
-		ui.DynamicOnFunc(input.Get, editor.draw, nil)
-		if editing {
-			ui.Text(func() string {
-				cur := currentEntry.Get()
-				sel := hostNames(cur.Server.Assignments)
-				impact := "仅在资源库，保留当前开关。"
-				if sel != "" {
-					impact = "已启用，保留当前分配（" + sel + "）。"
-					if !cur.Server.Enabled {
-						impact = "已暂停，保存只更新登记。恢复后将写入 " + sel + "。"
-					}
-				}
-				return impact + "请在列表中调整分配。"
-			}).Style(muted, s.BreakAll(true))
-		} else {
-			ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
-			ui.Row().Style(line, s.Wrap(true)).Children(func() {
-				for _, h := range hosts {
-					picks[h.id] = ui.NewSignal(h.id == personal.Claude)
-					ui.Checkbox(picks[h.id], h.name).Label(h.name + " · 个人").Key("mcp-assigned-" + string(h.id))
-				}
-			})
-		}
-		ui.Text("只添加可信命令和地址。普通文本会明文保存，令牌请用变量引用。").Style(muted, s.BreakAll(true))
-	})
 
-	ui.DynamicOn(editor.warning.Get, func(f *mcp.Failure) {
-		if f == nil {
-			return
-		}
-		where := ""
-		if editor.raw != nil && f.Field != "" {
-			where = f.Field + " · "
-		}
-		if f.Line > 0 {
-			where += fmt.Sprintf("第 %d 行第 %d 列 · ", f.Line, f.Column)
-		}
-		alert := ui.Text(where+f.Reason+f.Remedy).Key("mcp-error").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true), s.NoShrink(true))
-		if field, ok := editor.fields[editor.target(f)]; ok {
-			field.ErrorMessage(alert)
-			// 异步回执可能早于表单解禁。每条错误只定位一次。
-			focused := false
-			ui.Watch(saving, func(busy, _ bool) {
-				if !busy && !focused {
-					field.Focus()
-					field.ScrollIntoView(ui.ScrollIntoViewOptions{})
-					focused = true
-				}
-			})
-		}
-	})
-
-	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
-		if editing {
-			asking := ui.NewSignal(false)
-			ui.Button("移除").Key("mcp-remove").Disabled(v.blocked(server.ID)).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
-			confirmDynamic(asking, v.blocked(server.ID), "移除", func() string {
-				cur := currentEntry.Peek()
-				sel := hostNames(cur.Server.Assignments)
-				impact := "只移除资源库中的 " + cur.Server.Name + "。"
-				if sel != "" && !cur.Server.Enabled {
-					impact += "已暂停的分配也将移除（" + sel + "）。"
-				}
-				if sel != "" && cur.Server.Enabled {
-					impact = "将移除 " + cur.Server.Name + " 的资源库登记和 " + sel + " 个人入口。"
-				}
-				return impact + "其他服务器不变。未保存的编辑将丢弃。"
-			}, func() {
-				submit(mcp.Change{Kind: mcp.Remove, ServerID: server.ID})
-			})
-		}
-		ui.Box().Style(s.Grow(1))
-		ui.Button("取消").Key("mcp-dismiss").Disabled(saving).OnClick(closeEditor)
-		saveWait.overlay(func() {
-			ui.PrimaryButton("").Label(save).Style(s.Width(112)).Key("mcp-save").AccessDisabled(saving).Disabled(v.reloading.Get).OnClick(func() {
-				assigned := map[mcp.AgentHost]struct{}{}
-				if !editing {
-					for _, h := range hosts {
-						if picks[h.id].Peek() {
-							assigned[h.id] = struct{}{}
+		ui.ScrollView().Disabled(func() bool { return saving() && v.logins[server.ID] == nil }).Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
+			if editing {
+				v.editorTestResult(currentEntry)
+			}
+			ui.DynamicOnFunc(input.Get, editor.draw, nil)
+			if editing {
+				ui.Text(func() string {
+					cur := currentEntry.Get()
+					sel := hostNames(cur.Server.Assignments)
+					impact := "仅在资源库，保留当前开关。"
+					if sel != "" {
+						impact = "已启用，保留当前分配（" + sel + "）。"
+						if !cur.Server.Enabled {
+							impact = "已暂停，保存只更新登记。恢复后将写入 " + sel + "。"
 						}
 					}
-				}
-				if saving() {
-					return
-				}
-				draft := mcp.Draft{Input: editor.read(), Assigned: assigned}
-				settings := mcp.OAuthSettings{}
-				if authMode.Peek() == 1 {
-					settings = mcp.OAuthSettings{Enabled: true, ClientID: client.Peek()}
-					if form, ok := draft.Input.(definition.FormInput); ok && form.Type != "http" {
-						settings = mcp.OAuthSettings{}
+					return impact + "请在列表中调整分配。"
+				}).Style(muted, s.BreakAll(true))
+			} else {
+				ui.Text("个人分配 · 全部取消可仅入库").Style(muted)
+				ui.Row().Style(line, s.Wrap(true)).Children(func() {
+					for _, h := range hosts {
+						picks[h.id] = ui.NewSignal(h.id == personal.Claude)
+						ui.Checkbox(picks[h.id], h.name).Label(h.name + " · 个人").Key("mcp-assigned-" + string(h.id))
 					}
-				}
-				draft.OAuth = &settings
-				submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: draft})
-			}).Children(func() {
-				ui.Text(save).Style(s.When(saveWait.visible.Get, s.Opacity(0)))
-			})
-		}, func() {
-			waitSpinner(14, "正在保存", primaryWaitColor())
+				})
+			}
+			ui.Text("只添加可信命令和地址。普通文本会明文保存，令牌请用变量引用。").Style(muted, s.BreakAll(true))
 		})
-	})
 
+		ui.DynamicOn(editor.warning.Get, func(f *mcp.Failure) {
+			if f == nil {
+				return
+			}
+			where := ""
+			if editor.raw != nil && f.Field != "" {
+				where = f.Field + " · "
+			}
+			if f.Line > 0 {
+				where += fmt.Sprintf("第 %d 行第 %d 列 · ", f.Line, f.Column)
+			}
+			alert := ui.Text(where+f.Reason+f.Remedy).Key("mcp-error").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true), s.NoShrink(true))
+			if field, ok := editor.fields[editor.target(f)]; ok {
+				field.ErrorMessage(alert)
+				// 异步回执可能早于表单解禁。每条错误只定位一次。
+				focused := false
+				ui.Watch(saving, func(busy, _ bool) {
+					if !busy && !focused {
+						field.Focus()
+						field.ScrollIntoView(ui.ScrollIntoViewOptions{})
+						focused = true
+					}
+				})
+			}
+		})
+
+		ui.Row().Style(line, s.NoShrink(true)).Children(func() {
+			if editing {
+				asking := ui.NewSignal(false)
+				ui.Button("移除").Key("mcp-remove").Disabled(v.blocked(server.ID)).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { asking.Set(true) })
+				confirmDynamic(asking, v.blocked(server.ID), "移除", func() string {
+					cur := currentEntry.Peek()
+					sel := hostNames(cur.Server.Assignments)
+					impact := "只移除资源库中的 " + cur.Server.Name + "。"
+					if sel != "" && !cur.Server.Enabled {
+						impact += "已暂停的分配也将移除（" + sel + "）。"
+					}
+					if sel != "" && cur.Server.Enabled {
+						impact = "将移除 " + cur.Server.Name + " 的资源库登记和 " + sel + " 个人入口。"
+					}
+					return impact + "其他服务器不变。未保存的编辑将丢弃。"
+				}, func() {
+					submit(mcp.Change{Kind: mcp.Remove, ServerID: server.ID})
+				})
+			}
+			ui.Box().Style(s.Grow(1))
+			ui.Button("取消").Key("mcp-dismiss").Disabled(saving).OnClick(closeEditor)
+			saveWait.overlay(func() {
+				ui.PrimaryButton("").Label(save).Style(s.Width(112)).Key("mcp-save").AccessDisabled(saving).Disabled(v.reloading.Get).OnClick(func() {
+					assigned := map[mcp.AgentHost]struct{}{}
+					if !editing {
+						for _, h := range hosts {
+							if picks[h.id].Peek() {
+								assigned[h.id] = struct{}{}
+							}
+						}
+					}
+					if saving() {
+						return
+					}
+					draft := mcp.Draft{Input: editor.read(), Assigned: assigned}
+					settings := mcp.OAuthSettings{}
+					if authMode.Peek() == 1 {
+						settings = mcp.OAuthSettings{Enabled: true, ClientID: client.Peek()}
+						if form, ok := draft.Input.(definition.FormInput); ok && form.Type != "http" {
+							settings = mcp.OAuthSettings{}
+						}
+					}
+					draft.OAuth = &settings
+					submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: draft})
+				}).Children(func() {
+					ui.Text(save).Style(s.When(saveWait.visible.Get, s.Opacity(0)))
+				})
+			}, func() {
+				waitSpinner(14, "正在保存", primaryWaitColor())
+			})
+		})
+
+	})
 	if !editing && v.discovery != nil && v.sourceLib != nil {
 		instantDismiss(importing)
 		ui.Dialog(importing, func(importDialog ui.Element) {

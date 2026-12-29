@@ -18,15 +18,19 @@ const (
 type Cleanup struct {
 	Resources []string
 	Released  <-chan struct{}
+	check     func()
 }
 
 func (c *Cleanup) Error() string {
 	return "清理未完成：" + strings.Join(c.Resources, "、")
 }
 
-// Check 只核对原凭据，绝不重新连接。Released 已关闭返回 nil，否则返回凭据本身。
-// 合同阶段尚未接管资源句柄，未关闭的凭据不会被本方法完成。
+// Check 只用原凭据持有的句柄重试未完成的清理，绝不重新连接。
+// Released 已关闭返回 nil，否则返回凭据本身。
 func (c *Cleanup) Check() error {
+	if c.check != nil {
+		c.check()
+	}
 	select {
 	case <-c.Released:
 		return nil

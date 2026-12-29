@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"regexp"
 	"strings"
@@ -28,7 +29,8 @@ type rpcRequest struct {
 
 type wire interface {
 	exchange(context.Context, rpcRequest) (json.RawMessage, error)
-	close()
+	// close 释放本地句柄，返回仍需确认的资源。
+	close() []release
 }
 
 type session struct {
@@ -40,6 +42,7 @@ type session struct {
 	closeOnce sync.Once
 	nextID    int64
 	tools     map[string]struct{}
+	cleanup   *Cleanup
 }
 
 var referencePattern = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
@@ -87,12 +90,20 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 	var err error
 	switch link := d.Link.(type) {
 	case definition.Stdio:
+		if problem := isolationConflict(link.Env); problem != nil {
+			cancel()
+			return nil, problem
+		}
 		values, problem := resolve(link.Env, lookup)
 		if problem != nil {
 			cancel()
 			return nil, problem
 		}
-		connector, err = dialStdio(step, owner, cancel, link, values)
+		var local *stdioWire
+		local, err = dialStdio(step, owner, cancel, link, values)
+		if local != nil {
+			connector = local
+		}
 	case definition.HTTP:
 		values, problem := resolve(link.Headers, lookup)
 		if problem != nil {
@@ -100,7 +111,6 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 			return nil, problem
 		}
 		remote, err = dialRemote(step, owner, cancel, link.URL, values, false)
-		connector = remote
 	case definition.SSE:
 		version = legacyVersion
 		values, problem := resolve(link.Headers, lookup)
@@ -109,14 +119,19 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 			return nil, problem
 		}
 		remote, err = dialRemote(step, owner, cancel, link.URL, values, true)
-		connector = remote
 	default:
 		err = ProtocolError
+	}
+	if remote != nil {
+		connector = remote
 	}
 	if err != nil {
 		problem := failure(step, StageConnect, err)
 		cancel()
-		return nil, problem
+		if connector == nil {
+			return nil, problem
+		}
+		return nil, abandon(problem, settle(connector.close()))
 	}
 	s := &session{owner: owner, cancel: cancel, wire: connector, timeout: timeout, turn: make(chan struct{}, 1)}
 	wireResult, err := s.request(step, "initialize", map[string]any{
@@ -142,8 +157,8 @@ func Open(ctx context.Context, d definition.Definition, lookup func(string) (str
 	}
 	if err != nil {
 		problem := failure(step, StageInitialize, err)
-		_ = s.Close()
-		return nil, problem
+		s.closeOnce.Do(func() { s.cancel(); s.cleanup = settle(s.wire.close()) })
+		return nil, abandon(problem, s.cleanup)
 	}
 	return s, nil
 }
@@ -268,7 +283,19 @@ func (s *session) CallTool(ctx context.Context, name string, args json.RawMessag
 	return response.ToolResult, nil
 }
 
+// Close 取消会话并收取全部释放结果。未确认释放时返回同一份 *Cleanup，重复调用只用原句柄核对。
 func (s *session) Close() error {
-	s.closeOnce.Do(func() { s.cancel(); s.wire.close() })
-	return nil
+	s.closeOnce.Do(func() { s.cancel(); s.cleanup = settle(s.wire.close()) })
+	if s.cleanup == nil {
+		return nil
+	}
+	return s.cleanup.Check()
+}
+
+// abandon 让 Open 失败时由 Transport 回收。仍有资源未释放时与原 Failure 一起返回。
+func abandon(problem *Failure, cleanup *Cleanup) error {
+	if cleanup == nil {
+		return problem
+	}
+	return errors.Join(problem, cleanup)
 }

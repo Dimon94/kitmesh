@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -51,32 +52,55 @@ func awaitResponse(next func() ([]byte, error), id int64) (json.RawMessage, erro
 type stdioWire struct {
 	cancel  context.CancelFunc
 	process *exec.Cmd
+	tree    *tree
+	box     *sandbox
 	input   io.WriteCloser
 	output  *bufio.Reader
+	exited  chan struct{}
+	ended   bool
 }
 
+// dialStdio 在独占目录中启动进程树。只继承执行路径、定义变量和隔离目录，不改动本进程环境。
+// 失败时返回已取得的资源，由 Open 统一回收。
 func dialStdio(step, owner context.Context, cancel context.CancelFunc, link definition.Stdio, values map[string]string) (*stdioWire, error) {
 	if err := step.Err(); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(owner, link.Command, link.Args...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	box, err := newSandbox()
+	if box == nil {
+		return nil, err
+	}
+	w := &stdioWire{cancel: cancel, box: box, exited: make(chan struct{})}
+	if err != nil {
+		return w, err
+	}
+	cmd := exec.Command(link.Command, link.Args...)
+	cmd.Dir = box.work
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, box.env...)
 	for key, value := range values {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
+	prepareTree(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return w, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = in.Close()
-		return nil, err
+		return w, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return w, err
 	}
-	return &stdioWire{cancel: cancel, process: cmd, input: in, output: bufio.NewReader(out)}, nil
+	w.process, w.input, w.output = cmd, in, bufio.NewReader(out)
+	w.tree, err = attachTree(cmd)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return w, err
+	}
+	context.AfterFunc(owner, w.tree.kill)
+	return w, nil
 }
 
 func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessage, error) {
@@ -91,9 +115,47 @@ func (w *stdioWire) exchange(ctx context.Context, req rpcRequest) (json.RawMessa
 	return awaitResponse(func() ([]byte, error) { return w.output.ReadBytes('\n') }, req.ID)
 }
 
-func (w *stdioWire) close() {
-	_ = w.input.Close()
-	_ = w.process.Wait()
+// close 依次释放标准输入、进程树和独占目录。目录只在进程树确认退出后删除。
+func (w *stdioWire) close() []release {
+	var releases []release
+	if w.process != nil {
+		go func() {
+			// 退出码只说明直接子进程结束，进程树是否归零由 tree.gone 判定。
+			_ = w.process.Wait()
+			close(w.exited)
+		}()
+		releases = append(releases,
+			release{ResourceStream, func() bool {
+				err := w.input.Close()
+				return err == nil || errors.Is(err, os.ErrClosed)
+			}},
+			release{ResourceProcessTree, w.reap})
+	} else {
+		w.ended = true
+	}
+	return append(releases, release{ResourceDirectory, func() bool {
+		return w.ended && os.RemoveAll(w.box.root) == nil
+	}})
+}
+
+// reap 终止并确认进程树。直接子进程 Wait 返回且作业或进程组无成员后才算释放。
+func (w *stdioWire) reap() bool {
+	if w.tree != nil {
+		w.tree.kill()
+	}
+	select {
+	case <-w.exited:
+	default:
+		return false
+	}
+	if w.tree != nil {
+		if !w.tree.gone() {
+			return false
+		}
+		w.tree.free()
+	}
+	w.ended = true
+	return true
 }
 
 func nextEvent(stream *bufio.Reader) (string, []byte, error) {

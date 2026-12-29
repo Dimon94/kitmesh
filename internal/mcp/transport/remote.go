@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 type remoteWire struct {
@@ -22,6 +24,47 @@ type remoteWire struct {
 	body               io.ReadCloser
 	events             *bufio.Reader
 	version, sessionID string
+	conns              *connCount
+	unclosed           []io.ReadCloser
+}
+
+// connCount 记录本会话拨出且尚未关闭的连接数，用于确认请求和空闲连接已释放。
+type connCount struct {
+	mu   sync.Mutex
+	open int
+}
+
+type countedConn struct {
+	net.Conn
+	once  sync.Once
+	count *connCount
+}
+
+func (c *countedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() {
+		c.count.mu.Lock()
+		c.count.open--
+		c.count.mu.Unlock()
+	})
+	return err
+}
+
+func (c *connCount) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.open++
+	c.mu.Unlock()
+	return &countedConn{Conn: conn, count: c}, nil
+}
+
+func (c *connCount) idle() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open == 0
 }
 
 func dialRemote(step, owner context.Context, cancel context.CancelFunc, address string, values map[string]string, legacy bool) (*remoteWire, error) {
@@ -39,20 +82,20 @@ func dialRemote(step, owner context.Context, cancel context.CancelFunc, address 
 		}
 		headers.Set(key, value)
 	}
-	transport := &http.Transport{ForceAttemptHTTP2: true}
+	conns := &connCount{}
+	transport := &http.Transport{ForceAttemptHTTP2: true, DialContext: conns.dial}
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	w := &remoteWire{cancel: cancel, client: client, transport: transport, headers: headers, url: address, legacy: legacy}
+	w := &remoteWire{cancel: cancel, client: client, transport: transport, headers: headers, url: address, legacy: legacy, conns: conns}
 	if !legacy {
 		return w, nil
 	}
 	stop := context.AfterFunc(step, cancel)
 	defer stop()
 	if err := w.connectEvents(owner, base); err != nil {
-		w.close()
-		return nil, err
+		return w, err
 	}
 	return w, nil
 }
@@ -161,7 +204,7 @@ func (w *remoteWire) exchange(ctx context.Context, call rpcRequest) (json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	defer reply.Body.Close()
+	defer w.closeBody(reply.Body)
 	if err := protocolStatus(reply.StatusCode); err != nil {
 		return nil, err
 	}
@@ -206,9 +249,25 @@ func (w *remoteWire) exchange(ctx context.Context, call rpcRequest) (json.RawMes
 	}
 }
 
-func (w *remoteWire) close() {
-	if w.body != nil {
-		_ = w.body.Close()
+// closeBody 逐响应关闭响应体。关闭失败的响应体留给会话关闭时继续释放。
+func (w *remoteWire) closeBody(body io.ReadCloser) {
+	if err := body.Close(); err != nil {
+		w.unclosed = append(w.unclosed, body)
 	}
-	w.transport.CloseIdleConnections()
+}
+
+// close 释放事件流、未关闭的响应体、在途请求和空闲连接。只确认本地释放，不推断远端状态。
+func (w *remoteWire) close() []release {
+	streams := w.unclosed
+	if w.body != nil {
+		streams = append(streams, w.body)
+	}
+	var releases []release
+	for _, body := range streams {
+		releases = append(releases, release{ResourceStream, func() bool { return body.Close() == nil }})
+	}
+	return append(releases, release{ResourceRequest, func() bool {
+		w.transport.CloseIdleConnections()
+		return w.conns.idle()
+	}})
 }

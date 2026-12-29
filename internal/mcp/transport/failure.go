@@ -18,16 +18,18 @@ const (
 type Category string
 
 const (
-	MissingVariable  Category = "missing_variable"
-	ConnectionFailed Category = "connection"
-	Authentication   Category = "authentication"
-	Redirect         Category = "redirect"
-	MissingEndpoint  Category = "missing_endpoint"
-	ProtocolError    Category = "protocol_error"
-	ToolError        Category = "tool_error"
-	NotListed        Category = "not_listed"
-	Timeout          Category = "timeout"
-	Canceled         Category = "canceled"
+	MissingVariable Category = "missing_variable"
+	// IsolationConflict 表示定义显式设置了本次会话独占的隔离目录键，Variable 为该键。
+	IsolationConflict Category = "isolation_conflict"
+	ConnectionFailed  Category = "connection"
+	Authentication    Category = "authentication"
+	Redirect          Category = "redirect"
+	MissingEndpoint   Category = "missing_endpoint"
+	ProtocolError     Category = "protocol_error"
+	ToolError         Category = "tool_error"
+	NotListed         Category = "not_listed"
+	Timeout           Category = "timeout"
+	Canceled          Category = "canceled"
 )
 
 func (c Category) Error() string { return string(c) }

@@ -7,6 +7,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -43,11 +44,26 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	editor := editorInput{warning: ui.NewSignal[*mcp.Failure](nil)}
 	enabledSig := ui.NewSignal(server.Enabled)
 
+	saveWait := v.waitSlot(ui.NewSignal(false))
+	pauseWait := v.waitSlot(ui.NewSignal(false))
+	closeAfterSave := false
+	ui.Watch(saveWait.visible.Get, func(on, _ bool) {
+		if !on && closeAfterSave && v.editing.Peek() == entry {
+			closeEditor()
+		}
+	})
 	submit := func(change mcp.Change) {
+		var wait *waitSlot
+		switch change.Kind {
+		case mcp.Pause, mcp.Resume:
+			wait = pauseWait
+		case mcp.Add, mcp.Edit:
+			wait = saveWait
+		}
 		if editing {
 			change.Before = currentEntry.Peek()
 		}
-		v.submit(server.ID, mcp.Action{Change: &change}, func(r *result) {
+		v.submit(server.ID, mcp.Action{Change: &change}, wait, func(r *result) {
 			if v.editing.Peek() != entry {
 				return
 			}
@@ -65,6 +81,10 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 				return
 			}
 			if change.Kind != mcp.Pause && change.Kind != mcp.Resume || r.Pending != nil {
+				if saveWait.visible.Peek() {
+					closeAfterSave = true
+					return
+				}
 				closeEditor()
 				return
 			}
@@ -79,8 +99,8 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		})
 	}
 
-	saving := func() bool { return v.busyKeys.Get()[server.ID] }
-	dialog.Disabled(saving).Style(s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
+	saving := func() bool { return v.busyKeys.Get()[server.ID] || saveWait.visible.Get() || pauseWait.visible.Get() }
+	dialog.Disabled(saving).Style(transition(uimotion.Detail), s.Width(560), s.MaxWidth(s.Percent(96)), s.Height(740), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label(title)
 	ui.Row().Style(line, s.NoShrink(true)).Children(func() {
 		ui.Text(title).Style(heading, s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 		if !editing && v.discovery != nil && v.sourceLib != nil {
@@ -94,7 +114,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	editor.switchMode(mode, input, editing)
 
 	if editing {
-		v.editorStatusStrip(currentEntry, enabledSig, submit)
+		v.editorStatusStrip(currentEntry, enabledSig, pauseWait, submit)
 	}
 
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(8), s.Padding(3, 5, 8)).Children(func() {
@@ -165,22 +185,29 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 		}
 		ui.Box().Style(s.Grow(1))
 		ui.Button("取消").Key("mcp-dismiss").OnClick(closeEditor)
-		ui.PrimaryButton(save).Key("mcp-save").Disabled(v.blocked(server.ID)).OnClick(func() {
-			assigned := map[mcp.AgentHost]struct{}{}
-			if !editing {
-				for _, h := range hosts {
-					if picks[h.id].Peek() {
-						assigned[h.id] = struct{}{}
+		saveWait.overlay(func() {
+			ui.PrimaryButton("").Label(save).Style(s.Width(112)).Key("mcp-save").Disabled(v.blocked(server.ID)).OnClick(func() {
+				assigned := map[mcp.AgentHost]struct{}{}
+				if !editing {
+					for _, h := range hosts {
+						if picks[h.id].Peek() {
+							assigned[h.id] = struct{}{}
+						}
 					}
 				}
-			}
-			submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: editor.read(), Assigned: assigned}})
+				submit(mcp.Change{Kind: kind, ServerID: server.ID, Draft: mcp.Draft{Input: editor.read(), Assigned: assigned}})
+			}).Children(func() {
+				ui.Text(save).Style(s.When(saveWait.visible.Get, s.Opacity(0)))
+			})
+		}, func() {
+			uimotion.Spinner(14, "正在保存").Style(s.TextColor(s.Palette.AccentText))
 		})
 	})
 
 	if !editing && v.discovery != nil && v.sourceLib != nil {
+		instantDismiss(importing)
 		ui.Dialog(importing, func(importDialog ui.Element) {
-			importDialog.Style(s.Width(540), s.MaxWidth(s.Percent(96)), s.Height(560), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label("从已有配置导入")
+			importDialog.Style(transition(uimotion.Dialog), s.Width(540), s.MaxWidth(s.Percent(96)), s.Height(560), s.MaxHeight(s.Percent(96)), s.Gap(10)).Label("从已有配置导入")
 			v.importView(func() { importing.Set(false) }, func() {
 				importing.Set(false)
 				closeEditor()
@@ -189,7 +216,7 @@ func (v *screen) editor(entry *mcp.Entry, dialog ui.Element) {
 	}
 }
 
-func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], submit func(mcp.Change)) {
+func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledSig *ui.Signal[bool], pauseWait *waitSlot, submit func(mcp.Change)) {
 	entry := currentEntry.Peek()
 	server := entry.Server
 	testErr := ui.NewSignal("")
@@ -244,15 +271,17 @@ func (v *screen) editorStatusStrip(currentEntry *ui.Signal[*mcp.Entry], enabledS
 					}
 				})
 			}
-			ui.Switch(enabledSig, "").Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).Disabled(v.blocked(server.ID)).OnChange(func() {
-				cur := currentEntry.Peek()
-				enabledSig.Set(cur.Server.Enabled)
-				kind := mcp.Pause
-				if !cur.Server.Enabled {
-					kind = mcp.Resume
-				}
-				submit(mcp.Change{Kind: kind, ServerID: cur.Server.ID})
-			})
+			pauseWait.overlay(func() {
+				ui.Switch(enabledSig, "").Style(s.When(pauseWait.visible.Get, s.Opacity(0))).Key("mcp-enable-" + server.ID).Label("启用 " + server.Name).Disabled(v.blocked(server.ID)).OnChange(func() {
+					cur := currentEntry.Peek()
+					enabledSig.Set(cur.Server.Enabled)
+					kind := mcp.Pause
+					if !cur.Server.Enabled {
+						kind = mcp.Resume
+					}
+					submit(mcp.Change{Kind: kind, ServerID: cur.Server.ID})
+				})
+			}, func() { uimotion.SpinnerIcon(16, "正在更新启用状态") })
 		})
 		ui.DynamicOn(testErr.Get, func(msg string) {
 			if msg != "" {
@@ -333,8 +362,9 @@ func confirm(open *ui.Signal[bool], blocked func() bool, action, detail string, 
 }
 
 func confirmDynamic(open *ui.Signal[bool], blocked func() bool, action string, detail func() string, accept func()) {
+	instantDismiss(open)
 	ui.Dialog(open, func(dialog ui.Element) {
-		dialog.Style(s.Width(390), s.MaxWidth(s.Percent(96))).Label("确认" + action)
+		dialog.Style(transition(uimotion.Dialog), s.Width(390), s.MaxWidth(s.Percent(96))).Label("确认" + action)
 		ui.Text("确认" + action + "？").Style(heading)
 		ui.Text(detail()).Style(s.BreakAll(true))
 		ui.Row().Style(line, s.Justify(s.End)).Children(func() {

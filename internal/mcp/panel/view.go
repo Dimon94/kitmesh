@@ -16,6 +16,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/run"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -64,20 +65,25 @@ type result struct {
 }
 
 type screen struct {
-	api        mcp.Panel
-	run        *run.Run
-	discovery  mcp.Discovery
-	sourceLib  mcp.SourceLibrary
-	ctrl       *Controller
-	uiCtx      *ui.Context
-	current    *ui.Signal[*result]
-	editing    *ui.Signal[*mcp.Entry]
-	runSeq     *ui.Signal[uint64]
-	reloading  *ui.Signal[bool]
-	busyKeys   *ui.Signal[map[string]bool]
-	generation uint64
-	disposed   bool
-	rowErrors  map[string]*mcp.Failure
+	api           mcp.Panel
+	run           *run.Run
+	discovery     mcp.Discovery
+	sourceLib     mcp.SourceLibrary
+	ctrl          *Controller
+	uiCtx         *ui.Context
+	current       *ui.Signal[*result]
+	editing       *ui.Signal[*mcp.Entry]
+	runSeq        *ui.Signal[uint64]
+	reloading     *ui.Signal[bool]
+	busyKeys      *ui.Signal[map[string]bool]
+	generation    uint64
+	disposed      bool
+	refresh       *waitSlot
+	after         uimotion.AfterFunc
+	toast         *ui.Signal[bool]
+	stopToast     *time.Timer
+	toastDeadline time.Time
+	rowErrors     map[string]*mcp.Failure
 
 	runMu   sync.RWMutex
 	runRows map[string]run.Row
@@ -126,6 +132,7 @@ func (v *screen) mount(standalone bool) {
 	ctrl := v.ctrl
 	v.current = ui.NewSignal[*result](nil)
 	v.reloading = ui.NewSignal(true)
+	v.refresh = v.waitSlot(ctrl.Reloading)
 	v.busyKeys = ui.NewSignalFunc(map[string]bool{}, nil)
 	v.rowErrors = map[string]*mcp.Failure{}
 	v.editing = ui.NewSignal[*mcp.Entry](nil)
@@ -133,6 +140,9 @@ func (v *screen) mount(standalone bool) {
 	v.runRows = map[string]run.Row{}
 	ui.OnCleanup(func() {
 		v.disposed = true
+		if ctrl.Reloading.Peek() {
+			v.uiCtx.Post(func() { ctrl.Reloading.Set(false) })
+		}
 		v.stopPolling()
 		if v.run != nil {
 			v.run.Cancel()
@@ -149,28 +159,31 @@ func (v *screen) mount(standalone bool) {
 			ui.SearchField(ctrl.Query).Placeholder(placeholder).Label(placeholder).Key("lookup").
 				Style(s.Grow(1), s.MaxWidth(260), s.Height(30))
 			ui.Box().Style(s.Grow(1))
-			ui.Button("↻").Label("重新核对").Key("mcp-reload").Style(s.Height(30)).OnClick(ctrl.Reload)
+			v.refresh.overlay(func() {
+				ui.Button("").Label("重新核对").Key("mcp-reload").Style(s.Width(42), s.Height(30)).OnClick(ctrl.Reload).Children(func() {
+					ui.Text("↻").Hidden(ctrl.Reloading.Get)
+				})
+			}, func() { uimotion.SpinnerIcon(16, "正在刷新") })
 			ui.PrimaryButton("添加").Label("添加服务器").Key("mcp-create").Style(s.Height(30)).
 				Disabled(func() bool { return v.reloading.Get() || !canCreate(v.current.Get()) }).OnClick(ctrl.OpenCreate)
 		})
 	}
 
+	v.notices()
 	ui.ScrollView().Style(s.Grow(1), s.Gap(8), s.Padding(2, 2, 24)).Children(func() {
-		ui.DynamicOn(func() renderKey {
-			return renderKey{
-				res:    v.current.Get(),
-				query:  ctrl.Query.Get(),
-				runSeq: v.runSeq.Get(),
+		// 首次读完后只替换一次骨架。后续刷新保留滚动容器与行身份。
+		loaded := false
+		ui.Show(func() bool {
+			if !loaded && v.current.Get() != nil && !ctrl.Reloading.Get() {
+				loaded = true
 			}
-		}, v.list)
+			return loaded
+		}, func() {
+			ui.Column().Style(s.Gap(8), s.NoShrink(true), transition(uimotion.Row)).Children(v.list)
+		}, func() { ui.Show(ctrl.Reloading.Get, func() { uimotion.SkeletonRows(6) }) })
 	})
+	instantDismiss(v.editing)
 	ui.DialogFor(v.editing, v.editor)
-}
-
-type renderKey struct {
-	res    *result
-	query  string
-	runSeq uint64
 }
 
 func newResult(snapshot mcp.Snapshot, err error) *result {
@@ -320,7 +333,7 @@ func (v *screen) startTest(entry mcp.Entry) error {
 }
 
 func (v *screen) resolve(id string, kind mcp.ResolutionKind, op mcp.OperationID, host mcp.AgentHost) {
-	v.submit(id, mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op, Host: host}}, nil)
+	v.submit(id, mcp.Action{Resolution: &mcp.Resolution{Kind: kind, Operation: op, Host: host}}, nil, nil)
 }
 
 func problem(f *mcp.Failure) {
@@ -358,11 +371,33 @@ func matchesQuery(e mcp.Entry, rawQuery string) bool {
 	return false
 }
 
-func (v *screen) list(state renderKey) {
-	r := state.res
-	if r == nil {
-		return
-	}
+func (v *screen) list() {
+	ui.Watch(v.ctrl.Query.Get, func(string, string) { v.uiCtx.DisableAnimations() })
+	ui.DynamicOn(v.current.Get, v.summary)
+	ui.Show(func() bool {
+		r := v.current.Get()
+		q := v.ctrl.Query.Get()
+		return len(r.Entries) > 0 && !slices.ContainsFunc(r.Entries, func(e mcp.Entry) bool { return matchesQuery(e, q) })
+	}, func() {
+		ui.Text("没有匹配的服务器。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
+	})
+	ui.ForStore(func() []mcp.Entry { return v.current.Get().Entries }, func(e mcp.Entry) string { return e.Server.ID }, func(item *ui.Store[mcp.Entry]) {
+		waits := map[mcp.AgentHost]*waitSlot{}
+		for _, h := range hosts {
+			waits[h.id] = v.waitSlot(ui.NewSignal(false))
+		}
+		ui.Column().Hidden(func() bool { return !matchesQuery(item.Get(), v.ctrl.Query.Get()) }).Style(s.NoShrink(true), transition(uimotion.Row)).Children(func() {
+			ui.Dynamic(func() {
+				e := item.Get()
+				_ = v.runSeq.Get()
+				v.row(e, v.current.Get().Pending, v.runRowFor(e.Server.ID), waits)
+			})
+		})
+	})
+	ui.DynamicOn(v.current.Get, v.restore)
+}
+
+func (v *screen) summary(r *result) {
 	reported := false
 	for id, f := range v.rowErrors {
 		if !slices.ContainsFunc(r.Entries, func(e mcp.Entry) bool { return e.Server.ID == id }) {
@@ -388,21 +423,8 @@ func (v *screen) list(state renderKey) {
 	if len(r.Entries) == 0 && r.problem == nil && r.Pending == nil {
 		ui.Text("还没有服务器。点「添加」配置本地命令或远程地址。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
 	}
-	if len(r.Entries) > 0 {
-		var filtered []mcp.Entry
-		for _, e := range r.Entries {
-			if matchesQuery(e, state.query) {
-				filtered = append(filtered, e)
-			}
-		}
-		if len(filtered) == 0 {
-			ui.Text("没有匹配的服务器。").Style(card, s.Padding(36), s.TextAlign(s.Center), muted)
-		} else {
-			for _, e := range filtered {
-				v.row(e, r.Pending, v.runRowFor(e.Server.ID))
-			}
-		}
-	}
+}
+func (v *screen) restore(r *result) {
 	if r.LastWrite != nil && r.Pending == nil {
 		last := r.LastWrite
 		asking := ui.NewSignal(false)
@@ -567,7 +589,7 @@ func runStatusLabel(rr run.Row) (text string, isErr bool) {
 	}
 }
 
-func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
+func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row, waits map[mcp.AgentHost]*waitSlot) {
 	server := e.Server
 	affected := pending != nil && changeID(&pending.Change) == server.ID
 	globalBlocked := pending != nil
@@ -579,7 +601,7 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 		}
 	}
 	apply := func(kind mcp.ChangeKind, host mcp.AgentHost) {
-		v.submit(server.ID, mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: host}}, nil)
+		v.submit(server.ID, mcp.Action{Change: &mcp.Change{Kind: kind, ServerID: server.ID, Before: &e, Host: host}}, waits[host], nil)
 	}
 
 	statusText, statusErr := "", false
@@ -652,29 +674,32 @@ func (v *screen) row(e mcp.Entry, pending *mcp.Pending, rr run.Row) {
 					} else if assigned {
 						kind = mcp.Revoke
 					}
-					ui.ButtonBase().
-						Checked(assigned).
-						Label(label+h.name+" · "+server.Name).
-						Key("mcp-assign-"+server.ID+"-"+string(h.id)).
-						Disabled(func() bool { return v.busy(server.ID) || pending != nil || fact.Problem != nil && !fact.Unverified }).
-						Style(
-							s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
-							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-							s.When(assigned, s.Background(popColor()), s.BorderWidth(1), s.BorderColor(hostOnBorder())),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
-						).
-						OnClick(func() { apply(kind, h.id) }).
-						Children(func() {
-							c := ui.Current()
-							scale := c.Scale()
-							ui.Image(func() ui.ImageSource {
-								name := h.key
-								if scale.Get() > 1 {
-									name += "@2x"
-								}
-								return hostLogo(name, !assigned, c.Theme().Dark && h.key == "pi")
-							}).Style(s.Width(18), s.Height(18), s.When(!assigned, s.Opacity(0.3)))
-						})
+					wait := waits[h.id]
+					wait.overlay(func() {
+						ui.ButtonBase().
+							Checked(assigned).
+							Label(label+h.name+" · "+server.Name).
+							Key("mcp-assign-"+server.ID+"-"+string(h.id)).
+							Disabled(func() bool { return v.busy(server.ID) || pending != nil || fact.Problem != nil && !fact.Unverified }).
+							Style(
+								s.Width(30), s.Height(30), s.Padding(0), s.Radius(8),
+								s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+								s.When(assigned, s.Background(popColor()), s.BorderWidth(1), s.BorderColor(hostOnBorder())),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+							).
+							OnClick(func() { apply(kind, h.id) }).
+							Children(func() {
+								c := ui.Current()
+								scale := c.Scale()
+								ui.Image(func() ui.ImageSource {
+									name := h.key
+									if scale.Get() > 1 {
+										name += "@2x"
+									}
+									return hostLogo(name, !assigned, c.Theme().Dark && h.key == "pi")
+								}).Style(s.Width(18), s.Height(18), s.When(!assigned, s.Opacity(0.3))).Hidden(wait.visible.Get)
+							})
+					}, func() { uimotion.SpinnerIcon(18, "正在更新 "+h.name+" · "+server.Name) })
 				}
 			})
 			ui.ButtonBase().Label("编辑 " + server.Name).Key("mcp-edit-" + server.ID).Disabled(globalBlocked).Style(chevronButton).OnClick(func() {

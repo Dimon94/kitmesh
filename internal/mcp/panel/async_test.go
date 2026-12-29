@@ -14,6 +14,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
 	"github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -43,6 +44,7 @@ func TestConcurrentLogo(t *testing.T) {
 
 type delayedPanel struct {
 	mcp.Panel
+	after     uimotion.AfterFunc
 	discovery mcp.Discovery
 	sourceLib mcp.SourceLibrary
 	delay     time.Duration
@@ -91,7 +93,7 @@ func mounted(api *delayedPanel, ctrl *Controller, visible *ui.Signal[bool]) *ui.
 	return ui.NewTester(func() {
 		ui.Show(visible.Get, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				v := &screen{api: api, ctrl: ctrl, uiCtx: ui.Current(), discovery: api.discovery, sourceLib: api.sourceLib}
+				v := &screen{api: api, after: api.after, ctrl: ctrl, uiCtx: ui.Current(), discovery: api.discovery, sourceLib: api.sourceLib}
 				v.mount(true)
 			})
 		}, func() { ui.Text("其他页面") })

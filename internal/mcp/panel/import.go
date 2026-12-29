@@ -82,7 +82,7 @@ func (v *screen) importView(back func(), closeDialog func()) {
 							alert.Set(nil)
 							feedback.Set("")
 							var res mcp.ImportResult
-							v.write(key, func() (mcp.Snapshot, error) {
+							v.write(key, nil, func() (mcp.Snapshot, error) {
 								group, err := v.discovery.Confirm(row.Selection)
 								if err != nil {
 									return mcp.Snapshot{}, err

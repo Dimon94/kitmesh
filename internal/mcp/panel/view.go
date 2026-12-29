@@ -84,6 +84,8 @@ type screen struct {
 	editing       *ui.Signal[*mcp.Entry]
 	routeOpen     *ui.Signal[bool]
 	runSeq        *ui.Signal[uint64]
+	catalogs      map[string]toolCatalog
+	toolRun       *run.Run
 	reloading     *ui.Signal[bool]
 	busyKeys      *ui.Signal[map[string]bool]
 	generation    uint64
@@ -163,9 +165,13 @@ func (v *screen) mount(standalone bool) {
 	v.routeOpen = ui.NewSignal(false)
 	v.runSeq = ui.NewSignal[uint64](0)
 	v.runRows = map[string]run.Row{}
+	v.catalogs = map[string]toolCatalog{}
 	stop := func() {
 		v.disposed.Store(true)
 		v.cancelLogins()
+		if v.toolRun != nil {
+			v.toolRun.Cancel()
+		}
 		v.stopPolling()
 		if v.run != nil {
 			v.run.Cancel()
@@ -276,6 +282,9 @@ func (v *screen) openCreate() {
 
 func (v *screen) leave() {
 	v.cancelLogins()
+	if v.toolRun != nil {
+		v.toolRun.Cancel()
+	}
 	if v.run != nil {
 		done := v.run.Done()
 		v.run.Cancel()
@@ -680,6 +689,7 @@ func (v *screen) row(item *ui.Store[mcp.Entry]) {
 							if server.OAuth.Enabled {
 								authBadge(v.current.Get().auth[server.ID].status)
 							}
+							v.toolBadges(server)
 							if server.Direct {
 								directBadge()
 							}

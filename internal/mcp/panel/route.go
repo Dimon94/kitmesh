@@ -465,11 +465,17 @@ func (v *screen) routeDirect(message *ui.Signal[string]) {
 }
 
 func (r *result) routeSubtitle(e mcp.Entry) string {
-	if !r.Route.On {
-		return ""
-	}
 	if e.Server.Direct {
 		return "直连时工具开关和默认值不生效"
+	}
+	p := e.Server.ToolPolicy
+	if len(p.Tools) > 0 || p.ClientNameParam != "" {
+		if reason := r.limitedHosts(e.Server); reason != "" {
+			return reason + " · 直连时工具开关和默认值不生效"
+		}
+	}
+	if !r.Route.On {
+		return ""
 	}
 	if e.Server.Enabled {
 		for h := range e.Server.Assignments {

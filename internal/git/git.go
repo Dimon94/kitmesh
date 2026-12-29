@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -40,11 +41,16 @@ const (
 	network = 30 * time.Second
 )
 
+type command struct {
+	*exec.Cmd
+	finish sync.Once
+}
+
 // CommandContext 让扫描、历史和检查共用进程树取消。参数与环境由各读取入口决定。
-func CommandContext(ctx context.Context, args ...string) *exec.Cmd {
+func CommandContext(ctx context.Context, args ...string) *command {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cancelTree(cmd)
-	return cmd
+	return &command{Cmd: cmd}
 }
 
 // 每条命令随本轮上下文结束。等待进程退出后才把取消或超时交还给调用方。

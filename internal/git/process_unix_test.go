@@ -5,6 +5,8 @@ package git_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,71 @@ import (
 	"github.com/Dimon94/kitmesh/internal/git"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func TestCancelDuringSpawn(t *testing.T) {
+	// 用重新入组固定 fork 窗口：首轮信号看不到孙进程，组长退出后它才带着管道入组。
+	if os.Getenv("KITMESH_LATE_CHILD") == "1" {
+		parent := os.Getppid()
+		if err := syscall.Setpgid(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		ready := os.NewFile(3, "ready")
+		fmt.Fprintln(ready, os.Getpid())
+		for os.Getppid() == parent {
+			time.Sleep(time.Millisecond)
+		}
+		if err := syscall.Setpgid(0, parent); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(ready, syscall.Getpgrp())
+		time.Sleep(3 * time.Second)
+		return
+	}
+
+	dir := t.TempDir()
+	script(t, dir, "git", `KITMESH_LATE_CHILD=1 "$1" -test.run=^TestCancelDuringSpawn$ &
+wait`)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := git.CommandContext(ctx, os.Args[0])
+	cmd.ExtraFiles = []*os.File{w}
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	var pid, group int
+	if _, err := fmt.Fscanln(r, &pid); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	cancel()
+	// 保留组长直到入组完成，避免测试本身先回收组长。
+	_, joined := fmt.Fscanln(r, &group)
+	err = cmd.Wait()
+	elapsed := time.Since(start)
+	if joined != nil || group != cmd.Process.Pid {
+		t.Fatalf("孙进程 %d 未加入组 %d：%d，%v", pid, cmd.Process.Pid, group, joined)
+	}
+	if err == nil || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("取消返回 %v，ctx=%v", err, ctx.Err())
+	}
+	for syscall.Kill(pid, 0) == nil && time.Since(start) < 2*time.Second {
+		time.Sleep(time.Millisecond)
+	}
+	gone := syscall.Kill(pid, 0)
+	t.Logf("组长 %d，孙进程 %d，取消耗时 %s，返回 %v，PID 探测 %v", group, pid, elapsed, err, gone)
+	if elapsed > 2*time.Second || !errors.Is(gone, syscall.ESRCH) {
+		t.Fatal("取消后未及时回收孙进程")
+	}
+}
 
 func TestCancelAndNoninteractiveFetch(t *testing.T) {
 	f := testkit.NewCheckouts(t)

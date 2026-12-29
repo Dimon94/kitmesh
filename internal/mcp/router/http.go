@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -162,7 +161,7 @@ func (r *router) events(w http.ResponseWriter, req *http.Request, c *client) {
 		return
 	}
 	r.streams[signal] = c.host
-	r.fingerprints[c.host] = Fingerprint(slices.Collect(maps.Values(r.catalog(c.host).rows)))
+	r.fingerprints[c.host] = r.fingerprint(c.host)
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.streams, signal); r.mu.Unlock() }()
 	w.Header().Set("Content-Type", "text/event-stream")

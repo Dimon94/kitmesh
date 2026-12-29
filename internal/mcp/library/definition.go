@@ -12,7 +12,7 @@ import (
 )
 
 func sameServer(a, b mcp.LocalServer) bool {
-	return a.Direct == b.Direct && a.KeepAlive == b.KeepAlive && a.ID == b.ID && a.Enabled == b.Enabled && maps.Equal(a.Assignments, b.Assignments) &&
+	return samePolicy(a.ToolPolicy, b.ToolPolicy) && a.Direct == b.Direct && a.KeepAlive == b.KeepAlive && a.ID == b.ID && a.Enabled == b.Enabled && maps.Equal(a.Assignments, b.Assignments) &&
 		sameHostDefinition(a.Definition, b.Definition) && a.Notes == b.Notes && maps.EqualFunc(a.Extra, b.Extra, sameJSON)
 }
 
@@ -51,4 +51,10 @@ func sameJSON(a, b json.RawMessage) bool {
 	left.UseNumber()
 	right.UseNumber()
 	return left.Decode(&x) == nil && right.Decode(&y) == nil && reflect.DeepEqual(x, y)
+}
+
+func samePolicy(a, b mcp.ToolPolicy) bool {
+	return a.ClientNameParam == b.ClientNameParam && maps.EqualFunc(a.Tools, b.Tools, func(x, y mcp.ToolRule) bool {
+		return x.Disabled == y.Disabled && x.ClientNameParam == y.ClientNameParam && maps.EqualFunc(x.Defaults, y.Defaults, sameJSON)
+	})
 }

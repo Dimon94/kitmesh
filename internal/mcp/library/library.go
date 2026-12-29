@@ -159,6 +159,11 @@ func (l *library) save(c mcp.Change) (mcp.Snapshot, error) {
 			return l.snapshot(db)
 		}
 	}
+	// 策略只改变路由执行，不触发个人入口交付。
+	if c.Kind == mcp.SetToolPolicy {
+		db.set(after, c.ServerID)
+		return l.flush(db, nil)
+	}
 	plan := planIntent(db, change)
 	for _, host := range hostOrder {
 		if plan.Hosts[host] != nil && wants(after, host) {

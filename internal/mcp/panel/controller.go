@@ -27,6 +27,15 @@ func NewController() *Controller {
 	}
 }
 
+func (c *Controller) ensure() {
+	if c.Query == nil {
+		c.Query = ui.NewSignal("")
+	}
+	if c.Count == nil {
+		c.Count = ui.NewSignal(0)
+	}
+}
+
 func (c *Controller) bind(reload, create, leave func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

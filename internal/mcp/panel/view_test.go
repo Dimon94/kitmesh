@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
@@ -535,9 +536,101 @@ func TestControllerLeaveCancelsInFlightTest(t *testing.T) {
 	if err := view.Click("测试连接"); err != nil {
 		t.Fatal(err)
 	}
-	ctrl.Leave()
+	// 延迟 110ms 让后台轮询协程多轮执行，验证 -race 零竞态。
+	time.Sleep(110 * time.Millisecond)
 	view.Frame()
-	if !view.HasText("测试已取消") && !view.HasText("正在停止连接测试…") {
-		t.Fatal("Leave 未触发在途连接测试取消")
+	ctrl.Leave()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		view.Frame()
+		if view.HasText("测试已取消") {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("Leave 取消后未自动同步终态「测试已取消」")
+}
+
+func TestZeroValueControllerSafe(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	ctrl := &panel.Controller{}
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if ctrl.Query == nil || ctrl.Count == nil {
+		t.Fatal("零值 Controller 未自动初始化 Query/Count 信号")
+	}
+	if ctrl.Count.Peek() != 0 {
+		t.Fatalf("空库 Count 应为 0，得到 %d", ctrl.Count.Peek())
+	}
+	ctrl.OpenCreate()
+	view.Frame()
+	if !view.HasText("新的 MCP 服务器") {
+		t.Fatal("零值 Controller 无法打开新建表单")
+	}
+}
+
+func TestStandaloneToolbarKeepsCreateDisabledDuringPending(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	// 外部同名占用触发添加待办。
+	if err := os.WriteFile(filepath.Join(loc.Home, ".claude.json"),
+		[]byte(`{"mcpServers":{"taken":{"command":"other"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := library.New(loc, projection.New(loc))
+	_, _ = other.Save(mcp.Change{
+		Kind: mcp.Add,
+		Draft: mcp.Draft{
+			Input:    definition.FormInput{Name: "taken", CommandLine: "echo hi"},
+			Assigned: map[mcp.AgentHost]struct{}{personal.Claude: {}},
+		},
+	})
+
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.View(loc)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if _, ok := view.Find("添加服务器"); !ok {
+		t.Fatal("待办态独立顶栏不应隐藏 mcp-create 按钮")
+	}
+	if acc, ok := view.AccessByRole(ui.RoleButton, "添加服务器"); !ok || !acc.Disabled {
+		t.Fatal("待办态 mcp-create 按钮应处于禁用状态")
+	}
+}
+
+func TestViewWithNoSignalWriteDuringBuild(t *testing.T) {
+	loc := testkit.New(t)
+	t.Chdir(t.TempDir())
+	other := library.New(loc, projection.New(loc))
+	if _, err := other.Save(mcp.Change{
+		Kind:  mcp.Add,
+		Draft: mcp.Draft{Input: definition.FormInput{Name: "preloaded", CommandLine: "echo ok"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := panel.NewController()
+	view := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			panel.ViewWith(loc, ctrl)
+		})
+	}, 860, 620)
+	defer view.Close()
+
+	if writes := view.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("构建期不应写入外部信号: %v", writes)
+	}
+	view.Frame()
+	if ctrl.Count.Peek() != 1 {
+		t.Fatalf("构建后 Count 应同步为 1，得到 %d", ctrl.Count.Peek())
 	}
 }

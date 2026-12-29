@@ -89,7 +89,7 @@ def exercise(t):
         ui.screen("已添加", "编辑 "+name)
         return next(row["ID"] for row in state()["rows"] if row["Name"] == name)
 
-    def check(hosts, enabled=True, residual=()):
+    def check(hosts, enabled=True, residual=(), blocked=False):
         labels = ("编辑 demo", "已暂停" if not enabled else "本机命令")
         seen = ui.screen("分配与配置", *labels)
         disk = state()
@@ -105,6 +105,11 @@ def exercise(t):
                 slot = disk["targets"][host]
                 command = "external" if scenario == "S6" and host == "claude" else row["Command"]
                 require(slot["args"] == [BLUE, ""] and slot["command"] == command, "宿主丢失参数边界")
+        if not blocked:
+            ui.press("mcp-edit-"+ident)
+            detail = ui.screen("状态核对", "启用 demo")
+            require(detail["mcp-enable-"+ident]["checked"] == enabled, "详情内启停开关状态不符")
+            ui.press("mcp-dismiss")
         return disk
 
     def assign(host):
@@ -296,7 +301,7 @@ def exercise(t):
             ui.screen("外部变更", "入口已变更", "Claude Code · demo")
             require(state() == drift, "重新核对发生写入")
             assign("pi")
-            check(["claude", "pi"])
+            check(["claude", "pi"], blocked=True)
             require(state()["files"]["claude"] == drift["files"]["claude"], "Pi 分配覆盖外改")
             if f:
                 f.change("repair")

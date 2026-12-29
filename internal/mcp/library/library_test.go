@@ -204,12 +204,13 @@ func TestS11NoLaunchOrExpansion(t *testing.T) {
 
 func TestM06RouteRegistration(t *testing.T) {
 	loc := isolated(t)
-	l := library.New(loc, nil)
+	l, _, route := routedLibrary(t, loc)
 	initial := read(t, l).Route
 	if initial.On || initial.Telemetry || initial.Port != mcp.DefaultRoutePort || initial.Name != "kitmesh" {
 		t.Fatal(initial)
 	}
-	route := mcp.RouteSettings{On: true, Port: 12345, Name: "shared", Connected: map[mcp.AgentHost]struct{}{personal.Claude: {}}, Telemetry: true}
+	route.Name, route.Telemetry = "shared", true
+	route.Connected = map[mcp.AgentHost]struct{}{personal.Claude: {}}
 	save(t, l, mcp.Change{Kind: mcp.SetRoute, BeforeRoute: &initial, Route: route})
 	s := save(t, l, add("a", false))
 	c := action(mcp.SetServerRoute, s.Entries[0])

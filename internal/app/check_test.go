@@ -407,6 +407,7 @@ func TestInterdiffRejectedQueued(t *testing.T) {
 			f := testkit.NewCheckouts(t)
 			t.Setenv("HOME", f.Home)
 			a := Open(f.Locations)
+			a.inspectCheckout = behindInspector(t, f)
 			wait := desktop(t, a)
 			a.fetch = testkit.NewTransport(f.Remote).Fetch
 			a.WindowOpened()

@@ -33,7 +33,7 @@ time.sleep(30)`)
 		t.Fatal(err)
 	}
 	assertReleased(t, readReport(t, out), out)
-	if !alive(other.Process.Pid) {
+	if !alive(t, other.Process.Pid) {
 		t.Fatal("误杀无关进程")
 	}
 }

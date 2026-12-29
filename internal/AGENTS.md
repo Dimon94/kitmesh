@@ -168,3 +168,6 @@
 | S17–S20 | `Surface`、`ReviewSession`、`Model`，S18、S19 另由真实宿主新会话提交 `SessionObservation` |
 | S21–S22 | `Available`、`Reconcile`、`InspectInstallation`、正式窗口脚本与 Git |
 | S23–S28 | `RefreshLoadReport`、`MakeLoadReport`、`Startups`、`StartupTokens`、`LoadHistory.Load`、`Append` 与 `Model` |
+
+- repo://internal/loadreport/history.go 的 `NewHistory(locations)` 唯一维护配置目录下 `com.dimon.kitmesh/load-history.json`，沿用旧版 JSON 数组与 UTC 整秒时间。`Append` 跳过与该宿主窗口内上一条相同的用法和索引估算，无新增不写文件。损坏或不可读时 `Load` 与 `Append` 都返回错误，原字节不变。是否追加空用法、登记受限时不写由调用方按已核实的登记决定。
+- repo://internal/loadreport/startups.go 的 `Startups(home, since)` 只读三种会话格式，每文件取首个合格启动时间。`StartupTokens` 按名称、换行和描述的字符数除四向上取整。repo://internal/loadreport/report.go 的 `MakeLoadReport` 按 `now` 的时区取 `FirstDay(now)` 起 30 天。运行 `go test -v ./internal/loadreport` 复跑 S23–S28 的隔离样本。

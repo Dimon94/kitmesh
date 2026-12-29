@@ -22,7 +22,7 @@ func retainedRows(a *app.App, row readmodel.Entry) {
 	for _, o := range readmodel.Retained(m.Catalog, m.Records.Originals, row.RowID) {
 		ui.Row().Style(line, s.Padding(0, 16, 12, 44)).Children(func() {
 			ui.Text(string(o.Path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
+			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
 		})
 	}
 }
@@ -100,7 +100,7 @@ func sourceInput(a *app.App, initial string) {
 				submit()
 			}
 		})
-		ui.PrimaryButton("预览").Key("preview-source").Disabled(func() bool { return input.Get() == "" }).OnClick(submit)
+		ui.PrimaryButton("预览").Key("preview-source").Style(disabledButton()).Disabled(func() bool { return input.Get() == "" }).OnClick(submit)
 	})
 	ui.Show(func() bool { return failure.Get() != "" }, func() { ui.Text(failure).Role(ui.RoleAlert).Style(s.BreakAll(true)) })
 }

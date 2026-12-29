@@ -50,8 +50,20 @@ func readerContent(a *app.App, r *app.Selection, busy *ui.Signal[bool], close fu
 		}
 		ui.Button("关闭").Key("close").OnClick(close)
 	})
-	ui.Text(r.Repository+"　·　"+r.Description).Style(muted, s.MaxLines(2))
-	ui.ScrollView().Key("body").Label("文件正文").Focusable().AutoFocus().
+	subtitle := r.Description
+	if r.Repository != "" && subtitle != "" {
+		subtitle = r.Repository + "　·　" + subtitle
+	} else if subtitle == "" {
+		subtitle = r.Repository
+	}
+	ui.Text(subtitle).Style(muted, s.MaxLines(2))
+	// 保留正文的滚动按键。键盘焦点只标在上分隔线，鼠标打开时不画。
+	body := ui.ScrollView().Key("body").Label("文件正文").Focusable().AutoFocus().FocusRing(false)
+	body.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if body.FocusVisible() {
+			p.Fill(ui.Rect{X: r.Center().X - 24, Y: r.Y, W: 48, H: 3}, s.Palette.Text, 1.5)
+		}
+	}).
 		Style(s.Grow(1), s.Basis(0), s.BorderWidth(1, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 2), s.Gap(12), s.BreakAll(true)).Children(func() {
 		ui.Show(busy, func() { uimotion.SkeletonBody() }, func() {
 			if r.ReadingFile {

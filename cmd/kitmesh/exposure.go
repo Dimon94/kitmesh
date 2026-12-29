@@ -304,7 +304,7 @@ func exposureDialog(a *app.App) editExposure {
 		ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 			ui.Button("取消").OnClick(func() { open.Set(false) })
 			if problem == nil && len(impact.Targets) > 0 {
-				ui.PrimaryButton("确认更改").Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
+				ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
 					key := impact.Origin
 					if finishes[key] != nil {
 						return

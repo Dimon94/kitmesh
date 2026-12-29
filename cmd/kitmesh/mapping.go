@@ -80,7 +80,7 @@ func mappingChooser(a *app.App, copy p.Installation, finish func(error)) {
 	ui.Text("保存后会重新扫描。绑定来源不会接管或更新技能。").Style(muted)
 	ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 		ui.Button("取消").Key("cancel-mapping").OnClick(func() { finish(nil) })
-		ui.PrimaryButton("保存映射").Key("save-mapping").Disabled(func() bool { return selected.Get() < 0 }).OnClick(func() {
+		ui.PrimaryButton("保存映射").Key("save-mapping").Style(disabledButton()).Disabled(func() bool { return selected.Get() < 0 }).OnClick(func() {
 			finish(a.CreateMapping(copy.Dir, targets[selected.Peek()].ID))
 		})
 	})

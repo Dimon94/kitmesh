@@ -306,7 +306,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 			lookup(ctrl.Query, func() string { return fmt.Sprintf("搜索 %d 个服务器", ctrl.Count.Get()) }, func() bool { return false })
 			ui.Box().DragWindow().Style(s.Width(scopeWidth+120+8), s.Height(52))
 			announceStart(ctrl.Reloading.Get, "正在刷新")
-			ui.ButtonBase().Label("重新核对").Key("mcp-reload").Style(s.Width(24), s.Height(28)).
+			ui.ButtonBase().Label("重新核对").Key("mcp-reload").Style(s.Width(24), s.Height(28), s.Radius(7)).
 				AccessDisabled(ctrl.Reloading).Busy(ctrl.Reloading).
 				OnClick(func() {
 					if !ctrl.Reloading.Peek() {
@@ -365,7 +365,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				m := a.Model()
 				return refreshing.Get() || checking.Get() || m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
 			}
-			ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28)).
+			ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28), s.Radius(7)).
 				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() }).
 				OnClick(func() {
 					if !blocked() {

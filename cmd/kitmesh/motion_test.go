@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -382,5 +384,118 @@ func TestReaderRetainsDocumentDuringWindowActivation(t *testing.T) {
 	view.Frame()
 	if a.Model().Reader != nil || a.Model().Query != "alpha" {
 		t.Fatal("关闭后未返回搜索结果")
+	}
+}
+
+func TestRefreshFocusCorners(t *testing.T) {
+	a := app.Open(testkit.New(t))
+	state := newWindowState(a)
+	view := ui.NewTester(func() { setTheme(); toolbar(a, state, ui.NewSignal(false)) }, 860, 52)
+	defer view.Close()
+	for i, name := range []string{"检查更新", "重新核对"} {
+		state.tab.Set(i)
+		view.Frame()
+		b := focusButton(t, view, name).Bounds
+		img := view.Image()
+		x, y := int(b.X), int(b.Y)
+		// 焦点框上边可见，左上角应露出背景。
+		bg := img.RGBAAt(x-5, y-5)
+		if img.RGBAAt(x-2, y-2) != bg || img.RGBAAt(int(b.Center().X), y-2) == bg {
+			t.Errorf("%s 焦点框缺失或为直角", name)
+		}
+	}
+}
+
+func TestReaderFocusAndSubtitle(t *testing.T) {
+	for _, keyboard := range []bool{false, true} {
+		r := &app.Selection{}
+		r.Name = "alpha"
+		r.Description = "示例说明"
+		want := r.Description
+		if keyboard {
+			r.Repository = "North/book"
+			want = "North/book　·　示例说明"
+		}
+		open := ui.NewSignal(false)
+		view := ui.NewTester(func() {
+			setTheme()
+			ui.Button("打开").OnClick(func() { open.Set(true) })
+			ui.Dialog(open, func(panel ui.Element) {
+				panel.Style(s.Width(580), s.Height(520))
+				readerContent(nil, r, ui.NewSignal(false), func() { open.Set(false) })
+			})
+		}, 860, 640)
+		defer view.Close()
+		if keyboard {
+			focusButton(t, view, "打开")
+			view.Key(0, ui.KeyEnter)
+		} else if err := view.Click("打开"); err != nil {
+			t.Fatal(err)
+		}
+		view.Advance(time.Second)
+		b, _ := view.AccessNamed("文件正文")
+		img := view.Image()
+		x, y := int(b.Bounds.Center().X), int(b.Bounds.Y)
+		if !view.Focused("文件正文") || !view.HasExactText(want) {
+			t.Errorf("正文焦点或副标题错误 %v", view.Texts())
+		}
+		if img.RGBAAt(x+80, y-2).R < 200 || (img.RGBAAt(x, y+2).R < 128) != keyboard {
+			t.Errorf("正文焦点标记不符合输入方式，键盘 %v", keyboard)
+		}
+	}
+}
+
+func TestActionContrast(t *testing.T) {
+	view := ui.NewTester(func() {
+		setTheme()
+		ui.Row().Children(func() {
+			pill("全部更新", true).Disabled(true)
+			ui.PrimaryButton("确认安装").Style(disabledButton()).Disabled(true)
+			ui.Button("安装…").Style(disabledButton()).Disabled(true)
+			uimotion.SpinnerIcon(15, "刷新")
+			ui.Box().Style(s.Background(inset())).Children(func() { uimotion.SpinnerIcon(13, "档位") })
+			ui.Box().Style(s.Background(pop())).Children(func() { uimotion.SpinnerIcon(18, "宿主") })
+			uimotion.SpinnerIcon(16, "保存")
+			uimotion.SpinnerIcon(14, "检查")
+		})
+	}, 460, 60)
+	defer view.Close()
+	linear := func(v uint8) float64 {
+		c := float64(v) / 255
+		if c <= 0.04045 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	for _, dark := range []bool{false, true} {
+		view.SetDark(dark)
+		view.Frame()
+		img := view.Image()
+		check := func(label string, b ui.Rect, minimum float64) {
+			t.Helper()
+			lo, hi := 1.0, 0.0
+			for y := int(b.Y); y < int(b.Y+b.H); y++ {
+				for x := int(b.X); x < int(b.X+b.W); x++ {
+					c := img.RGBAAt(x, y)
+					v := 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+					lo, hi = min(lo, v), max(hi, v)
+				}
+			}
+			ratio := (hi + 0.05) / (lo + 0.05)
+			t.Logf("%s 深色 %v，对比度 %.2f", label, dark, ratio)
+			if ratio < minimum {
+				t.Errorf("%s 深色 %v，对比度 %.2f 低于 %.1f", label, dark, ratio, minimum)
+			}
+		}
+		for _, label := range []string{"全部更新", "确认安装", "安装…"} {
+			r, _ := view.AccessByRole(ui.RoleButton, label)
+			b := r.Bounds
+			// 排除边框和圆角。
+			check(label, ui.Rect{X: b.X + 8, Y: b.Y + 4, W: b.W - 16, H: b.H - 8}, 4.5)
+		}
+		for _, label := range []string{"刷新", "档位", "宿主", "保存", "检查"} {
+			r, _ := view.AccessByRole(ui.RoleStatus, label)
+			check(label, r.Bounds, 3)
+		}
 	}
 }

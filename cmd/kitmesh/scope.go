@@ -81,7 +81,7 @@ func scopePicker(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 		Tooltip(func() string { return current().tip() }).Expanded(open).
 		Disabled(func() bool { return a.Model().Loading || a.Model().Blocked != nil }).
 		Style(
-			s.Width(scopeWidth), s.Height(28), s.Padding(0, 7), s.Radius(7), s.BorderWidth(1),
+			disabledButton(), s.Width(scopeWidth), s.Height(28), s.Padding(0, 7), s.Radius(7), s.BorderWidth(1),
 			s.BorderColor(inset()), s.Background(tone(s.Hex("#ededed"), s.Hex("#313134"))), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
 			ui.Text(title).Style(nameStyle, s.FontSize(12))

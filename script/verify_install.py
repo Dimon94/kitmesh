@@ -100,7 +100,7 @@ def exercise(phase, home, config, request, press, key, search, expect, capture):
             choose("install-host:codex")
             expect("已选 1 个技能 · 1 个安装位置", "确认安装")
             press("confirm-install")
-            expect("磁盘安装完成", "入口已核实　" + str(entry), "新会话调用尚未验证")
+            expect("磁盘安装完成", "已核对档位和本次写入的内容　" + str(entry), "新会话调用尚未验证")
             capture("install-result")
             press("finish-install")
             expect("找到 1 个技能", "alpha", "Codex")

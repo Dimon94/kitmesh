@@ -210,21 +210,21 @@ func installResults(a *app.App, result *app.InstallResult) {
 					state = "已安装"
 				}
 				ui.Text(hostNames([]p.Host{t.Claim.Host}) + "　" + state + "　·　" + levelNames[t.Claim.Level]).Style(s.FontWeight(s.Semibold))
-				part := func(label, path string, status p.Verification) {
+				part := func(label, verified, path string, status p.Verification) {
 					if status == p.NotApplicable {
 						return
 					}
 					if status == p.Verified {
-						label += "已核实"
+						label = verified
 					} else {
 						label += "未核实"
 					}
 					readable(label + "　" + path)
 				}
-				part("入口", t.Path, r.Entry)
-				part("索引", indexFile(t), r.Index)
+				part("入口", "已核对档位和本次写入的内容", t.Path, r.Entry)
+				part("索引", "索引已核实", indexFile(t), r.Index)
 				if t.RulePath != "" {
-					part("个人规则", t.RulePath, r.Rule)
+					part("个人规则", "个人规则已核实", t.RulePath, r.Rule)
 				}
 				for _, problem := range r.Issues {
 					readable(problem.Path + "　" + problem.Reason)

@@ -45,7 +45,7 @@ func controlText() func() s.Color  { return tone(s.Palette.Text, s.Hex("#dfdfe0"
 func controlMuted() func() s.Color { return tone(s.Palette.TextMuted, s.Hex("#a0a0a0")) }
 func canvasMuted() func() s.Color  { return tone(s.Palette.TextMuted, s.Hex("#989899")) }
 func inset() func() s.Color        { return tone(s.RGBA(0, 0, 0, 13.0/255), s.RGBA(255, 255, 255, 20.0/255)) }
-func pop() func() s.Color          { return tone(s.Hex("#ffffff"), s.Hex("#27272a")) }
+func pop() func() s.Color          { return tone(s.Hex("#ffffff"), s.Hex("#2c2c30")) }
 func hairline() {
 	scale := ui.Current().Scale()
 	ui.Box().Style(s.Height(func() float32 { return 1 / scale.Get() }), s.Background(s.Palette.Border), s.NoShrink(true))

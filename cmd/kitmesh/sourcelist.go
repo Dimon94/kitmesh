@@ -83,7 +83,7 @@ var mixedBorder = ui.MustParsePath("M29.5 15 V22 A7.5 7.5 0 0 1 22 29.5 H8 A7.5 
 
 func agentToggle(v agentButton) {
 	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).DimDisabled(false).Style(s.Width(30), s.Height(30), s.Radius(8),
-		s.When(v.on || v.mixed, s.Background(tone(s.Hex("#ffffff"), s.Hex("#2c2c30")))), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
+		s.When(v.on || v.mixed, s.Background(pop())), s.When(v.on, s.BorderWidth(1), s.BorderColor(tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255)))),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	if v.mixed {
 		b.DrawOver(func(p *ui.Painter, r ui.Rect) {

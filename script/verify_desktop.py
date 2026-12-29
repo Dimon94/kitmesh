@@ -631,7 +631,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         press("scope-picker")
         expect("管理项目文件夹…")
         choices = [n for n in request("tree")["nodes"] if n.get("key") in ("personal", "projects")
-                   or n.get("key", "").startswith("scope:")]
+                   or isinstance(n.get("key"), str) and n["key"].startswith("scope:")]
         assert [(n["key"], n["role"]) for n in choices[:2]] == [("personal", "button"), ("projects", "button")]
         assert [n["key"] for n in choices if "selected" in n.get("states", [])] == [name], choices
         key("Escape")

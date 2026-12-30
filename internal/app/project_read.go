@@ -1,0 +1,90 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
+)
+
+func (m Scan) ProjectUse(workspace, dir p.CanonicalPath, host p.Host) (readmodel.ProjectUse, bool) {
+	if m.projectUses == nil {
+		return readmodel.ProjectUse{}, false
+	}
+	target := projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Workspace: workspace, Host: host}, Dir: dir}
+	u, ok := (*m.projectUses)[target]
+	return u, ok
+}
+
+func (a *App) scanForDisplay(ctx context.Context, load func() (p.Records, error)) Scan {
+	next := a.scan(ctx, load)
+	if next.Blocked == nil && ctx.Err() == nil {
+		next.projectUses = a.readProjectUses(next, p.SurfaceScope{}, nil)
+	}
+	return next
+}
+
+func (a *App) readProjectUses(scan Scan, scope p.SurfaceScope, selected map[projection.ProjectTarget]readmodel.ProjectUse) *readmodel.ProjectUses {
+	names := map[projection.ProjectTarget]string{}
+	uses := make(readmodel.ProjectUses)
+	for _, entry := range scan.Projects.Entries {
+		if scope.Workspace != "" && scope.Workspace != entry.Workspace {
+			continue
+		}
+		for _, host := range entry.Hosts {
+			if (host != p.Pi && host != p.Codex) || scope.Host != "" && scope.Host != host {
+				continue
+			}
+			t := projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Workspace: entry.Workspace, Host: host}, Dir: entry.Dir}
+			if selected != nil {
+				if _, ok := selected[t]; !ok {
+					continue
+				}
+			}
+			names[t] = entry.Name
+			u := readmodel.ProjectUse{DirectoryID: entry.DirectoryID, MarkdownID: entry.MarkdownID}
+			if i := slices.IndexFunc(scan.Records.ProjectClaims, func(c p.ProjectClaim) bool { return c.Host == host && c.Path == entry.Dir }); i >= 0 {
+				u.Registered = scan.Records.ProjectClaims[i].Level
+			}
+			uses[t] = u
+		}
+	}
+	for target, read := range a.projector().InspectProjectConfigs(names) {
+		u := uses[target]
+		u.ProjectConfig = read
+		uses[target] = u
+	}
+	return &uses
+}
+
+func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) error {
+	for _, t := range plan.Impact.Targets {
+		if !slices.Contains(fresh.InstalledHosts, t.Claim.Host) {
+			return fmt.Errorf("%s 无可用的宿主程序。上次确认已失效，请恢复程序后重新选择。", t.Claim.Host)
+		}
+	}
+	current := a.readProjectUses(fresh, plan.Impact.Scope, plan.ProjectUses)
+	for _, t := range plan.Impact.Targets {
+		key := projectUseTarget(plan.Impact.Scope.Workspace, t)
+		got, ok := (*current)[key]
+		if !ok || got != plan.ProjectUses[key] {
+			err := fmt.Errorf("%s · %s 的项目入口、登记或实际配置已变化。上次确认已失效，请重新选择。", key.Dir, key.Host)
+			if got.Gap.Reason != "" {
+				host := "Codex"
+				if key.Host == p.Pi {
+					host = "Pi"
+				}
+				return fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Reason, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func projectUseTarget(workspace p.CanonicalPath, target p.InstallTarget) projection.ProjectTarget {
+	return projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Workspace: workspace, Host: target.Claim.Host}, Dir: p.CanonicalPath(target.Path)}
+}

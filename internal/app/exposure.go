@@ -109,6 +109,7 @@ type exposureBatch struct {
 	records    p.Records
 	blocked    error
 	codexChain []codexTransition
+	piChain    []piTransition
 }
 
 func (a *App) ConfirmExposure(review ExposureReview) error {
@@ -154,7 +155,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 			}
 		}
 		ctx := context.Background()
-		scan := a.scan(ctx, a.registry.Load)
+		scan := a.scanForDisplay(ctx, a.registry.Load)
 		batch.records, batch.blocked = scan.Records, scan.Blocked
 		view := a.inspect(ctx, scan)
 		err = errors.Join(err, scan.Blocked)
@@ -262,7 +263,7 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 		}
 	}
 	_, err := a.registry.Commit(registry.SetProjectExposure(claims))
-	if err != nil {
+	if err != nil && err != registry.ErrNoChange {
 		return nil, projectFailure(claims, err)
 	}
 	nextChain := slices.Clone(chain)

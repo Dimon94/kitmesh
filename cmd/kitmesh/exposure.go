@@ -8,6 +8,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -29,7 +30,14 @@ type skillKey struct {
 
 type targetOutcome struct {
 	exposureTarget
-	err string
+	err               string
+	sharedReadable    bool
+	ruleApplied       bool
+	unverified        bool
+	appliedProject    bool
+	registryPending   bool
+	projectConfigPath string
+	registryPath      string
 }
 
 func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
@@ -62,6 +70,7 @@ type editExposure = *exposureUI
 type exposureUI struct {
 	a        *app.App
 	open     func(string, []p.Selection)
+	confirm  func(*app.ExposureConfirm) error
 	busy     map[string]*ui.Signal[bool]
 	outcomes *ui.Signal[[]targetOutcome]
 }
@@ -140,17 +149,47 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			hairline()
 		}
 		key := "inspect-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
-		if o.err != "" {
+		if o.unverified && o.appliedProject && o.registryPending {
+			prefix := "上次操作 · 状态待核实："
+			if rep := a.Model().ExposureReport; rep != nil && rep.Rechecked {
+				prefix = "上次操作结果（已作废）："
+			}
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(o.err).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true))
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+" 本机设置已写入，个人记录未保存（未核实·不报成功）。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+					if o.err != "" {
+						ui.Text(o.err).Style(muted, s.BreakAll(true))
+					}
+				})
+				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+			})
+			continue
+		}
+		if o.err != "" {
+			message := o.err
+			if o.workspace != "" {
+				message = "上次操作 · " + message
+			}
+			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+				ui.Text(message).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true))
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
 			})
 			continue
 		}
 		summary := o.name + " · " + hostNames([]p.Host{o.host})
-		if o.level == p.Disabled {
+		if o.workspace != "" {
+			summary = "上次操作 · " + summary
+		}
+		switch {
+		case o.sharedReadable && o.level == p.Disabled:
+			summary += " 已更新专属入口（共享入口仍可读）。"
+		case o.sharedReadable:
+			summary += " 已改为" + levelNames[o.level] + "（仅改专属入口，共享入口仍可读）。"
+		case o.level == p.Disabled:
 			summary += " 已停用。"
-		} else {
+		case o.ruleApplied:
+			summary += " 已改为" + levelNames[o.level] + "（个人指引与索引已就绪）。"
+		default:
 			summary += " 已改为" + levelNames[o.level] + "。"
 		}
 		ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
@@ -183,14 +222,22 @@ func (v *listRow) bindControls(rows []member, hosts []p.Host, edit editExposure,
 	// 搜索移除行后，退场绘制仍会读取最后一帧。行卸载只停止订阅，保留快照。
 	live := ui.NewSignal[*listRow](nil)
 	if rows[0].Workspace != "" {
-		ui.WatchFunc(func() []p.ProjectClaim { return edit.a.Model().Records.ProjectClaims }, func(claims, _ []p.ProjectClaim) {
+		ui.WatchFunc(func() []readmodel.ProjectUse {
+			m := edit.a.Model()
+			var uses []readmodel.ProjectUse
+			for _, r := range rows {
+				for _, h := range hosts {
+					u, _ := m.ProjectUse(r.Workspace, r.Dir, h)
+					uses = append(uses, u)
+				}
+			}
+			return uses
+		}, func(uses, _ []readmodel.ProjectUse) {
 			bound := slices.Clone(rows)
-			for i, r := range bound {
-				bound[i].projectLevels = map[p.Host]p.ExposureLevel{}
-				for _, claim := range claims {
-					if claim.Path == r.Dir {
-						bound[i].projectLevels[claim.Host] = claim.Level
-					}
+			for i := range bound {
+				bound[i].projectUses = make(map[p.Host]readmodel.ProjectUse, len(hosts))
+				for j, h := range hosts {
+					bound[i].projectUses[h] = uses[i*len(hosts)+j]
 				}
 			}
 			next := &listRow{key: key, title: title}
@@ -233,7 +280,7 @@ func (r member) level(h p.Host) p.ExposureLevel {
 		return cmp.Or(r.claims[h].Level, p.Disabled)
 	}
 	if slices.Contains(r.Hosts, h) {
-		return cmp.Or(r.projectLevels[h], p.Direct)
+		return r.projectUses[h].Expected()
 	}
 	return p.Disabled
 }
@@ -304,14 +351,18 @@ func projectSupport(workspace p.CanonicalPath, h p.Host) p.Support {
 func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 	for _, h := range hosts {
 		support := projectSupport(rows[0].Workspace, h)
-		readable, enabled := 0, 0
+		readable, enabled, unknown := 0, 0, false
 		for _, r := range rows {
 			if !slices.Contains(r.Hosts, h) {
 				continue
 			}
 			readable++
 			level := r.level(h)
-			if level != p.Disabled {
+			switch r.projectUses[h].Level {
+			case p.Unselected:
+				unknown = true
+			case p.Disabled:
+			default:
 				enabled++
 			}
 			if len(support.Levels) > 0 {
@@ -323,7 +374,7 @@ func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 				}
 			}
 		}
-		b := agentButton{name: string(h), label: v.title + " · " + hostNames([]p.Host{h}), on: enabled > 0 && enabled == readable, mixed: enabled > 0 && enabled < readable}
+		b := agentButton{name: string(h), label: v.title + " · " + hostNames([]p.Host{h}), on: !unknown && enabled > 0 && enabled == readable, mixed: !unknown && enabled > 0 && enabled < readable, unknown: unknown && len(support.Levels) > 0}
 		switch {
 		case readable == 0:
 			b.opacity, b.reason = 0.2, hostNames([]p.Host{h})+" 不读取此项目技能目录。"
@@ -334,7 +385,7 @@ func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 			b.toggle = func() {
 				var items []p.Selection
 				for _, r := range rows {
-					if !slices.Contains(r.Hosts, h) || (r.level(h) != p.Disabled) != b.on {
+					if !slices.Contains(r.Hosts, h) || (r.projectUses[h].Level != p.Disabled) != b.on {
 						continue
 					}
 					l := p.Direct
@@ -389,7 +440,7 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure) []leve
 				} else if !allOff && r.level(h) == p.Disabled {
 					continue
 				}
-				if r.level(h) == l {
+				if r.level(h) == l && (!project || r.projectUses[h].Level == l) {
 					continue
 				}
 				items = append(items, r.selection(h, l))
@@ -457,8 +508,61 @@ func exposureDialog(a *app.App) editExposure {
 		}
 	})
 	initial := ui.Untrack(a.Model).Exposure
+	initialReport := ui.Untrack(a.Model).ExposureReport
+	upsertOutcomes := func(entries []targetOutcome) {
+		next := slices.Clone(e.outcomes.Peek())
+		for _, entry := range entries {
+			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
+				return old.workspace == entry.workspace && old.dir == entry.dir && old.host == entry.host
+			}); i >= 0 {
+				next[i] = entry
+			} else {
+				next = append(next, entry)
+			}
+		}
+		e.outcomes.Set(next)
+	}
+	ui.Watch(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(report, _ *app.ExposureOutcomeReport) {
+		if report == nil || report == initialReport {
+			return
+		}
+		key := report.Origin
+		if done := finishes[key]; done != nil {
+			done()
+			delete(finishes, key)
+		}
+		entries := make([]targetOutcome, 0, len(report.Outcomes))
+		for _, o := range report.Outcomes {
+			errMsg := ""
+			if o.Err != nil {
+				errMsg = "未能更改档位。" + o.Err.Error() + " 请核对宿主入口后重试。"
+			}
+			entries = append(entries, targetOutcome{
+				exposureTarget: exposureTarget{
+					id:        o.ID,
+					dir:       o.Dir,
+					workspace: o.Workspace,
+					host:      o.Host,
+					level:     o.Level,
+					name:      o.Name,
+				},
+				err:               errMsg,
+				sharedReadable:    o.SharedReadable,
+				ruleApplied:       o.RuleApplied,
+				unverified:        o.Unverified,
+				appliedProject:    o.AppliedProject,
+				registryPending:   o.RegistryPending,
+				projectConfigPath: o.ProjectConfigPath,
+				registryPath:      o.RegistryPath,
+			})
+		}
+		upsertOutcomes(entries)
+	})
 	ui.Watch(func() *app.ExposureResult { return a.Model().Exposure }, func(result, _ *app.ExposureResult) {
 		if result == nil || result == initial {
+			return
+		}
+		if rep := ui.Untrack(a.Model).ExposureReport; rep != nil && rep.Origin == result.Origin {
 			return
 		}
 		key := result.Origin
@@ -471,61 +575,97 @@ func exposureDialog(a *app.App) editExposure {
 		if result.Err != nil {
 			errMsg = "未能更改档位。" + result.Err.Error() + " 请核对宿主入口后重试。"
 		}
-		next := slices.Clone(e.outcomes.Peek())
+		entries := make([]targetOutcome, 0, len(targets))
 		for _, t := range targets {
-			entry := targetOutcome{exposureTarget: t, err: errMsg}
-			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
-				return old.workspace == t.workspace && old.dir == t.dir && old.host == t.host
-			}); i >= 0 {
-				next[i] = entry
-			} else {
-				next = append(next, entry)
-			}
+			entries = append(entries, targetOutcome{exposureTarget: t, err: errMsg})
 		}
-		e.outcomes.Set(next)
+		upsertOutcomes(entries)
 	})
-	var impact app.ExposureReview
-	var problem error
-	mappingPanel(a, open, "更改档位", 560, func(finish func(error)) {
-		if problem != nil {
-			readable(problem.Error())
+	e.confirm = func(c *app.ExposureConfirm) error {
+		if c == nil || c.ID == 0 || c.Stale {
+			return nil
 		}
-		ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
-			if len(impact.Targets) > 0 {
-				installImpact(&app.InstallReview{Impact: impact.Impact, Version: ui.Untrack(a.Model).Records.SchemaVersion, MigrationPath: impact.MigrationPath})
+		key := c.Origin
+		if finishes[key] != nil {
+			return nil
+		}
+		if timers[key] == nil {
+			timers[key] = uimotion.NewWaiterWithClock(func(fn func()) { fn() }, e.indicator(key).Set, ctx.After)
+		}
+		finishes[key] = timers[key].Begin()
+		err := a.ConfirmExposurePlan(c.ID)
+		if err != nil {
+			if done := finishes[key]; done != nil {
+				done()
+				delete(finishes, key)
 			}
-			for _, skip := range impact.Skipped {
-				readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))
+		}
+		return err
+	}
+	ui.Watch(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c, _ *app.ExposureConfirm) {
+		if c == nil || !c.Stale {
+			return
+		}
+		if done := finishes[c.Origin]; done != nil {
+			done()
+			delete(finishes, c.Origin)
+		}
+		if c.Kind == app.ExposureChangeConfirm && !isInlineSharedPreview(c) {
+			open.Set(true)
+		}
+	})
+	ui.Watch(open.Get, func(on, _ bool) {
+		if !on {
+			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && !c.Saving && !isInlineSharedPreview(c) {
+				a.CancelPreview()
 			}
-		})
-		ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-			ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { open.Set(false) })
-			if problem == nil && len(impact.Targets) > 0 {
-				ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
-					key := impact.Origin
-					if finishes[key] != nil {
-						return
-					}
-					if timers[key] == nil {
-						timers[key] = uimotion.NewWaiterWithClock(func(fn func()) { fn() }, e.indicator(key).Set, ctx.After)
-					}
-					finishes[key] = timers[key].Begin()
-					err := a.ConfirmExposure(impact)
-					if err != nil {
-						if done := finishes[key]; done != nil {
-							done()
-							delete(finishes, key)
+		}
+	})
+	mappingPanel(a, open, "更改档位", 560, func(finish func(error)) {
+		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+			if c == nil || c.Kind != app.ExposureChangeConfirm || isInlineSharedPreview(c) {
+				return
+			}
+			if c.Err != nil {
+				readable(c.Err.Error())
+			}
+			if c.Stale {
+				staleBanner(c)
+			}
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
+				if c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0 {
+					renderProjectExposure(c)
+				} else if len(c.Impact.Targets) > 0 {
+					installImpact(&app.InstallReview{Impact: c.Impact, Version: c.Version, MigrationPath: c.MigrationPath})
+				}
+				for _, skip := range c.Impact.Skipped {
+					readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))
+				}
+			})
+			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+				ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
+				if c.Stale {
+					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				}
+				if c.Err == nil && !c.Stale && c.ID != 0 && len(c.Impact.Targets) > 0 {
+					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
+						err := e.confirm(c)
+						if err != nil {
+							if cur := a.Model().ExposurePreview; cur != nil && cur.Stale {
+								return
+							}
 						}
-					}
-					finish(err)
-				})
-			}
+						finish(err)
+					})
+				}
+			})
 		})
 	})
 	e.open = func(key string, items []p.Selection) {
-		impact, problem = a.PreviewExposure(items)
-		impact.Origin = key
-		open.Set(true)
+		c := a.PreviewExposurePlan(key, items)
+		if !isInlineSharedPreview(c) {
+			open.Set(true)
+		}
 	}
 	return e
 }

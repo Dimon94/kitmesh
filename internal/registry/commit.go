@@ -96,7 +96,8 @@ func (d *document) apply(c Change, support string) error {
 	if c.add != nil {
 		path = c.add.Path
 	}
-	if retainedCheckout(support, path) {
+	managedPaths := managedOriginalPaths(d.Other)
+	if retainedCheckout(support, path) || isManagedOriginalPath(managedPaths, path) {
 		return fmt.Errorf("%s 属于个人原件。请选择手动项目文件夹。", path)
 	}
 	for i, raw := range d.Roots {
@@ -107,7 +108,7 @@ func (d *document) apply(c Change, support string) error {
 		if !pathmatch.Directory(string(root.Path), string(path)) {
 			continue
 		}
-		if root.Local != nil || retainedCheckout(support, root.Path) {
+		if root.Local != nil || retainedCheckout(support, root.Path) || isManagedOriginalPath(managedPaths, root.Path) {
 			return fmt.Errorf("%s 已登记为个人原件。请选择手动项目文件夹。", path)
 		}
 		if c.add != nil {

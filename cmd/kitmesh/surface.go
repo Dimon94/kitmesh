@@ -214,19 +214,32 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
 		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text("入口未核实。请检查目录和软链接后重查。"); surfacePath(path) })
 	}
 	usage := map[p.ExposureLevel]string{p.Unselected: "未设置（默认由宿主自动加载）", p.Direct: "常驻自动（每次对话自动加载）", p.Indexed: "按需搜索（AI 需要时自动查找）", p.ManualOnly: "仅手动（输入命令才触发）", p.Disabled: "已停用"}[d.Host.Expected]
-	if scope.Workspace != "" {
-		usage = "登记用法：" + usage + " · 配置读回未知"
-	}
 	ui.Column().Style(card, s.Padding(3, 13)).Children(func() {
-		for i, item := range [][2]string{{"生效范围", scopeText}, {"当前用法", usage}, {"当前状态", status}} {
+		rows := [][2]string{{"生效范围", scopeText}}
+		if scope.Workspace == "" {
+			rows = append(rows, [2]string{"当前用法", usage})
+		}
+		rows = append(rows, [2]string{"当前状态", status})
+		for i, item := range rows {
 			if i > 0 {
 				hairline()
 			}
 			ui.Row().Style(line, s.MinHeight(31)).Children(func() {
 				ui.Text(item[0]).Style(s.FontSize(10))
 				ui.Box().Style(s.Grow(1))
-				ui.Text(item[1]).Style(s.FontSize(12), s.FontWeight(s.Medium), s.When(i == 2, s.TextColor(s.Palette.TextMuted))).Selectable()
+				ui.Text(item[1]).Style(s.FontSize(12), s.FontWeight(s.Medium), s.When(item[0] == "当前状态", s.TextColor(s.Palette.TextMuted))).Selectable()
 			})
+		}
+		if u := d.Host.ProjectUse; u != nil {
+			source, expected, actual := projectUsage(*u)
+			hairline()
+			ui.Column().Style(s.Padding(7, 0), s.Gap(5)).Children(func() {
+				ui.Text(source + "用法：" + expected).Selectable()
+				projectConfigText(*u, "实际配置："+actual)
+			})
+		} else if scope.Workspace != "" {
+			hairline()
+			projectConfigText(readmodel.ProjectUse{}, "实际配置：未知（所选目标缺少配置证据）")
 		}
 	})
 }

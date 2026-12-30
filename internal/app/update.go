@@ -411,7 +411,7 @@ func (a *App) applyUpdates(op *operation, id p.ReviewID, previous CheckView) {
 	if op.ctx.Err() != nil {
 		return
 	}
-	next := a.scan(op.ctx, a.registry.Load)
+	next := a.scanForDisplay(op.ctx, a.registry.Load)
 	view := a.inspect(op.ctx, next)
 	view.reuseCheck(next, previous)
 	a.publishUpdate(op, func(current *SkillReadModel) {

@@ -271,7 +271,7 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 					continue
 				}
 				skills[o.ID] = true
-				if o.Err != nil || len(o.Readback.Issues) > 0 {
+				if o.Err != nil || len(o.Readback.Issues) > 0 || o.Readback.RegistryUnknown {
 					failCount++
 					failed = append(failed, o)
 					if o.Readback.RegistryUnknown {
@@ -317,6 +317,9 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 						ui.Text(fmt.Sprintf("批量调整部分完成（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 						exitBadge(fmt.Sprintf("成功 %d 处", okCount), okFg, okBg, okBd)
 						exitBadge(fmt.Sprintf("失败 %d 处", failCount), redFg, redBg, redBd)
+						if claimSavedCount > 0 {
+							exitBadge(fmt.Sprintf("登记已保存 %d 处", claimSavedCount), amberFg, amberBg, amberBd)
+						}
 						if unknownCount > 0 {
 							exitBadge(fmt.Sprintf("登记状态未知 %d 处", unknownCount), amberFg, amberBg, amberBd)
 						}
@@ -350,15 +353,16 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 						}
 					} else {
 						subParts = append(subParts, fmt.Sprintf("成功 %d 处，失败 %d 处；请按下方失败项提示处理后重新选择。", okCount, failCount))
+						if unknownCount > 0 {
+							subParts = append(subParts, fmt.Sprintf("其中 %d 处登记状态未知，请重新读取后核对。", unknownCount))
+						}
 					}
 					if len(preBlocked) > 0 {
 						subParts = append(subParts, fmt.Sprintf("另有 %d 处需先处理，未改动。", len(preBlocked)))
 					}
 					ui.Text(strings.Join(subParts, " ")).Style(s.FontSize(12), muted)
 				}
-				for _, msg := range errorEntries(rep.UnlistedErr) {
-					ui.Text(msg).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg)).Selectable()
-				}
+				renderUnlistedErrors(rep.UnlistedErr, "copy-batch-unlisted")
 				for i, o := range failed {
 					out := o
 					copyKey := fmt.Sprintf("copy-batch-fail:%d:%s:%s", i, out.Host, out.Dir)

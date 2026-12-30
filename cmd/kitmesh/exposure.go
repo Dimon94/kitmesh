@@ -802,7 +802,7 @@ func exposureDialog(a *app.App) editExposure {
 			claimSavedErr := false
 			registryUnknownErr := false
 			var outcomePtr *app.ExposureTargetOutcome
-			if o.Err != nil || len(o.Readback.Issues) > 0 {
+			if o.Err != nil || len(o.Readback.Issues) > 0 || o.Readback.RegistryUnknown {
 				copied := o
 				outcomePtr = &copied
 				registryUnknownErr = o.Readback.RegistryUnknown

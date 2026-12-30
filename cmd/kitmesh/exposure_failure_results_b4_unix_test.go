@@ -608,4 +608,77 @@ func TestBatch4Step2BackendFieldsAndNoDuplicate(t *testing.T) {
 			t.Fatalf("登记保存失败复制详情缺少完整 registry 路径或原文：clip=%q", clip)
 		}
 	})
+
+	t.Run("多条UnlistedErr逐条显示不合并不拆中文且每条可复制", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		orig := p.CanonicalPath(filepath.Join(l.Home, "kit", "alpha"))
+		err1 := errors.New("第一条未列项错误。请检查索引目录。")
+		err2 := errors.New("第二条未列项错误：permission denied \t")
+		rep := &app.ExposureOutcomeReport{
+			Origin:      "alpha:stop-host",
+			UnlistedErr: errors.Join(err1, err2, err1),
+			Exit: &app.ExitReport{
+				Disclosure: app.ExitDisclosure{Action: app.ExitStopHost, Original: orig, Hosts: []p.Host{p.Codex}},
+				Stage:      app.ExitWithdraw,
+			},
+		}
+		v := ui.NewTester(func() { setTheme(); renderExitReport(a, rep, func() {}) }, 860, 640)
+		defer v.Close()
+		joined := strings.Join(v.Texts(), "\n")
+		if got := strings.Count(joined, err1.Error()); got != 1 {
+			t.Fatalf("相同 UnlistedErr 应只显示 1 次，实际=%d：%s", got, joined)
+		}
+		if got := strings.Count(joined, err2.Error()); got != 1 {
+			t.Fatalf("不同 UnlistedErr 不得合并，应显示 1 次，实际=%d：%s", got, joined)
+		}
+		clickAll(t, v, "复制未列项详情 1")
+		if v.Clipboard() != err1.Error() {
+			t.Fatalf("第一条 UnlistedErr 复制不原样：got=%q want=%q", v.Clipboard(), err1.Error())
+		}
+		clickAll(t, v, "复制未列项详情 2")
+		if v.Clipboard() != err2.Error() {
+			t.Fatalf("第二条 UnlistedErr 复制丢失末尾空白或不原样：got=%q want=%q", v.Clipboard(), err2.Error())
+		}
+	})
+
+	t.Run("接管登记提交失败_显示登记状态未知卡片并保留迁移前原件路径", func(t *testing.T) {
+		preOrig := p.CanonicalPath("/tmp/legacy/skills/alpha")
+		regPath := "/tmp/config/com.dimon.kitmesh/registry.json"
+		out := app.ExposureTargetOutcome{
+			ID:         p.SkillID{Source: p.SourceKey(preOrig)},
+			Dir:        preOrig,
+			Name:       "alpha",
+			Host:       p.Codex,
+			Level:      p.Direct,
+			ClaimSaved: false,
+			Err:        errors.New("无法保存登记。请重新读取后核对。"),
+			Readback: p.Readback{
+				RegistryUnknown: true,
+				Issues: []p.Issue{
+					{Path: regPath, Reason: "无法确认登记保存状态。请重新读取后核对。", RawErr: "fsync: input/output error"},
+					{Path: string(preOrig), Reason: "原件仍保留在迁移前位置。"},
+				},
+			},
+		}
+		v := ui.NewTester(func() {
+			setTheme()
+			renderFailureCard(failureCardFromOutcome(out, "copy-takeover-unknown", nil))
+		}, 860, 640)
+		defer v.Close()
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{"登记状态未知", regPath, string(preOrig), "fsync: input/output error"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("接管登记状态未知卡片缺少 %q：%s", want, joined)
+			}
+		}
+		clickAll(t, v, "复制详情")
+		clip := v.Clipboard()
+		for _, want := range []string{"登记状态未知", "路径：" + regPath, "路径：" + string(preOrig), "原文：fsync: input/output error"} {
+			if !strings.Contains(clip, want) {
+				t.Fatalf("接管登记状态未知复制内容缺少 %q：clip=%q", want, clip)
+			}
+		}
+	})
 }

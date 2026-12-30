@@ -662,9 +662,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 					}
 				})
 			}
-			for _, msg := range errorEntries(rep.UnlistedErr) {
-				ui.Text(msg).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg)).Selectable()
-			}
+			renderUnlistedErrors(rep.UnlistedErr, "copy-exit-unlisted")
 
 			if er.MayRecreate || er.RemovalAuthorizationMayPersist || er.RegistryUnknown {
 				riskTitle, riskBody := exitRiskCopy(er.Stage, er.RegistryUnknown, er.MayRecreate, er.RemovalAuthorizationMayPersist)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -134,6 +135,10 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 		if o.Readback.Rule == p.VerificationFailed && o.Target.RulePath != "" {
 			addPath(o.Target.RulePath)
 		}
+		if o.Readback.RegistryUnknown {
+			addPath(o.RegistryPath)
+			addPath(string(o.Dir))
+		}
 	}
 	return failureCardData{
 		statusLabel: statusLabel,
@@ -170,6 +175,35 @@ func failureCardFromExitItem(item app.ExitItem, copyKey string, inspect func()) 
 		rawErrors:   rawErrors,
 		copyKey:     copyKey,
 		inspect:     inspect,
+	}
+}
+
+func renderUnlistedErrors(err error, keyPrefix string) {
+	entries := errorEntries(err)
+	if len(entries) == 0 {
+		return
+	}
+	ctx := ui.Current()
+	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+	redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+	seen := map[string]bool{}
+	idx := 0
+	for _, msg := range entries {
+		if seen[msg] {
+			continue
+		}
+		seen[msg] = true
+		text := msg
+		key := fmt.Sprintf("%s:%d", keyPrefix, idx)
+		idx++
+		label := fmt.Sprintf("复制未列项详情 %d", idx)
+		ui.Row().Style(s.Align(s.Start), s.Gap(8), s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(redBd), s.Background(inset())).Children(func() {
+			ui.Text(text).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+			ui.Button("复制详情").Key(key).Label(label).Style(s.FontSize(11), s.Padding(3, 8), s.Radius(6), s.NoShrink(true)).OnClick(func() {
+				ctx.WriteClipboard(text)
+				ctx.Announce("已复制")
+			})
+		})
 	}
 }
 

@@ -25,6 +25,7 @@ type ExposureReview struct {
 	MigrationPath string
 	version       uint64
 	exits         []p.ExitScope
+	records       p.Records
 	codexConfig   *projection.CodexConfigSnapshot
 	codexAfterSeq uint64
 }
@@ -96,6 +97,9 @@ func (r *ExposureReview) Includes(id p.SkillID, dir p.CanonicalPath, project boo
 	if (r.Operation == p.ProjectLevel) != project {
 		return false
 	}
+	if !project && slices.ContainsFunc(r.exits, func(s p.ExitScope) bool { return s.ID == id }) {
+		return true
+	}
 	return slices.ContainsFunc(r.Targets, func(t p.InstallTarget) bool {
 		if project {
 			return t.Path == string(dir)
@@ -151,7 +155,9 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 					batch.codexChain = nextChain
 				}
 			} else {
-				err = a.writeExposure(review)
+				execution := review
+				execution.records = records
+				err = a.writeExposure(execution)
 			}
 		}
 		ctx := context.Background()
@@ -195,8 +201,9 @@ func (a *App) applyExposure(review ExposureReview) error {
 	// 一次菜单操作只选一个档位。停用先撤回入口，核实后才写登记。
 	if len(review.exits) > 0 {
 		projector := a.projector()
+		batch := projection.NewExitBatch(review.records, review.exits)
 		for _, exit := range review.exits {
-			if _, err := a.registry.Commit(registry.FinishExit(exit, projector.Withdraw(exit))); err != nil {
+			if _, err := a.commitNextExit(projector, exit, &batch); err != nil {
 				return err
 			}
 		}
@@ -212,6 +219,24 @@ func (a *App) applyExposure(review ExposureReview) error {
 		return err
 	}
 	return exposureErrors(a.projector().Reconcile(impact, records))
+}
+
+func (a *App) commitNextExit(projector *projection.Projection, exit p.ExitScope, batch *projection.ExitBatch) (p.Withdrawal, error) {
+	if err := a.registry.VerifyCurrent(); err != nil {
+		return p.Withdrawal{}, err
+	}
+	w, candidate := projector.WithdrawNext(exit, batch)
+	records, err := a.registry.Commit(registry.FinishExit(exit, w))
+	switch {
+	case err == nil:
+		candidate.Records = records
+	case errors.Is(err, registry.ErrNoChange):
+		err = nil
+	default:
+		return w, err
+	}
+	*batch = candidate
+	return w, nil
 }
 
 // ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。

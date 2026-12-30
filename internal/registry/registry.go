@@ -101,6 +101,16 @@ func (r *Registry) Ready() bool {
 	return r.loaded
 }
 
+// VerifyCurrent 在跨文件操作写入实物前核对本实例仍持有当前登记字节。
+func (r *Registry) VerifyCurrent() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loaded {
+		return fmt.Errorf("登记尚未就绪。请重新读取 %s 后再操作。", r.path)
+	}
+	return r.checkCurrent()
+}
+
 // Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。
 func (r *Registry) Observation(root personal.CanonicalPath) (personal.Observation, bool) {
 	r.mu.Lock()
@@ -175,9 +185,10 @@ type v1 struct {
 }
 
 type rootRecord struct {
-	Path    personal.CanonicalPath `json:"canonicalPath"`
-	AsFound string                 `json:"asFoundPath"`
-	Local   *directoryAnchor       `json:"localSkillDirectory,omitzero"`
+	Path        personal.CanonicalPath `json:"canonicalPath"`
+	AsFound     string                 `json:"asFoundPath"`
+	Local       *directoryAnchor       `json:"localSkillDirectory,omitzero"`
+	ReleasedGit *skill                 `json:"releasedGitOriginal,omitzero"`
 }
 
 type directoryAnchor struct {
@@ -290,6 +301,10 @@ func managedOriginalPaths(other jsontext.Value) map[personal.CanonicalPath]bool 
 	return out
 }
 
+func (r rootRecord) isOriginal(support string, managedPaths map[personal.CanonicalPath]bool) bool {
+	return r.Local != nil || r.ReleasedGit != nil || retainedCheckout(support, r.Path) || isManagedOriginalPath(managedPaths, r.Path)
+}
+
 func isManagedOriginalPath(paths map[personal.CanonicalPath]bool, target personal.CanonicalPath) bool {
 	if paths[target] {
 		return true
@@ -329,6 +344,12 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 			return out, errors.New("projectScanRoots")
 		}
 		seen[r.Path] = true
+		if r.ReleasedGit != nil {
+			id, ok := r.ReleasedGit.id()
+			if version != 3 || !ok || absolute(string(id.Source)) || r.Local != nil {
+				return out, errors.New("releasedGitOriginal")
+			}
+		}
 		root := personal.RegisteredRoot{Path: r.Path, AsFound: r.AsFound}
 		if a := r.Local; a != nil {
 			if a.Volume == nil || a.Inode == nil || a.Created == nil {
@@ -336,7 +357,7 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 			}
 			anchor := a.value()
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root, Anchor: &anchor})
-		} else if retainedCheckout(support, r.Path) || isManagedOriginalPath(managedPaths, r.Path) {
+		} else if r.isOriginal(support, managedPaths) {
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root})
 		} else {
 			out.ProjectRoots = append(out.ProjectRoots, root)

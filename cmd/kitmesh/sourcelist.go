@@ -244,6 +244,7 @@ type member struct {
 	original    *p.Original
 	claims      map[p.Host]p.Claim
 	projectUses map[p.Host]readmodel.ProjectUse
+	lost        bool
 }
 
 type group struct {
@@ -313,8 +314,44 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelect
 			g.visible = append(g.visible, r)
 		}
 	}
+	seenManaged := map[p.SkillID]bool{}
 	for _, k := range m.Catalog.Skills {
+		if k.Workspace == "" {
+			seenManaged[k.ID] = true
+		}
 		add(k)
+	}
+	for _, ms := range m.Records.Managed {
+		if seenManaged[ms.ID] {
+			continue
+		}
+		dir := p.CanonicalPath(filepath.Join(string(ms.CheckoutRoot), filepath.FromSlash(ms.ID.RelativeDir)))
+		name := cmp.Or(ms.DirectorySlug, filepath.Base(string(dir)))
+		if m.Query != "" {
+			q := strings.ToLower(strings.TrimSpace(m.Query))
+			if !strings.Contains(strings.ToLower(name), q) && !strings.Contains(strings.ToLower(string(dir)), q) {
+				continue
+			}
+		}
+		rowID := p.RowID(dir)
+		matched[rowID] = true
+		add(p.Skill{
+			ID:  ms.ID,
+			Row: p.Row{RowID: rowID, Dir: dir, Name: name, Description: "原文件失联 · " + string(dir), Upstream: ms.Upstream},
+		})
+		key := "repo:" + string(ms.ID.Source)
+		if g := byKey[key]; g != nil {
+			for i := range g.all {
+				if g.all[i].id == ms.ID && g.all[i].Dir == dir {
+					g.all[i].lost = true
+				}
+			}
+			for i := range g.visible {
+				if g.visible[i].id == ms.ID && g.visible[i].Dir == dir {
+					g.visible[i].lost = true
+				}
+			}
+		}
 	}
 	for _, r := range m.Catalog.Unattributed {
 		add(p.Skill{Row: r})
@@ -382,6 +419,8 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 	}
 	ui.DynamicOn(window.filter.Get, func(tab int) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
+			exitPreviewCard(a, edit)
+			exitReportCard(a)
 			renderUnverifiedReportBanner(a)
 			// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
 			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
@@ -539,7 +578,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 				if single {
 					header.skillRow = true
 					header.detail = g.all[0].Description
-					header.actions(a, g.all[0])
+					header.actions(a, g.all[0], edit)
 					header.unmanagedAction(a, g.all[0], false)
 				}
 			}
@@ -593,7 +632,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					}
 					hairline()
 					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description, skillRow: true}
-					v.actions(a, r)
+					v.actions(a, r, edit)
 					v.bindControls([]member{r}, c.hosts, edit, false)
 					v.unmanagedAction(a, r, g.local)
 					if g.local {
@@ -630,7 +669,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 	})
 }
 
-func (v *listRow) actions(a *app.App, r member) {
+func (v *listRow) actions(a *app.App, r member, edit editExposure) {
 	v.read = func() { a.Read(r.RowID, "") }
 	v.menu = []action{{"查看内容", v.read}, {"使用位置", func() {
 		host := p.Codex
@@ -639,8 +678,18 @@ func (v *listRow) actions(a *app.App, r member) {
 		}
 		a.InspectSkill(r.Row, p.SurfaceScope{Host: host, Workspace: r.Workspace})
 	}}}
-	if r.original != nil {
-		v.menu = append(v.menu, action{title: "移除"})
+	if r.Workspace == "" && (r.original != nil || r.lost) && edit != nil && edit.openExit != nil {
+		if slices.ContainsFunc(ui.Untrack(a.Model).Records.Claims, func(c p.Claim) bool {
+			return c.ID == r.id && c.Level != p.Disabled && c.Level != p.Unselected
+		}) {
+			v.menu = append(v.menu, action{title: "全部停用", run: func() { edit.openExit(v.key+":stop-all", r.id, app.ExitStopAll, "") }})
+		}
+		v.menu = append(v.menu, action{title: "解除管理", run: func() { edit.openExit(v.key+":release", r.id, app.ExitRelease, "") }})
+	}
+	if r.lost && edit != nil && edit.openExit != nil {
+		v.statusBadge = "原文件失联"
+		v.actionLabel = "解除管理"
+		v.actionRun = func() { edit.openExit(v.key+":release", r.id, app.ExitRelease, "") }
 	}
 	for _, copy := range r.BindableCopies {
 		open := ui.NewSignal(false)

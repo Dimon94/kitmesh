@@ -83,7 +83,7 @@ func TestRowExposure(t *testing.T) {
 					} else {
 						var path string
 						for _, label := range view.Texts() {
-							if strings.HasPrefix(label, "安装位置　") {
+							if strings.HasPrefix(label, "Codex · 入口　") {
 								path = label
 								break
 							}
@@ -102,8 +102,8 @@ func TestRowExposure(t *testing.T) {
 						click("取消")
 					}
 					view.Advance(time.Second)
-					if view.HasExactText("确认更改") {
-						t.Fatal("未关闭弹窗")
+					if view.HasExactText("确认停用") {
+						t.Fatal("未关闭退出确认")
 					}
 					verify(p.Direct)
 				}
@@ -112,21 +112,18 @@ func TestRowExposure(t *testing.T) {
 					t.Fatal("使用位置未接通", item)
 				}
 				{
-					label := "移除"
+					label := "解除管理"
 					item, ok := view.AccessNamed(label)
-					if !ok || !item.Disabled || item.Bounds.W == 0 {
-						t.Fatalf("%s 不可见或未禁用：%+v", label, item)
+					if !ok || item.Disabled || item.Bounds.W == 0 {
+						t.Fatalf("%s 不可见或未启用：%+v", label, item)
 					}
-					view.ClickAt(item.Bounds.Center())
-					view.Frame()
-					if _, ok := view.AccessNamed("查看内容"); !ok || a.Model().Reader != nil {
-						t.Fatalf("点击 %s 改变菜单或打开内容", label)
+					click(label)
+					if !view.HasExactText("确认解除管理") {
+						t.Fatalf("点击 %s 未打开解除管理披露：%v", label, view.Texts())
 					}
+					click("取消")
 					verify(p.Direct)
-					t.Logf("实点 %s，disabled=%v，菜单仍打开，登记与入口保留", label, item.Disabled)
 				}
-				view.Key(0, ui.KeyEscape)
-				view.Frame()
 			}
 			click("alpha 档位 常驻自动")
 			if tc.host == p.Codex {
@@ -156,7 +153,7 @@ func TestRowExposure(t *testing.T) {
 			click("确认更改")
 			verify(p.ManualOnly)
 			click("alpha · " + tc.label)
-			click("确认更改")
+			click("确认停用")
 			verify(p.Disabled)
 			click("alpha · " + tc.label)
 			click("确认更改")
@@ -258,7 +255,7 @@ func TestHiddenHostRecordsUnchanged(t *testing.T) {
 	testkit.SourceHosts(t, l, "claude", "codex", "pi", "antigravity")
 	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Claude: p.Direct, p.Codex: p.ManualOnly, p.Pi: p.Direct, p.Antigravity: p.Direct})
 	view := exposureView(a)
-	for _, label := range []string{"alpha · Claude Code", "确认更改"} {
+	for _, label := range []string{"alpha · Claude Code", "确认停用"} {
 		if err := view.Click(label); err != nil {
 			t.Fatal(err, view.Texts())
 		}
@@ -711,7 +708,7 @@ func TestExposureResultFilteredAndEvicted(t *testing.T) {
 				t.Fatalf("关闭后未聚焦 %s", label)
 			}
 		}
-		click("alpha · Codex", "确认更改")
+		click("alpha · Codex", "确认停用")
 		joined := strings.Join(v.Texts(), " ")
 		codexCount, piCount := 0, 0
 		for _, b := range v.AccessAll() {

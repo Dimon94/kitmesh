@@ -29,7 +29,7 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 	var install *installRecords
 	var changed bool
 	for _, item := range items {
-		path, added, err := d.addOriginal(item.Original, support, item.Install != nil)
+		path, added, err := d.addOriginal(item.Original, support, item.Install)
 		if err != nil {
 			return false, 0, err
 		}
@@ -58,13 +58,13 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 	return true, install.migrateFrom, nil
 }
 
-func (d *document) addOriginal(o p.Original, support string, installing bool) (p.CanonicalPath, bool, error) {
-	if o.Anchor == nil && !retainedCheckout(support, o.Path) && (!installing || !absolute(string(o.Path))) {
+func (d *document) addOriginal(o p.Original, support string, install *p.FirstInstall) (p.CanonicalPath, bool, error) {
+	if o.Anchor == nil && !retainedCheckout(support, o.Path) && (install == nil || !absolute(string(o.Path))) {
 		return "", false, fmt.Errorf("%s 不在已保留检出内。请选择已保留的技能原件。", o.Path)
 	}
 	managedPaths := managedOriginalPaths(d.Other)
 	var anchoredPath p.CanonicalPath
-	for _, raw := range d.Roots {
+	for i, raw := range d.Roots {
 		var root rootRecord
 		if err := json.Unmarshal(raw, &root); err != nil {
 			return "", false, err
@@ -72,8 +72,17 @@ func (d *document) addOriginal(o p.Original, support string, installing bool) (p
 		sameAnchor := root.Local != nil && o.Anchor != nil && root.Local.value() == *o.Anchor
 		if pathmatch.Directory(string(root.Path), string(o.Path)) {
 			switch {
-			case root.Local == nil && !retainedCheckout(support, root.Path) && !isManagedOriginalPath(managedPaths, root.Path):
+			case !root.isOriginal(support, managedPaths):
 				return "", false, fmt.Errorf("%s 已登记为项目根。请选择个人原件。", o.Path)
+			case root.ReleasedGit != nil:
+				id, _ := root.ReleasedGit.id()
+				if install == nil || install.ID != id || o.Anchor != nil {
+					return "", false, fmt.Errorf("%s 与解除前登记的 Git 原件身份不符。请重新选择原件。", o.Path)
+				}
+				if err := d.setReleasedGitOriginal(i, nil); err != nil {
+					return "", false, err
+				}
+				return root.Path, true, nil
 			case sameAnchor || root.Local == nil && o.Anchor == nil:
 				return root.Path, false, nil
 			default:
@@ -82,6 +91,12 @@ func (d *document) addOriginal(o p.Original, support string, installing bool) (p
 		}
 		if sameAnchor {
 			anchoredPath = root.Path
+		}
+		if root.ReleasedGit != nil && install != nil {
+			id, _ := root.ReleasedGit.id()
+			if id == install.ID {
+				return "", false, fmt.Errorf("%s 的 Git 原件已登记在 %s。请选择原登记位置。", o.Path, root.Path)
+			}
 		}
 	}
 	if anchoredPath != "" {

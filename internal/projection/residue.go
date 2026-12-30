@@ -35,6 +35,16 @@ func (s *Projection) InspectResidue(records p.Records, m p.ManagedSkill) []HostR
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return []HostResidue{{Gaps: []p.Issue{issue(source, err)}}}
 	}
+	return s.exitResidue(records, m, true)
+}
+
+// ExitResidue 核对所有个人宿主的入口、两种索引与独占指引，包括原件仍在时。
+func (s *Projection) ExitResidue(records p.Records, m p.ManagedSkill) []HostResidue {
+	return s.exitResidue(records, m, false)
+}
+
+func (s *Projection) exitResidue(records p.Records, m p.ManagedSkill, reportMissingIndex bool) []HostResidue {
+	source := filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir), "SKILL.md")
 	profiles := hostprofile.Routes(s.locations.Home)
 	out := make([]HostResidue, len(profiles))
 	// 一张表也可能指向另一宿主的入口，先核对全部目标的归属。
@@ -42,6 +52,11 @@ func (s *Projection) InspectResidue(records p.Records, m p.ManagedSkill) []HostR
 	for i, profile := range profiles {
 		t := choice(p.Claim{ID: m.ID, Host: profile.Host, Level: p.Indexed}, p.Original{}, m.CheckoutRoot, m.DirectorySlug, profile, "")
 		h := HostResidue{Host: profile.Host}
+		if _, err := directory(profile.Root); err != nil {
+			h.Gaps = append(h.Gaps, issue(profile.Root, err))
+			out[i] = h
+			continue
+		}
 		if exists, err := directory(t.Path); err != nil {
 			h.Gaps = append(h.Gaps, issue(t.Path, err))
 		} else if exists {
@@ -64,19 +79,21 @@ func (s *Projection) InspectResidue(records p.Records, m p.ManagedSkill) []HostR
 		out[i] = h
 	}
 	for i, profile := range profiles {
-		out[i].collectRows(filepath.Join(profile.Root, indexName), owned)
+		out[i].collectRows(filepath.Join(profile.Root, indexName), owned, reportMissingIndex)
 	}
 	return out
 }
 
-func (h *HostResidue) collectRows(dir string, owned map[string]bool) {
+func (h *HostResidue) collectRows(dir string, owned map[string]bool, reportMissingIndex bool) {
 	exists, err := directory(dir)
 	if err != nil {
 		h.Gaps = append(h.Gaps, issue(dir, err))
 		return
 	}
 	if !exists {
-		h.Gaps = append(h.Gaps, issue(dir, os.ErrNotExist))
+		if reportMissingIndex {
+			h.Gaps = append(h.Gaps, issue(dir, os.ErrNotExist))
+		}
 		return
 	}
 	modes := presentModes(dir)

@@ -1,0 +1,757 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var exitStatusOrder = []app.ExitStatus{
+	app.ExitRemoved,
+	app.ExitPreserved,
+	app.ExitMissing,
+	app.ExitFailed,
+	app.ExitNotRun,
+}
+
+func exitSkillName(m app.SkillReadModel, id p.SkillID, original p.CanonicalPath, fallback string) string {
+	if fallback != "" {
+		return fallback
+	}
+	for _, skill := range m.Catalog.Skills {
+		if skill.Workspace == "" && skill.ID == id && skill.Name != "" {
+			return skill.Name
+		}
+	}
+	for _, ms := range m.Records.Managed {
+		if ms.ID == id && ms.DirectorySlug != "" {
+			return ms.DirectorySlug
+		}
+	}
+	if original != "" {
+		return filepath.Base(string(original))
+	}
+	if id.RelativeDir != "" {
+		return filepath.Base(id.RelativeDir)
+	}
+	return "所选技能"
+}
+
+func hasExitStatus(items []app.ExitItem, status app.ExitStatus) bool {
+	return slices.ContainsFunc(items, func(item app.ExitItem) bool { return item.Status == status })
+}
+
+func hasExitKindStatus(items []app.ExitItem, kind app.ExitItemKind, status app.ExitStatus) bool {
+	return slices.ContainsFunc(items, func(item app.ExitItem) bool { return item.Kind == kind && item.Status == status })
+}
+
+func exitPreviewBlocked(c *app.ExposureConfirm) bool {
+	if c == nil || c.Exit == nil {
+		return true
+	}
+	return c.Err != nil || c.ID == 0 || hasExitStatus(c.Exit.Items, app.ExitFailed)
+}
+
+func exitPreviewStatusLabel(status app.ExitStatus) string {
+	switch status {
+	case app.ExitNotRun:
+		return "将要撤"
+	case app.ExitPreserved:
+		return "保留"
+	case app.ExitMissing:
+		return "已缺失"
+	case app.ExitFailed:
+		return "阻断"
+	case app.ExitRemoved:
+		return "已撤回"
+	default:
+		return string(status)
+	}
+}
+
+func exitReportStatusLabel(status app.ExitStatus) string {
+	switch status {
+	case app.ExitRemoved:
+		return "已撤回"
+	case app.ExitPreserved:
+		return "保留"
+	case app.ExitMissing:
+		return "缺失"
+	case app.ExitFailed:
+		return "失败"
+	case app.ExitNotRun:
+		return "未执行"
+	default:
+		return string(status)
+	}
+}
+
+func exitItemKindLabel(kind app.ExitItemKind) string {
+	switch kind {
+	case app.ExitEntry:
+		return "入口"
+	case app.ExitIndex:
+		return "索引"
+	case app.ExitRule:
+		return "个人指引"
+	case app.ExitOriginal:
+		return "原件"
+	case app.ExitRegistry:
+		return "管理记录"
+	case app.ExitHandoff:
+		return "旧链移除授权"
+	default:
+		return string(kind)
+	}
+}
+
+func exitStageSummary(stage app.ExitStage) (string, string) {
+	switch stage {
+	case app.ExitWithdraw:
+		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+	case app.ExitCommit:
+		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+	case app.ExitReadback:
+		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+	case app.ExitComplete:
+		return "已完成", ""
+	default:
+		return "状态待核实", "当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+	}
+}
+
+func exitActionTitle(action app.ExitAction, name string, hosts []p.Host, recordOnly bool) string {
+	switch action {
+	case app.ExitStopHost:
+		return "停用 " + name + " 在 " + hostNames(hosts) + " 上的入口"
+	case app.ExitStopAll:
+		return "停用 " + name + " 在全部 AI 上的入口"
+	case app.ExitRelease:
+		if recordOnly {
+			return "解除失联技能 " + name + " 的管理"
+		}
+		return "解除 " + name + " 的管理"
+	default:
+		return "退出 " + name
+	}
+}
+
+func exitBadge(text string, fg, bg, border func() s.Color) {
+	ui.Box().Style(
+		s.Padding(2, 8), s.Radius(6), s.BorderWidth(1),
+		s.Background(bg), s.BorderColor(border),
+	).Children(func() {
+		ui.Text(text).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg))
+	})
+}
+
+func exitCallout(title, body string, danger bool) {
+	fg := tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))
+	bg := tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))
+	border := tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d"))
+	if danger {
+		fg = tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+		bg = tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+		border = tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+	}
+	ui.Column().Style(
+		s.Padding(10, 12), s.Gap(4), s.Radius(8), s.BorderWidth(1),
+		s.Background(bg), s.BorderColor(border), s.BreakAll(true),
+	).Children(func() {
+		t := ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(fg))
+		if danger {
+			t.Role(ui.RoleAlert)
+		}
+		if body != "" {
+			ui.Text(body).Style(s.FontSize(12), s.TextColor(tone(s.Hex("#473720"), s.Hex("#d8d8da")))).Selectable()
+		}
+	})
+}
+
+func exitFactRow(label, value string, danger, okTone bool) {
+	ui.Row().Style(s.Align(s.Start), s.Gap(12), s.BreakAll(true)).Children(func() {
+		ui.Text(label).Style(s.Width(68), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+		color := controlText()
+		if danger {
+			color = tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+		} else if okTone {
+			color = tone(s.Hex("#16794c"), s.Hex("#5fd39a"))
+		}
+		txt := ui.Text(value).Style(s.Grow(1), s.Basis(0), s.FontSize(12), s.TextColor(color)).Selectable()
+		if danger {
+			txt.Role(ui.RoleAlert)
+		}
+	})
+}
+
+func exitItemTitle(item app.ExitItem) string {
+	kind := exitItemKindLabel(item.Kind)
+	if item.Host == "" {
+		return kind
+	}
+	title := hostNames([]p.Host{item.Host}) + " · " + kind
+	if item.Workspace != "" {
+		title += " · 项目 " + filepath.Base(string(item.Workspace))
+	}
+	return title
+}
+
+func exitInspectButton(a *app.App, key string, id p.SkillID, original p.CanonicalPath, item app.ExitItem, name string) {
+	if item.Host == "" {
+		return
+	}
+	dir := cmp.Or(item.Dir, original)
+	label := "使用位置　" + name + " · " + exitItemTitle(item)
+	pill("使用位置", false).Key(key).Label(label).OnClick(func() {
+		row, scope := resolveInspectTarget(a.Model(), id, dir, item.Workspace, item.Host, name)
+		a.InspectSkill(row, scope)
+	})
+}
+
+func exitActionButton(label, key string, destructive bool, disabled func() bool, onClick func()) ui.Element {
+	bg := tone(s.Hex("#161616"), s.Hex("#e5e5e7"))
+	fg := tone(s.Hex("#ffffff"), s.Hex("#161616"))
+	hover := s.Hover(s.Opacity(0.88))
+	if destructive {
+		bg = tone(s.Hex("#b42318"), s.Hex("#c4382f"))
+		fg = func() s.Color { return s.Hex("#ffffff") }
+	}
+	return ui.ButtonBase().Key(key).Label(label).Disabled(disabled).OnClick(onClick).Style(
+		s.Height(30), s.Padding(0, 14), s.Radius(7), s.FontWeight(s.Medium),
+		s.Background(bg), s.TextColor(fg), hover, disabledButton(),
+	).Children(func() {
+		ui.Text(label).Style(s.NoWrap(true), s.MaxLines(1))
+	})
+}
+
+func exitStopScopeSummary(action app.ExitAction, hosts []p.Host, items []app.ExitItem) string {
+	counts := map[p.Host]int{}
+	for _, item := range items {
+		if item.Host != "" && item.Status == app.ExitNotRun {
+			counts[item.Host]++
+		}
+	}
+	var ordered []p.Host
+	for _, h := range hosts {
+		if !slices.Contains(ordered, h) {
+			ordered = append(ordered, h)
+		}
+	}
+	for _, item := range items {
+		if item.Host != "" && item.Status == app.ExitNotRun && !slices.Contains(ordered, item.Host) {
+			ordered = append(ordered, item.Host)
+		}
+	}
+	if len(ordered) == 0 {
+		return "全部已启用 AI"
+	}
+	parts := make([]string, 0, len(ordered))
+	for _, h := range ordered {
+		label := hostNames([]p.Host{h})
+		if n := counts[h]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s 撤 %d 项", label, n))
+		} else {
+			parts = append(parts, label+"（无待撤项）")
+		}
+	}
+	summary := strings.Join(parts, " · ")
+	if action == app.ExitStopHost {
+		summary += "（单停时其余 AI 不变）"
+	}
+	return summary
+}
+
+func exitBlockedReasons(c *app.ExposureConfirm) []string {
+	type dedupKey struct {
+		path   string
+		reason string
+	}
+	var failed []app.ExitItem
+	indexByKey := map[dedupKey]int{}
+	for _, item := range c.Exit.Items {
+		if item.Status != app.ExitFailed {
+			continue
+		}
+		k := dedupKey{strings.TrimSpace(item.Path), strings.TrimSpace(item.Reason)}
+		if idx, exists := indexByKey[k]; exists {
+			if failed[idx].Host == "" && item.Host != "" {
+				failed[idx] = item
+			}
+			continue
+		}
+		indexByKey[k] = len(failed)
+		failed = append(failed, item)
+	}
+	reasons := make([]string, 0, len(failed)+1)
+	covered := map[string]bool{}
+	for _, item := range failed {
+		path := strings.TrimSpace(item.Path)
+		reason := strings.TrimSpace(item.Reason)
+		if path != "" && reason != "" {
+			covered[path+"："+reason] = true
+			covered[path+": "+reason] = true
+		}
+		if reason != "" {
+			covered[reason] = true
+		}
+		detail := strings.TrimSpace(strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "："))
+		if detail != "" {
+			reasons = append(reasons, detail)
+		}
+	}
+	if c.Err != nil {
+		for _, raw := range strings.Split(c.Err.Error(), "\n") {
+			lineText := strings.TrimSpace(raw)
+			if lineText == "" || covered[lineText] {
+				continue
+			}
+			covered[lineText] = true
+			reasons = append(reasons, lineText)
+		}
+	}
+	if len(reasons) == 0 {
+		reasons = append(reasons, "当前缺少可确认的退出凭据，已保留原有记录与入口。")
+	}
+	return reasons
+}
+
+func exitPreviewCard(a *app.App, edit editExposure) {
+	ui.Show(func() bool {
+		c := a.Model().ExposurePreview
+		return c != nil && c.Exit != nil
+	}, func() {
+		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+			if c == nil || c.Exit == nil {
+				return
+			}
+			renderExitPreview(a, edit, c)
+		})
+	})
+}
+
+func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
+	if c == nil || c.Exit == nil {
+		return
+	}
+	ex := c.Exit
+	m := ui.Untrack(a.Model)
+	name := exitSkillName(m, ex.ID, ex.Original, c.SkillName)
+	blocked := exitPreviewBlocked(c)
+	lostBlocked := blocked && (ex.RecordOnly || (ex.Action == app.ExitRelease && hasExitKindStatus(ex.Items, app.ExitOriginal, app.ExitMissing)))
+
+	amberFg := tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))
+	amberBg := tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))
+	amberBd := tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d"))
+	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+	redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+	redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+
+	ui.Column().Style(card, s.Padding(14), s.Gap(8), s.BreakAll(true)).Children(func() {
+		switch {
+		case blocked:
+			title := "无法停用 " + name + " 的入口"
+			badgeText := "无法确认 · 已保留"
+			subtitle := "当前存在阻断条件或证据不足，已保留原有记录与入口。"
+			disabledLabel := "确认停用（不可用）"
+			if lostBlocked {
+				title = "无法仅移除失联技能 " + name + " 的记录"
+				badgeText = "仍有残留或无法核实 · 已保留"
+				subtitle = "只要还有在用入口、索引条目、未结束交接或目录无法读取，就拒绝直接移除记录，防止残留失控。"
+				disabledLabel = "确认解除（不可用）"
+			} else if ex.Action == app.ExitRelease {
+				title = "无法解除 " + name + " 的管理"
+				disabledLabel = "确认解除（不可用）"
+			}
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					ui.Text(title).Role(ui.RoleAlert).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(redFg))
+					ui.Text(subtitle).Style(muted)
+				})
+				exitBadge(badgeText, redFg, redBg, redBd)
+			})
+			hairline()
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+				for i, reason := range exitBlockedReasons(c) {
+					exitFactRow(fmt.Sprintf("阻断原因 %d", i+1), reason, true, false)
+				}
+				exitFactRow("保留内容", "已保留原管理记录和完整索引表，未删除任何文件。", false, false)
+				exitFactRow("下一步", "处理上述阻断原因并恢复目录读取权限后，点「重新检查」。", false, false)
+				if c.Stale {
+					staleBanner(c)
+				}
+			})
+			hairline()
+			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+				ui.Button("关闭").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).OnClick(a.CancelPreview)
+				ui.Button("重新检查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				ui.Button(disabledLabel).Key("confirm-exit-disabled").Style(disabledButton(), s.Radius(7)).Disabled(true)
+			})
+
+		case ex.RecordOnly:
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				ui.Text("解除失联技能 "+name+" 的管理").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1))
+				exitBadge("已确认清空 · 仅移除记录", amberFg, amberBg, amberBd)
+			})
+			hairline()
+			origText := string(ex.Original)
+			if origText == "" {
+				origText = "原目录"
+			}
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+				exitCallout(
+					"确认后将失去原目录记录和自动维护",
+					"原文件 "+origText+" 已找不到。本次只移除 KitMesh 记录，之后不再跟踪原路径或提示残留。",
+					false,
+				)
+				exitFactRow("已核实清空", "仅存一条原目录记录 · 所有 AI 均已停用 · 无待撤入口、索引条目、独占指引或待交接旧链。", false, true)
+				exitFactRow("保留内容", "独立旧入口（如有）保持原样，不修改任何磁盘目录或 AI 配置。", false, false)
+				exitFactRow("下一步", "确认不再需要维护请点「确认仅移除记录」；若只是目录移走，请先恢复原目录再重查。", false, false)
+				if len(ex.Items) > 0 {
+					renderExitPreviewItems(ex.Items)
+				}
+				if c.Stale {
+					staleBanner(c)
+				}
+			})
+			hairline()
+			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+				ui.Button("取消").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).OnClick(a.CancelPreview)
+				ui.Button("重查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				if !c.Stale && c.ID != 0 {
+					exitActionButton("确认仅移除记录", "confirm-exit", true, func() bool {
+						return a.Model().Loading || a.Model().Progress != nil || c.Saving
+					}, func() {
+						if edit != nil {
+							_ = edit.confirm(c)
+						} else {
+							_ = a.ConfirmExposurePlan(c.ID)
+						}
+					})
+				}
+			})
+
+		default:
+			badgeText, confirmLabel, subtitle := "全部停用", "确认停用", "单个停用与全部停用共用此确认"
+			bFg, bBg, bBd := amberFg, amberBg, amberBd
+			destructive := false
+			switch ex.Action {
+			case app.ExitStopHost:
+				badgeText = "单个停用"
+			case app.ExitRelease:
+				badgeText, confirmLabel, subtitle = "解除管理", "确认解除管理", "移出 KitMesh 管理记录，不删除原文件"
+				bFg, bBg, bBd = redFg, redBg, redBd
+				destructive = true
+			}
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					ui.Text(exitActionTitle(ex.Action, name, ex.Hosts, false)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+					ui.Text(subtitle).Style(muted)
+				})
+				exitBadge(badgeText, bFg, bBg, bBd)
+			})
+			hairline()
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+				if ex.Action == app.ExitRelease {
+					exitFactRow("解除后", "移出管理记录，只撤回 KitMesh 创建的入口和索引。", false, false)
+					exitFactRow("执行顺序", "先撤回全部受管入口、索引和独占指引，再删记录。", false, false)
+					if ex.Original != "" {
+						exitFactRow("原件保留", string(ex.Original)+" 原文件不变，不恢复旧链。", false, true)
+					}
+					ui.Column().Style(
+						s.Padding(10, 12), s.Gap(4), s.Radius(8), s.BorderWidth(1),
+						s.Background(inset()), s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						ui.Text("以后可以重新交给 KitMesh 管理").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+						ui.Text("重扫若仍见原文件或独立入口，会显示为未管理，可随时再接管。").Style(muted)
+					})
+					if c.HasSharedReadable {
+						exitSharedReaderCallout(c)
+					}
+					exitFactRow("保留内容", "原文件、其他技能的指引、共享入口和独立副本保留。", false, false)
+					exitFactRow("下一步", "若这是最后一项，解除后统计清零，不再沿用旧用法。", false, false)
+				} else {
+					exitFactRow("停用后", "仍由 KitMesh 管理，保留列表条目和原文件。", false, false)
+					exitFactRow("执行顺序", "先撤回 KitMesh 创建的入口和索引，再保存停用。", false, false)
+					exitFactRow("影响范围", exitStopScopeSummary(ex.Action, ex.Hosts, ex.Items), false, false)
+					if c.HasSharedReadable {
+						exitSharedReaderCallout(c)
+					}
+					exitFactRow("保留内容", "原文件、管理记录、历史用法和共享入口全部保留。", false, false)
+					exitFactRow("下一步", "停用后随时可在原行直接重新开启。", false, false)
+				}
+				if len(ex.Items) > 0 {
+					renderExitPreviewItems(ex.Items)
+				}
+				if c.Stale {
+					staleBanner(c)
+				}
+			})
+			hairline()
+			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+				ui.Button("取消").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).OnClick(a.CancelPreview)
+				ui.Button("重查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				if !c.Stale && c.ID != 0 {
+					exitActionButton(confirmLabel, "confirm-exit", destructive, func() bool {
+						return a.Model().Loading || a.Model().Progress != nil || c.Saving
+					}, func() {
+						if edit != nil {
+							_ = edit.confirm(c)
+						} else {
+							_ = a.ConfirmExposurePlan(c.ID)
+						}
+					})
+				}
+			})
+		}
+	})
+}
+
+func exitSharedReaderCallout(c *app.ExposureConfirm) {
+	var parts []string
+	for _, r := range c.SharedReaders {
+		parts = append(parts, hostNames(r.Hosts)+" 仍可读 "+r.AsFound)
+	}
+	body := "共享入口保持原样；不改共享入口，不标彻底停用。"
+	if len(parts) > 0 {
+		body = strings.Join(parts, "；") + "；不改共享入口，不标彻底停用。"
+	}
+	exitCallout("独立旧入口仍可能被调用", body, false)
+}
+
+func renderExitPreviewItems(items []app.ExitItem) {
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text("本次核对项").Style(s.FontSize(12), s.FontWeight(s.Semibold))
+		for _, item := range items {
+			ui.Row().Style(line, s.Padding(6, 8), s.Radius(6), s.Background(inset()), s.Wrap(true)).Children(func() {
+				ui.Text(exitPreviewStatusLabel(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), item.Path), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
+					if item.Reason != "" {
+						ui.Text(item.Reason).Style(muted, s.BreakAll(true))
+					}
+				})
+			})
+		}
+	})
+}
+
+func showExitReportCard(rep *app.ExposureOutcomeReport) bool {
+	if rep == nil || rep.Exit == nil {
+		return false
+	}
+	return rep.Exit.Stage != app.ExitComplete || rep.Err != nil || rep.Rechecked
+}
+
+func exitReportCard(a *app.App) {
+	dismissed := ui.NewSignal[*app.ExposureOutcomeReport](nil)
+	ui.Show(func() bool {
+		rep := a.Model().ExposureReport
+		return showExitReportCard(rep) && dismissed.Get() != rep
+	}, func() {
+		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
+			if !showExitReportCard(rep) || dismissed.Peek() == rep {
+				return
+			}
+			renderExitReport(a, rep, func() { dismissed.Set(rep) })
+		})
+	})
+}
+
+func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()) {
+	if rep == nil || rep.Exit == nil {
+		return
+	}
+	er := rep.Exit
+	m := ui.Untrack(a.Model)
+	name := exitSkillName(m, er.Disclosure.ID, er.Disclosure.Original, "")
+	interrupted := er.Stage != app.ExitComplete || rep.Err != nil
+	stageShort, stageDetail := exitStageSummary(er.Stage)
+
+	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+	redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+	redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+	okFg := tone(s.Hex("#16794c"), s.Hex("#5fd39a"))
+	okBg := tone(s.Hex("#ecfdf3"), s.Hex("#152c21"))
+	okBd := tone(s.Hex("#9ce0bc"), s.Hex("#24573e"))
+	amberFg := tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))
+	amberBg := tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))
+	amberBd := tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d"))
+	neutralFg := controlMuted()
+	neutralBg := inset()
+	neutralBd := func() s.Color { return s.Palette.Border }
+
+	counts := map[app.ExitStatus]int{}
+	for _, item := range er.Items {
+		counts[item.Status]++
+	}
+	var countParts []string
+	for _, st := range exitStatusOrder {
+		if interrupted || counts[st] > 0 {
+			countParts = append(countParts, fmt.Sprintf("%s %d", exitReportStatusLabel(st), counts[st]))
+		}
+	}
+
+	ui.Column().Style(card, s.Padding(14), s.Gap(8), s.BreakAll(true)).Children(func() {
+		actionTitle := exitActionTitle(er.Disclosure.Action, name, er.Disclosure.Hosts, er.Disclosure.RecordOnly)
+		if rep.Rechecked {
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1))
+				ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
+			})
+		} else {
+			ui.Row().Style(line, s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+					if interrupted {
+						ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(redFg))
+						if stageDetail != "" {
+							ui.Text(stageDetail).Style(muted)
+						}
+					} else {
+						ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+					}
+				})
+				if len(countParts) > 0 {
+					badgeText := strings.Join(countParts, " · ")
+					if interrupted {
+						exitBadge(badgeText, redFg, redBg, redBd)
+					} else {
+						exitBadge(badgeText, okFg, okBg, okBd)
+					}
+				}
+			})
+		}
+		hairline()
+
+		ui.ScrollView().Style(s.MaxHeight(330), s.Gap(8)).Children(func() {
+			if rep.Rechecked {
+				for _, lineText := range rep.RecheckSummary {
+					readable(lineText)
+				}
+				hairline()
+				ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
+				ui.Row().Style(line, s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+						if interrupted {
+							ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(redFg))
+							if stageDetail != "" {
+								ui.Text(stageDetail).Style(muted)
+							}
+						} else {
+							ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						}
+					})
+					if len(countParts) > 0 {
+						badgeText := strings.Join(countParts, " · ")
+						if interrupted {
+							exitBadge(badgeText, redFg, redBg, redBd)
+						} else {
+							exitBadge(badgeText, okFg, okBg, okBd)
+						}
+					}
+				})
+			}
+			if rep.Err != nil {
+				readable(rep.Err.Error())
+			}
+
+			if er.MayRecreate || er.RemovalAuthorizationMayPersist {
+				riskTitle, riskBody := "", ""
+				switch {
+				case er.MayRecreate && er.RemovalAuthorizationMayPersist:
+					riskTitle = "请注意两项风险：旧登记可能重建入口，旧移除授权仍可能生效"
+					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口；旧移除授权尚未结束，仍可能触发移除。"
+				case er.MayRecreate:
+					riskTitle = "请注意风险：旧登记可能重建入口"
+					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口。"
+				case er.RemovalAuthorizationMayPersist:
+					riskTitle = "请注意风险：旧移除授权仍可能生效"
+					riskBody = "旧移除授权尚未结束，仍可能触发移除。"
+				}
+				exitCallout(riskTitle, riskBody, true)
+			}
+
+			if len(er.Items) > 0 {
+				ui.Text("各项实际结果（点击右侧「使用位置」查看对应 AI 的真实入口）").Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				for _, st := range exitStatusOrder {
+					var groupItems []struct {
+						idx  int
+						item app.ExitItem
+					}
+					for i, item := range er.Items {
+						if item.Status == st {
+							groupItems = append(groupItems, struct {
+								idx  int
+								item app.ExitItem
+							}{i, item})
+						}
+					}
+					if len(groupItems) == 0 {
+						continue
+					}
+					label := exitReportStatusLabel(st)
+					stFg, stBg, stBd := neutralFg, neutralBg, neutralBd
+					switch st {
+					case app.ExitRemoved:
+						stFg, stBg, stBd = okFg, okBg, okBd
+					case app.ExitPreserved, app.ExitNotRun:
+						stFg, stBg, stBd = amberFg, amberBg, amberBd
+					case app.ExitFailed:
+						stFg, stBg, stBd = redFg, redBg, redBd
+					}
+					ui.Column().Style(s.Gap(6)).Children(func() {
+						ui.Text(fmt.Sprintf("%s（%d）", label, len(groupItems))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(stFg))
+						for _, entry := range groupItems {
+							item := entry.item
+							ui.Row().Style(line, s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
+								exitBadge(label, stFg, stBg, stBd)
+								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+									ui.Row().Style(line, s.Gap(8), s.Wrap(true)).Children(func() {
+										ui.Text(exitItemTitle(item)).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+										if item.Path != "" {
+											ui.Text(item.Path).Style(muted, s.BreakAll(true)).Selectable()
+										}
+									})
+									if item.Reason != "" {
+										ui.Text(item.Reason).Style(muted, s.BreakAll(true)).Selectable()
+									}
+								})
+								key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
+								exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
+							})
+						}
+					})
+				}
+			}
+		})
+
+		hairline()
+		exitFactRow("保留内容", "原文件与上述标注为「保留」或「未执行」的入口均保持现状；上次确认已作废。", false, false)
+		exitFactRow("下一步", "处理上述异常后点「重新检查」核实磁盘与记录，之后按最新状态重新选择。", false, false)
+		ui.Row().Style(line, s.Wrap(true)).Children(func() {
+			ui.Text("只读检查，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
+			if dismiss != nil {
+				ui.Button("关闭").Key("dismiss-exit-report").Style(s.Radius(7)).OnClick(dismiss)
+			}
+			exitActionButton("重新检查", "recheck-exit-report", false, func() bool {
+				return a.Model().ExposureRechecking
+			}, a.RecheckExposure)
+		})
+	})
+}
+
+func nonEmpty(parts ...string) []string {
+	var out []string
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}

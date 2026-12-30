@@ -35,7 +35,7 @@ func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
 		} else {
 			v.actionRun = func() { a.PreviewTakeover(v.key, r.RowID) }
 		}
-	case r.id.Source != "" && len(readmodel.Retained(m.Catalog, m.Records.Originals, r.RowID)) == 0:
+	case r.id.Source != "" && (len(readmodel.Retained(m.Catalog, m.Records.Originals, r.RowID)) == 0 || len(r.Hosts) > 0):
 		if unmanagedCandidateCount(m, r) > 1 {
 			v.actionLabel = "选择原件接管"
 		} else {
@@ -46,7 +46,7 @@ func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
 }
 
 func isInlineSharedPreview(c *app.ExposureConfirm) bool {
-	return c != nil && c.Kind == app.ExposureChangeConfirm && c.HasSharedReadable
+	return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && c.HasSharedReadable
 }
 
 func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
@@ -309,6 +309,7 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 			readable(t.Undo)
 		}
 	}
+	renderExitGuidance(c.ExitGuidance)
 	if c.MigrationPath != "" {
 		ui.Text("需要同步升级本机记录格式（只提交一次）").Style(s.FontWeight(s.Semibold))
 		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。旧版记录文件只保留一份原备份，不会重复升级。", c.Version))
@@ -329,10 +330,18 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 	}
 }
 
+func renderExitGuidance(targets []p.InstallTarget) {
+	for _, t := range targets {
+		ui.Text("将移除 " + hostNames([]p.Host{t.Claim.Host}) + " 的按需搜索 · 个人指引").Style(s.FontWeight(s.Semibold))
+		readable("文件路径　" + t.RulePath)
+		ui.Text("只移除 KitMesh 写入的那一段，文件其他内容保留。").Style(muted)
+	}
+}
+
 func renderUnverifiedReportBanner(a *app.App) {
 	ui.Show(func() bool {
 		rep := a.Model().ExposureReport
-		if rep == nil {
+		if rep == nil || rep.Exit != nil {
 			return false
 		}
 		if rep.Rechecked {
@@ -343,7 +352,7 @@ func renderUnverifiedReportBanner(a *app.App) {
 		})
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
-			if rep == nil {
+			if rep == nil || rep.Exit != nil {
 				return
 			}
 			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {

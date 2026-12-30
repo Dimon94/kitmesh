@@ -227,7 +227,7 @@ func TestS7S12RuleOrderAndBulkDisable(t *testing.T) {
 	}
 	_, readbacks = r.apply(t, off)
 	exposureVerified(t, readbacks)
-	if present(ag) || present(index) || read(t, gemini) != "用户规则\n" || !present(keep) {
+	if present(ag) || read(t, filepath.Join(index, "catalog.tsv")) != "name\tdescription\tskill_md_path\n" || read(t, gemini) != "用户规则\n" || !present(keep) {
 		t.Fatal("停用未按规则、索引、入口顺序撤净，或动了独立技能")
 	}
 }
@@ -273,8 +273,8 @@ func TestS8LostOriginalResidueAndZeroWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if present(entryOf(r, p.Codex)) || present(entryOf(r, p.Claude)) ||
-		present(filepath.Join(home, ".codex", "skills", "kitmesh-skill-index")) {
-		t.Fatal("残留未撤净")
+		read(t, filepath.Join(home, ".codex", "skills", "kitmesh-skill-index", "catalog.tsv")) != "name\tdescription\tskill_md_path\n" {
+		t.Fatal("残留入口或索引行未撤净")
 	}
 
 	before := mtimes(t, home)

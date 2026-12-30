@@ -769,11 +769,16 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, upd
 	return row, func(r *p.Readback) error {
 		err := publishEntry(x.origins.ctx, t, plan, r, func() error { return entryReadback(t, files) })
 		if err != nil {
-			problem := issue(t.Path, err)
-			return issueError(p.Issue{Path: problem.Path, Reason: problem.Reason + "宿主实际读取档位未确认。"})
+			return publicationFailure(t.Path, err)
 		}
 		return nil
 	}, nil
+}
+
+func publicationFailure(path string, err error) error {
+	problem := issue(path, err)
+	problem.Reason += "（宿主实际读取档位未确认）"
+	return issueError(problem)
 }
 
 // currentClaims 核对已确认的主张仍与登记一致；解除还须覆盖该技能的全部主张。

@@ -190,26 +190,11 @@ func confirmErrLines(c *app.ExposureConfirm) []string {
 	if c == nil || c.Err == nil {
 		return nil
 	}
-	var out []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(c.Err.Error(), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || seen[line] {
-			continue
-		}
-		dup := false
-		for _, sk := range c.Impact.Skipped {
-			if sk.Reason != "" && strings.Contains(line, sk.Reason) && (sk.Path == "" || strings.Contains(line, sk.Path)) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			seen[line] = true
-			out = append(out, line)
-		}
+	covered := map[string]bool{}
+	for _, sk := range c.Impact.Skipped {
+		addStructuredIssueCovered(covered, sk.Path, sk.Reason)
 	}
-	return out
+	return appendUniqueErrorEntries(nil, c.Err, covered)
 }
 
 func skipSummaryLine(skip p.Skip) string {

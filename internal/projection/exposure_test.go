@@ -106,7 +106,7 @@ func (r *exposureRig) apply(t *testing.T, levels map[p.Host]p.ExposureLevel) (p.
 		case target.Claim.Level == p.Disabled:
 			stops = append(stops, target)
 		case target.Work.IndexExit != nil:
-			checked := r.projector.WithdrawIndexChange(context.Background(), target, &batch)
+			checked, _ := r.projector.WithdrawIndexChange(context.Background(), target, &batch)
 			if len(checked.Issues) != 0 {
 				checked.Entry = p.VerificationFailed
 				readbacks = append(readbacks, checked)

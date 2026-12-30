@@ -19,6 +19,9 @@ func TestLoadExposureS25RefreshesAfterIndexCutWithFailedRetirement(t *testing.T)
 	a := app.Open(l)
 	sel := batch2Selection(t, a, sk.ID, o.Path, p.Codex, p.Direct)
 	plan := planScopedIndex(t, a, []p.Selection{sel}, 1)
+	if !bytes.Contains(readFile(t, table), []byte(filepath.Join(plan.Impact.Targets[0].Path, "SKILL.md"))) {
+		t.Fatal("索引表应包含待撤行")
+	}
 	name, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +46,7 @@ func TestLoadExposureS25RefreshesAfterIndexCutWithFailedRetirement(t *testing.T)
 	err = a.ConfirmExposurePlan(plan.ID)
 	report := a.Model().ExposureReport
 	if err == nil || !strings.Contains(err.Error(), dir) || report == nil || len(report.Outcomes) != 1 ||
-		report.Outcomes[0].Readback.Index != p.VerificationFailed || !report.Outcomes[0].Readback.IndexChanged {
+		report.Outcomes[0].Readback.Index != p.VerificationFailed {
 		t.Fatalf("需要索引行已撤但目录退场失败：%v %+v", err, report)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {

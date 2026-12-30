@@ -79,23 +79,23 @@ func selectedIndexCut(t p.InstallTarget, disk indexDisk, row indexRow) (exitInde
 }
 
 // WithdrawIndexChange 在仍持有按需登记时核对新入口计划，并只撤回获准的旧索引产物。
-func (s *Projection) WithdrawIndexChange(ctx context.Context, t p.InstallTarget, batch *ExitBatch) p.Readback {
+func (s *Projection) WithdrawIndexChange(ctx context.Context, t p.InstallTarget, batch *ExitBatch) (p.Readback, bool) {
 	r := readback(t)
 	r.Rule = p.NotApplicable
 	if t.Work.IndexIssue != nil {
 		r.Index = p.VerificationFailed
 		r.Issues = append(r.Issues, *t.Work.IndexIssue)
-		return r
+		return r, false
 	}
 	if err := s.stable(batch.Records); err != nil {
 		fail(&r, &r.Entry, t.Path, err)
-		return r
+		return r, false
 	}
 	x := s.runContext(ctx)
 	row, _, err := x.reconcileEntry(t, batch.Records, false, p.Indexed)
 	if err != nil {
 		fail(&r, &r.Entry, t.Path, err)
-		return r
+		return r, false
 	}
 	departing := map[string]indexRow{row.Path: row}
 	for _, peer := range batch.indexExits[indexScopeOf(t)] {
@@ -110,30 +110,30 @@ func (s *Projection) WithdrawIndexChange(ctx context.Context, t p.InstallTarget,
 			departing[want.Path] = want
 		}
 	}
-	s.withdrawIndexChange(t, batch, &r, departing)
-	return r
+	written := s.withdrawIndexChange(t, batch, &r, departing)
+	return r, written
 }
 
-func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r *p.Readback, departing map[string]indexRow) {
+func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r *p.Readback, departing map[string]indexRow) bool {
 	disk, cut, err := s.readBatchIndex(t, batch.Records, departing)
 	if err != nil {
 		fail(r, &r.Index, t.IndexPath, err)
-		return
+		return false
 	}
 	if err := batch.track(disk.file, disk.data, "待撤索引表已变化。请重新核对并选择。"); err != nil {
 		fail(r, &r.Index, disk.file, err)
-		return
+		return false
 	}
 	now, err := s.indexWithdrawal(t, disk)
 	if err != nil {
 		fail(r, &r.Index, t.IndexPath, err)
-		return
+		return false
 	}
 	want := *t.Work.IndexExit
 	now.Retire = want.Retire
 	if !reflect.DeepEqual(want, now) {
 		fail(r, &r.Index, t.IndexPath, blocked(t.IndexPath, "索引目录、归属或待撤产物在确认后已变化。请重新核对。"))
-		return
+		return false
 	}
 	retire := want.Retire && !indexConsumersRemain(batch.Records, t.Claim.Host, []p.Claim{t.Claim})
 	var artifacts []string
@@ -141,12 +141,12 @@ func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r 
 		artifacts, err = s.indexWithdrawalPaths(t)
 		if err != nil {
 			fail(r, &r.Index, t.IndexPath, err)
-			return
+			return false
 		}
 		slices.Sort(artifacts)
 		if !slices.Equal(artifacts, want.Artifacts) {
 			fail(r, &r.Index, t.IndexPath, blocked(t.IndexPath, "索引目录包含未披露的产物。请重新核对。"))
-			return
+			return false
 		}
 	}
 	var rule exitRuleCut
@@ -154,7 +154,7 @@ func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r 
 		if t.Work.RuleIssue != nil {
 			r.Rule = p.VerificationFailed
 			r.Issues = append(r.Issues, *t.Work.RuleIssue)
-			return
+			return false
 		}
 		if t.Work.RemoveRulePath != "" {
 			rule, err = planRuleRemoval(t.Work.RemoveRulePath, t.Work.RemoveRuleText)
@@ -163,31 +163,33 @@ func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r 
 			}
 			if err != nil {
 				fail(r, &r.Rule, t.Work.RemoveRulePath, err)
-				return
+				return false
 			}
 		}
 	}
+	written := false
 	if cut.digest != "" {
 		if err := extendIndex(cut.path, cut.before, cut.after); err != nil {
 			fail(r, &r.Index, cut.path, err)
-			return
+			return false
 		}
 		batch.files[disk.file] = exitFileDigest(cut.after)
-		r.IndexChanged = true
+		written = true
 	}
 	r.Index = p.Verified
 	if rule.path != "" {
 		if err := applyRuleRemoval(rule.path, rule.before, rule.start, rule.end, rule.removeFile); err != nil {
 			fail(r, &r.Rule, rule.path, err)
-			return
+			return written
 		}
 		r.Rule = p.Verified
 	}
 	if retire && disk.exists {
 		if err := withdrawIndex(t.IndexPath, artifacts); err != nil {
 			fail(r, &r.Index, t.IndexPath, err)
-			return
+			return written
 		}
 		batch.files[disk.file] = ""
 	}
+	return written
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,7 +294,7 @@ func TestLoadExposureS25MissingIndexRowBlocksHostSnapshot(t *testing.T) {
 	oldMarker := readFile(t, filepath.Join(target.Path, ".kitmesh-managed.json"))
 	batch := projection.NewExitBatch(a.Model().Records, nil)
 	batch.WatchIndex(plan.Impact.Targets)
-	result := projection.New(l, "").WithdrawIndexChange(context.Background(), target, &batch)
+	result, _ := projection.New(l, "").WithdrawIndexChange(context.Background(), target, &batch)
 	if result.Index != p.Verified || len(result.Issues) != 0 {
 		t.Fatalf("没有到达撤回索引尚未提交的阶段：%+v", result)
 	}
@@ -357,7 +358,7 @@ func TestLoadExposureS25RejectsOrphanRuleAndAllowsSharedRule(t *testing.T) {
 	}
 }
 
-func TestLoadExposureS25IndexChangedOnInterruptedConfirmation(t *testing.T) {
+func TestLoadExposureS25WithdrawalHistoryOnInterruptedConfirmation(t *testing.T) {
 	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
 		t.Skip("需要可限制的文件权限")
 	}
@@ -379,6 +380,9 @@ func TestLoadExposureS25IndexChangedOnInterruptedConfirmation(t *testing.T) {
 			entry := plan.Impact.Targets[0].Path
 			before := readFile(t, table)
 			oldEntry := readFile(t, filepath.Join(entry, "SKILL.md"))
+			history := usageHistoryPath(l)
+			oldHistory := readFile(t, history)
+			prior := a.Model().Load
 
 			dir := filepath.Dir(table)
 			switch tc.stage {
@@ -407,14 +411,20 @@ func TestLoadExposureS25IndexChangedOnInterruptedConfirmation(t *testing.T) {
 			if err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			if changed := !bytes.Equal(before, after); changed != tc.changed || r.IndexChanged != changed {
-				t.Fatalf("索引实际变更=%t，预期=%t，最终回执=%t", changed, tc.changed, r.IndexChanged)
+			if changed := !bytes.Equal(before, after); changed != tc.changed {
+				t.Fatalf("索引实际变更=%t，预期=%t", changed, tc.changed)
+			}
+			if refreshed := a.Model().Load != prior; refreshed != tc.changed {
+				t.Fatalf("报表重算=%t，索引实际变更=%t", refreshed, tc.changed)
+			}
+			if !bytes.Equal(oldHistory, readFile(t, history)) {
+				t.Fatal("中断时应保留上一条有效用法")
 			}
 		})
 	}
 }
 
-func TestLoadExposureS25IndexChangedWithSharedIndex(t *testing.T) {
+func TestLoadExposureS25WithdrawalHistoryWithSharedIndex(t *testing.T) {
 	for _, host := range []p.Host{p.Claude, p.Codex, p.Pi, p.Antigravity} {
 		t.Run(string(host), func(t *testing.T) {
 			l := testkit.New(t)
@@ -427,23 +437,25 @@ func TestLoadExposureS25IndexChangedWithSharedIndex(t *testing.T) {
 			target := plan.Impact.Targets[0]
 			table := filepath.Join(target.IndexPath, "catalog.tsv")
 			before := readFile(t, table)
+			history := loadreport.NewHistory(l)
+			past := readUsageHistory(t, history)
 			if err := a.ConfirmExposurePlan(plan.ID); err != nil {
 				t.Fatal(err)
 			}
 			after := readFile(t, table)
 			selected := []byte(filepath.Join(target.Path, "SKILL.md"))
 			peer := []byte(filepath.Join(filepath.Dir(target.Path), "two", "SKILL.md"))
-			if !bytes.Contains(before, selected) || bytes.Contains(after, selected) ||
-				!bytes.Contains(before, peer) || !bytes.Contains(after, peer) {
+			kept := slices.DeleteFunc(bytes.SplitAfter(before, []byte{'\n'}), func(row []byte) bool {
+				return bytes.Contains(row, selected)
+			})
+			if !bytes.Contains(before, selected) || !bytes.Contains(after, peer) || !bytes.Equal(after, bytes.Join(kept, nil)) {
 				t.Fatal("索引应仅撤下所选行并保留共享消费者")
 			}
-			report := a.Model().ExposureReport
-			if report == nil || len(report.Outcomes) != 1 || !report.Outcomes[0].Readback.IndexChanged {
-				t.Errorf("成功撤行后最终回执缺少 IndexChanged：%+v", report)
-			}
-			history := loadreport.NewHistory(l)
 			rows := readUsageHistory(t, history)
-			last := rows[len(rows)-1]
+			if len(rows) != len(past)+1 {
+				t.Fatalf("撤行成功后应追加一条用法：%+v", rows)
+			}
+			last := rows[len(past)]
 			if last.Host != host || len(last.Skills) != 2 || last.Skills[0].Level != p.ManualOnly ||
 				last.Skills[1].Level != p.Indexed || last.IndexTokens == 0 {
 				t.Fatalf("仅手动和共享按需用法未同时发布：%+v", last)

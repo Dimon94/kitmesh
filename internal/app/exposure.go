@@ -265,8 +265,9 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		if err := a.registry.VerifyCurrent(); err != nil {
 			r = a.claimSaveFailure(p.Readback{Target: t}, err)
 		} else {
-			r = projector.WithdrawIndexChange(ctx, t, &batch)
-			withdrew = withdrew || r.IndexChanged
+			var indexWritten bool
+			r, indexWritten = projector.WithdrawIndexChange(ctx, t, &batch)
+			withdrew = withdrew || indexWritten
 			if len(r.Issues) == 0 {
 				committed, err := a.registry.Commit(registry.SetExposure([]p.Claim{t.Claim}))
 				if err == nil {
@@ -298,9 +299,7 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 	}
 	for _, r := range projector.ReconcileBatch(ctx, active, batch.Records, &batch) {
 		i := positions[r.Target.Path]
-		prior := results[i]
-		r.IndexChanged = r.IndexChanged || prior.IndexChanged
-		if r.Entry == p.VerificationFailed && prior.Index == p.Verified && r.Index == p.NotApplicable {
+		if prior := results[i]; r.Entry == p.VerificationFailed && prior.Index == p.Verified && r.Index == p.NotApplicable {
 			r.Index, r.Rule = prior.Index, prior.Rule
 		}
 		results[i] = r

@@ -292,7 +292,7 @@ func TestS6IndexWithdrawalReopensInterruptedStages(t *testing.T) {
 			target := planned.Impact.Targets[0]
 			batch := projection.NewExitBatch(f.app.Model().Records, nil)
 			batch.WatchIndex(planned.Impact.Targets)
-			result := projection.New(f.loc, "").WithdrawIndexChange(context.Background(), target, &batch)
+			result, _ := projection.New(f.loc, "").WithdrawIndexChange(context.Background(), target, &batch)
 			if result.Index != p.Verified || len(result.Issues) != 0 {
 				t.Fatalf("未到达真实撤回边界：%+v", result)
 			}

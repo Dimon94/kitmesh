@@ -280,11 +280,13 @@ func (a *App) reviewUpdates(s p.UpdateSelection, shown *p.CheckoutPlan, all bool
 			block(event)
 			return true
 		})
+		bindings := make(map[p.CanonicalPath]p.ManagedSkill, len(s.Originals))
 		s.Originals = slices.DeleteFunc(slices.Clone(s.Originals), func(dir p.CanonicalPath) bool {
-			if slices.ContainsFunc(m.Records.Managed, func(r p.ManagedSkill) bool {
-				return r.CheckoutRoot == dir && r.ID == (p.SkillID{Source: p.SourceKey(dir)}) && r.Upstream != nil
-			}) {
-				return false
+			for _, r := range m.Records.Managed {
+				if r.CheckoutRoot == dir && r.ID == (p.SkillID{Source: p.SourceKey(dir)}) && r.Upstream != nil {
+					bindings[dir] = r
+					return false
+				}
 			}
 			event := p.UpdateEvent{Checkout: dir}
 			for _, c := range m.Copies {
@@ -299,6 +301,16 @@ func (a *App) reviewUpdates(s p.UpdateSelection, shown *p.CheckoutPlan, all bool
 			return true
 		})
 		review, err := a.updates.Review(ctx, s)
+		// 仅磁盘关联丢失时 Runner 无法写终态。沿用该项的运行标识和原关联。
+		for i := range review.Excluded {
+			r := &review.Excluded[i]
+			if original, ok := bindings[r.Path]; ok && r.FailureReason == p.IdentityChanged && ctx.Err() == nil {
+				r.HistoryErr = a.recordUpdate(p.UpdateEvent{
+					RunID: r.RunID, Phase: p.UpdateTerminal, Outcome: r.Outcome, FailureReason: r.FailureReason,
+					Target: original.ID, Checkout: r.Path, Branch: original.Upstream.Repository, Upstream: original.Upstream.File,
+				})
+			}
+		}
 		review.Excluded = append(review.Excluded, excluded...)
 		auto := false
 		if shown != nil && review.ID != "" && ctx.Err() == nil {

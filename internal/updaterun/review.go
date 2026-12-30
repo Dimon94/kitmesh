@@ -288,7 +288,8 @@ func (r *Runner) original(ctx context.Context, s scope, i *item) error {
 	path := i.event.Checkout
 	m, anchor, ok := s.managed(path)
 	if !ok {
-		return changed("此目录没有已核实的接管关联。")
+		// 磁盘已无副本身份，交给 App 用核对前所见关联记录阻断。
+		return &git.UpdateError{FailureReason: p.IdentityChanged, Reason: "此目录没有已核实的接管关联。", Recovery: "请重新扫描并检查原位置。"}
 	}
 	i.event.Target, i.event.Branch, i.event.Upstream = m.ID, m.Upstream.Repository, m.Upstream.File
 	actual, err := discovery.OriginalAt(path)

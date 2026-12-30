@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -490,5 +491,77 @@ func TestUpdatesChangedDisclosure(t *testing.T) {
 	}
 	if !slices.Equal(outcomes, []string{"failed", "cancelled"}) {
 		t.Fatal(outcomes)
+	}
+}
+
+func TestUpdatesDiskLostBindingS17(t *testing.T) {
+	x := updateSample(t)
+	a := Open(x.Locations)
+	a.WindowOpened()
+	sel := a.Model().AllUpdates()
+	if len(sel.Originals) != 1 {
+		t.Fatal(sel)
+	}
+	dir := filepath.Join(x.ConfigDir, "com.dimon.kitmesh")
+	file := filepath.Join(dir, "registry.json")
+	var d map[string]any
+	if err := json.Unmarshal([]byte(updateBytes(t, file)), &d); err != nil {
+		t.Fatal(err)
+	}
+	delete(d["managedSkills"].([]any)[0].(map[string]any), "githubUpstream")
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := a.Model().Records.Managed[0]
+	if before.Upstream == nil {
+		t.Fatal("应保留所见关联")
+	}
+	review := func() p.Result {
+		t.Helper()
+		a.ReviewUpdates(p.UpdateSelection{Originals: sel.Originals})
+		v := a.Model().Updates
+		if v.Err != nil || v.Review.ID != "" || len(v.Review.Excluded) != 1 {
+			t.Fatal(v)
+		}
+		r := v.Review.Excluded[0]
+		if r.Path != x.Original.Path || r.Stage != p.UpdateReview || r.Outcome != p.UpdateFailed || r.FailureReason != p.IdentityChanged || r.RunID == "" {
+			t.Fatal(r)
+		}
+		return r
+	}
+	first := review()
+	if first.HistoryErr != nil {
+		t.Fatal(first.HistoryErr)
+	}
+	a.OpenHistory()
+	count := 0
+	for _, it := range a.Model().Activity.Items {
+		u := it.Update
+		if u == nil {
+			continue
+		}
+		count++
+		if it.Outcome != "failed" || u.RunID != first.RunID || u.Checkout != x.Original.Path || u.Plan != nil || it.Target != before.ID || u.Branch != before.Upstream.Repository || u.Upstream != before.Upstream.File || u.FailureReason != string(first.FailureReason) {
+			t.Fatal(it, u)
+		}
+		t.Log(u.RunID, u.Checkout, u.Branch, u.Upstream, u.FailureReason)
+	}
+	a.CloseHistory()
+	history := filepath.Join(dir, "audit-history.json")
+	if count != 1 || strings.Count(updateBytes(t, history), first.RunID) != 1 {
+		t.Error("阻断只应写一条终态", count)
+	}
+	if err := os.Remove(history); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(history, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if second := review(); second.HistoryErr == nil || second.FailureReason != first.FailureReason || second.RunID == first.RunID {
+		t.Fatal("拒写应单列", second)
 	}
 }

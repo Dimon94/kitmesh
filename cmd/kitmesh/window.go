@@ -356,7 +356,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				return refreshing.Get() || checking.Get() || m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
 			}
 			ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28), s.Radius(7)).
-				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() }).
+				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() || a.Model().Progress != nil }).
 				OnClick(func() {
 					if !blocked() {
 						a.CheckNow()

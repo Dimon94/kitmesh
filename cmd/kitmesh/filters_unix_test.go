@@ -64,9 +64,15 @@ func TestToolbarUpdateCandidate(t *testing.T) {
 		}
 	}
 	check()
+	button := focusButton(t, view, "检查更新")
 	a.CheckNow()
 	wait(func() bool { return a.Model().Progress.Total > 0 })
 	view.Frame()
+	bounds("检查中 0/2")
+	sameButton(t, view, button, button.Name, true)
+	if _, shown := view.AccessNamed("正在检查更新"); shown {
+		t.Fatal("首帧不应提前显示检查动画")
+	}
 	view.Advance(time.Second)
 	check()
 	progress := bounds("检查中 0/2")

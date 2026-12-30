@@ -24,10 +24,15 @@ func surfaceDialog(a *app.App) {
 		ui.DialogBase(open, func(back, panel ui.Element) {
 			size := ui.Current().Size()
 			back.Style(s.Dynamic(func() s.Attr { return s.Padding(min(float32(52), max(float32(0), size.Get().Height-560)), 0, 0) }), s.Background(s.RGBA(0, 0, 0, 0.16)))
-			panel.Focusable().AutoFocus().FocusRing(false).Label("使用检查").Style(transition(uimotion.Dialog), s.Width(620), s.Height(560), s.MaxHeight(s.Percent(100)), s.Padding(20), s.Gap(12), s.Radius(24), s.Background(s.Palette.Background), s.FontSize(11))
 			m := ui.Untrack(a.Model)
-			row := m.Inspection.Row
-			host := ui.NewSignal(string(m.Inspection.Report.Scope.Host))
+			v := m.Inspection
+			if v.Row.RowID == "" && v.Report.Scope == (p.SurfaceScope{}) {
+				indexPanel(a, panel)
+				return
+			}
+			panel.Focusable().AutoFocus().FocusRing(false).Label("使用检查").Style(transition(uimotion.Dialog), s.Width(620), s.Height(560), s.MaxHeight(s.Percent(100)), s.Padding(20), s.Gap(12), s.Radius(24), s.Background(s.Palette.Background), s.FontSize(11))
+			row := v.Row
+			host := ui.NewSignal(string(v.Report.Scope.Host))
 			workspace := ui.NewSignal(string(row.Workspace))
 			inspect := func() {
 				a.InspectSkill(row, p.SurfaceScope{Host: p.Host(host.Peek()), Workspace: p.CanonicalPath(workspace.Peek())})

@@ -111,7 +111,13 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 					mapping.Set(true)
 				}
 			}), mygo.Separator(), {Role: mygo.RoleHide}, {Role: mygo.RoleQuit}}},
-		{Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu}, {Role: mygo.RoleWindowMenu},
+		{Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu},
+		{Label: "技能", Submenu: []*mygo.MenuItem{menuItem("技能索引…", "", func() {
+			if m := a.Model(); m.Blocked == nil && m.Inspection == nil {
+				a.InspectSurface(p.SurfaceScope{})
+			}
+		})}},
+		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{menuItem("操作记录…", "", a.OpenHistory)}},
 	}))
 	mappingPanel(a, mapping, "来源映射", 560, func(finish func(error)) { mappingRecords(a, ui.Untrack(a.Model), finish) })

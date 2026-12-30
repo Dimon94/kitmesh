@@ -831,17 +831,64 @@ func exitRegistryStatus(er *app.ExitReport) exitRegistryState {
 	return exitRegUnsaved
 }
 
-func exitEntryFactText(hasRemoved, hasMissing, hasPreserved bool) string {
+type exitHostFacts struct {
+	inDisclosure   bool
+	failed         []app.ExitItem
+	hasNotRun      bool
+	hasRemoved     bool
+	hasMissing     bool
+	hasPreserved   bool
+	removedEntry   bool
+	removedIndex   bool
+	removedRule    bool
+	removedOther   []string
+	missingEntry   bool
+	missingIndex   bool
+	missingRule    bool
+	missingOther   []string
+	preservedEntry bool
+}
+
+func exitEntryFactText(hf *exitHostFacts) string {
+	var parts []string
 	switch {
-	case hasRemoved:
-		return "专属入口已撤回"
-	case hasMissing:
-		return "入口原本已缺失"
-	case hasPreserved:
-		return "共享入口已保留"
-	default:
+	case hf.removedEntry:
+		parts = append(parts, "专属入口已撤回")
+	case hf.missingEntry:
+		parts = append(parts, "入口原本已缺失")
+	case hf.preservedEntry:
+		parts = append(parts, "共享入口已保留")
+	}
+	var removedExtra []string
+	if hf.removedIndex {
+		removedExtra = append(removedExtra, "索引")
+	}
+	if hf.removedRule {
+		removedExtra = append(removedExtra, "个人指引")
+	}
+	removedExtra = append(removedExtra, hf.removedOther...)
+	if len(removedExtra) > 0 {
+		parts = append(parts, strings.Join(removedExtra, "、")+"已撤回")
+	}
+	if len(parts) == 0 {
+		var missingExtra []string
+		if hf.missingIndex {
+			missingExtra = append(missingExtra, "索引")
+		}
+		if hf.missingRule {
+			missingExtra = append(missingExtra, "个人指引")
+		}
+		missingExtra = append(missingExtra, hf.missingOther...)
+		if len(missingExtra) > 0 {
+			parts = append(parts, strings.Join(missingExtra, "、")+"原本已缺失")
+		} else if hf.hasPreserved {
+			parts = append(parts, "共享入口已保留")
+		}
+	}
+	if len(parts) == 0 {
 		return "入口未改动"
 	}
+	return strings.Join(parts, "，")
 }
 
 // exitRowOutcomes 仅按本次退出报告的事实，计算需清理旧结果的宿主范围与每个宿主的唯一行内结果。
@@ -860,20 +907,12 @@ func exitRowOutcomes(report *app.ExposureOutcomeReport, name string) (clearHosts
 		}
 	}
 
-	type hostFacts struct {
-		inDisclosure bool
-		failed       []app.ExitItem
-		hasNotRun    bool
-		hasRemoved   bool
-		hasMissing   bool
-		hasPreserved bool
-	}
 	var allHosts []p.Host
-	byHost := map[p.Host]*hostFacts{}
-	ensureHost := func(h p.Host) *hostFacts {
+	byHost := map[p.Host]*exitHostFacts{}
+	ensureHost := func(h p.Host) *exitHostFacts {
 		hf := byHost[h]
 		if hf == nil {
-			hf = &hostFacts{}
+			hf = &exitHostFacts{}
 			byHost[h] = hf
 			allHosts = append(allHosts, h)
 		}
@@ -900,10 +939,37 @@ func exitRowOutcomes(report *app.ExposureOutcomeReport, name string) (clearHosts
 			hf.hasNotRun = true
 		case app.ExitRemoved:
 			hf.hasRemoved = true
+			switch item.Kind {
+			case app.ExitEntry:
+				hf.removedEntry = true
+			case app.ExitIndex:
+				hf.removedIndex = true
+			case app.ExitRule:
+				hf.removedRule = true
+			default:
+				if lbl := exitItemKindLabel(item.Kind); lbl != "" && !slices.Contains(hf.removedOther, lbl) {
+					hf.removedOther = append(hf.removedOther, lbl)
+				}
+			}
 		case app.ExitMissing:
 			hf.hasMissing = true
+			switch item.Kind {
+			case app.ExitEntry:
+				hf.missingEntry = true
+			case app.ExitIndex:
+				hf.missingIndex = true
+			case app.ExitRule:
+				hf.missingRule = true
+			default:
+				if lbl := exitItemKindLabel(item.Kind); lbl != "" && !slices.Contains(hf.missingOther, lbl) {
+					hf.missingOther = append(hf.missingOther, lbl)
+				}
+			}
 		case app.ExitPreserved:
 			hf.hasPreserved = true
+			if item.Kind == app.ExitEntry {
+				hf.preservedEntry = true
+			}
 		}
 	}
 
@@ -921,7 +987,7 @@ func exitRowOutcomes(report *app.ExposureOutcomeReport, name string) (clearHosts
 			name:  name,
 		}
 		prefix := name + " · " + hostNames([]p.Host{h})
-		fact := exitEntryFactText(hf.hasRemoved, hf.hasMissing, hf.hasPreserved)
+		fact := exitEntryFactText(hf)
 		switch {
 		case len(hf.failed) > 0:
 			failedCopy := slices.Clone(hf.failed)

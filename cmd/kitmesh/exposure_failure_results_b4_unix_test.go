@@ -1556,4 +1556,108 @@ func TestBatch4ReviewFR4ExitRowOutcomesMatrixAndRepros(t *testing.T) {
 			t.Fatalf("登记文件不可读时应提示重新读取核对：%s", joined)
 		}
 	})
+
+	t.Run("FR5_TestIndexOnly_入口原本缺失仅撤回索引时不误报专属入口已撤回", func(t *testing.T) {
+		// 1. 表驱动验证 ExitItem.Kind 组合事实文本
+		orig := p.CanonicalPath("/tmp/kit/alpha")
+		id := p.SkillID{Source: "/tmp/kit", RelativeDir: "alpha"}
+		kindCases := []struct {
+			name        string
+			items       []app.ExitItem
+			wantSub     string
+			forbidSub   string
+		}{
+			{
+				name: "入口缺失且仅撤回索引",
+				items: []app.ExitItem{
+					{Host: p.Codex, Kind: app.ExitEntry, Status: app.ExitMissing, Path: "/tmp/.codex/skills/alpha"},
+					{Host: p.Codex, Kind: app.ExitIndex, Status: app.ExitRemoved, Path: "/tmp/.codex/skills-index.json"},
+				},
+				wantSub:   "入口原本已缺失，索引已撤回，登记未保存，仍按原用法登记。",
+				forbidSub: "专属入口已撤回",
+			},
+			{
+				name: "仅撤回索引无入口项",
+				items: []app.ExitItem{
+					{Host: p.Codex, Kind: app.ExitIndex, Status: app.ExitRemoved, Path: "/tmp/.codex/skills-index.json"},
+				},
+				wantSub:   "索引已撤回，登记未保存，仍按原用法登记。",
+				forbidSub: "专属入口已撤回",
+			},
+			{
+				name: "仅撤回个人指引无入口项",
+				items: []app.ExitItem{
+					{Host: p.Codex, Kind: app.ExitRule, Status: app.ExitRemoved, Path: "/tmp/.codex/AGENTS.md"},
+				},
+				wantSub:   "个人指引已撤回，登记未保存，仍按原用法登记。",
+				forbidSub: "专属入口已撤回",
+			},
+			{
+				name: "共享入口保留且撤回索引",
+				items: []app.ExitItem{
+					{Host: p.Codex, Kind: app.ExitEntry, Status: app.ExitPreserved, Path: "/tmp/.agents/skills/alpha"},
+					{Host: p.Codex, Kind: app.ExitIndex, Status: app.ExitRemoved, Path: "/tmp/.codex/skills-index.json"},
+				},
+				wantSub:   "共享入口已保留，索引已撤回，登记未保存，仍按原用法登记。",
+				forbidSub: "专属入口已撤回",
+			},
+		}
+		for _, tc := range kindCases {
+			t.Run(tc.name, func(t *testing.T) {
+				rep := &app.ExposureOutcomeReport{
+					Origin: "alpha:stop-all",
+					Exit: &app.ExitReport{
+						Disclosure: app.ExitDisclosure{Action: app.ExitStopAll, ID: id, Original: orig, Hosts: []p.Host{p.Codex}},
+						Stage:      app.ExitCommit,
+						Items:      tc.items,
+					},
+				}
+				_, entries := exitRowOutcomes(rep, "alpha")
+				if len(entries) != 1 {
+					t.Fatalf("预期 1 条结果，实际=%d：%+v", len(entries), entries)
+				}
+				got := entries[0].exitSummary
+				if !strings.Contains(got, tc.wantSub) {
+					t.Fatalf("exitSummary 缺少 %q：got=%q", tc.wantSub, got)
+				}
+				if tc.forbidSub != "" && strings.Contains(got, tc.forbidSub) {
+					t.Fatalf("exitSummary 不得包含 %q：got=%q", tc.forbidSub, got)
+				}
+			})
+		}
+
+		// 2. 真实后端流程：Codex 按需搜索，移走专属入口后保留索引，禁止登记目录写入，执行全停后关闭结果栏
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		a := installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		entryDir := filepath.Join(l.Home, ".codex", "skills", "alpha")
+		if err := os.Rename(entryDir, filepath.Join(l.Home, "moved-alpha")); err != nil {
+			t.Fatal(err)
+		}
+		a.Rescan()
+		v.Advance(time.Second)
+
+		clickAll(t, v, "更多 alpha", "全部停用")
+		regDir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+		if err := os.Chmod(regDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(regDir, 0o755)
+		clickAll(t, v, "确认停用")
+		if _, ok := v.Find("关闭"); ok {
+			clickAll(t, v, "关闭")
+		}
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "专属入口已撤回") {
+			t.Fatalf("入口原本已缺失仅撤回索引时不得误报「专属入口已撤回」：%s", joined)
+		}
+		if !strings.Contains(joined, "入口原本已缺失") || !strings.Contains(joined, "索引已撤回") {
+			t.Fatalf("行内应如实保留入口原本已缺失与索引已撤回事实：%s", joined)
+		}
+	})
 }

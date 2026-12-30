@@ -173,6 +173,7 @@ func (s *Projection) withdrawIndexChange(t p.InstallTarget, batch *ExitBatch, r 
 			return
 		}
 		batch.files[disk.file] = exitFileDigest(cut.after)
+		r.IndexChanged = true
 	}
 	r.Index = p.Verified
 	if rule.path != "" {

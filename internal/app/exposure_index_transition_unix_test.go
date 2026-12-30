@@ -19,60 +19,6 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
-func exposureClaim(t *testing.T, a *app.App, item p.Selection, level p.ExposureLevel) {
-	t.Helper()
-	if !slices.ContainsFunc(a.Model().Records.Claims, func(c p.Claim) bool {
-		return c.ID == item.ID && c.Host == item.Host && c.Level == level
-	}) {
-		t.Fatalf("%s 登记未保持在 %s", item.Host, level)
-	}
-}
-
-func chmodPath(t *testing.T, path string, mode os.FileMode) {
-	t.Helper()
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func indexModeFixture(t *testing.T, mode p.IndexMode, host p.Host, initial p.ExposureLevel) (p.Locations, *app.App, p.Skill, p.Original, string) {
-	t.Helper()
-	l := testkit.New(t)
-	testkit.SourceHosts(t, l, "antigravity", "codex")
-	table := "catalog.tsv"
-	if mode == p.CLIIndex {
-		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		helper := filepath.Join(filepath.Dir(exe), "kitmesh-skill-search")
-		f, err := os.OpenFile(helper, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
-		switch {
-		case err == nil:
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.Remove(helper) })
-		case !os.IsExist(err):
-			t.Fatal(err)
-		}
-		reg := registry.New(l)
-		if _, err := reg.Load(); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := reg.Commit(registry.SetIndexMode(host, mode)); err != nil {
-			t.Fatal(err)
-		}
-		table = "index.json"
-	}
-	a, one, original := batch1InstallPersonal(t, l, "one", map[p.Host]p.ExposureLevel{host: initial})
-	root := ".gemini/config/skills"
-	if host == p.Codex {
-		root = ".codex/skills"
-	}
-	return l, a, one, original, filepath.Join(l.Home, root, "kitmesh-skill-index", table)
-}
-
 func TestS6IndexWithdrawalRejectsEditedSelectedRow(t *testing.T) {
 	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
 		t.Run(string(mode), func(t *testing.T) {

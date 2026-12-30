@@ -105,6 +105,7 @@ type Readback struct {
 	Target             InstallTarget
 	Entry, Index, Rule Verification
 	ClaimSaved         bool
+	IndexChanged       bool
 	Issues             []Issue
 	// EntryCompleted 和 EntryPending 记录前向发布已核对的完成路径与尚未执行的路径。
 	EntryCompleted, EntryPending []string

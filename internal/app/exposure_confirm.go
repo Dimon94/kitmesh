@@ -659,7 +659,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		} else if report != nil && scan.Blocked != nil {
 			report.Err = errors.Join(report.Err, scan.Blocked)
 		}
-		usage := a.loadAfterExposure(&plan, report, records, &scan)
+		usage := a.loadAfterExposure(plan.Impact.Operation, report, records, &scan)
 
 		publish := func() {
 			if a.exiting {
@@ -707,8 +707,8 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 	return nil
 }
 
-func (a *App) loadAfterExposure(plan *ExposureConfirm, report *ExposureOutcomeReport, before p.Records, scan *Scan) loadUpdate {
-	if report == nil || plan.Impact.Operation == p.ProjectLevel {
+func (a *App) loadAfterExposure(operation p.Operation, report *ExposureOutcomeReport, before p.Records, scan *Scan) loadUpdate {
+	if report == nil || operation == p.ProjectLevel {
 		return loadUpdate{}
 	}
 	wrote := report.withdrew || scan.Blocked == nil &&
@@ -734,7 +734,7 @@ func (a *App) loadAfterExposure(plan *ExposureConfirm, report *ExposureOutcomeRe
 	if !wrote {
 		return loadUpdate{}
 	}
-	return a.readLoadReport(context.Background(), scan, previous)
+	return a.readLoadHistory(context.Background(), scan, previous, false)
 }
 
 func (a *App) executeExposurePlan(ctx context.Context, plan *ExposureConfirm, records p.Records, chain []codexTransition, piChain []piTransition) (*ExposureOutcomeReport, *ExposureConfirm, []codexTransition, []piTransition) {

@@ -283,24 +283,29 @@ func (a *App) CloseInspection() {
 
 type loadUpdate struct {
 	version uint64
-	view    *LoadView
+	past    []p.LoadSnapshot
+	now     time.Time
+	err     error
 }
 
 func (a *App) RefreshLoadReport() {
+	blocked := a.model.Peek().Blocked != nil
 	run := func() {
-		usage := a.readLoadReport(context.Background(), nil, nil)
+		u := a.readLoadHistory(a.loadContext, nil, nil, blocked)
+		if !a.loadCurrent(u) {
+			return
+		}
+		starts := a.readLoadStartups(u)
 		publish := func() {
-			if a.exiting {
-				return
-			}
-			m := a.model.Peek()
-			if a.applyLoadUpdate(&m, usage) {
+			if a.loadCurrent(u) {
+				m := a.model.Peek()
+				a.setLoadView(&m, u, starts)
 				a.model.Set(m)
 			}
 		}
 		if a.post == nil {
 			publish()
-		} else {
+		} else if a.loadCurrent(u) {
 			a.post(publish)
 		}
 	}
@@ -311,42 +316,80 @@ func (a *App) RefreshLoadReport() {
 	}
 }
 
-func (a *App) applyLoadUpdate(m *SkillReadModel, usage loadUpdate) bool {
-	if usage.view == nil || usage.version != a.loadVersion.Load() {
-		return false
-	}
-	m.Load = usage.view
-	return true
+func (a *App) loadCurrent(u loadUpdate) bool {
+	return u.version != 0 && u.version == a.loadVersion.Load() && a.loadContext.Err() == nil
 }
 
-func (a *App) readLoadReport(ctx context.Context, scan *Scan, previous []p.Claim) loadUpdate {
+func (a *App) readLoadStartups(u loadUpdate) []p.StartupRecord {
+	if u.err != nil || len(u.past) == 0 {
+		return nil
+	}
+	return loadreport.StartupsContext(a.loadContext, a.locations.Home, loadreport.FirstDay(u.now))
+}
+
+func (a *App) setLoadView(m *SkillReadModel, u loadUpdate, starts []p.StartupRecord) {
+	a.loadStarts = starts
+	m.Load = &LoadView{Err: u.err}
+	if u.err == nil {
+		m.Load.Report = loadreport.MakeLoadReport(starts, u.past, u.now)
+	}
+}
+
+func (a *App) applyLoadUpdate(m *SkillReadModel, u loadUpdate) {
+	if !a.loadCurrent(u) {
+		return
+	}
+	if a.post == nil {
+		a.setLoadView(m, u, a.readLoadStartups(u))
+		return
+	}
+	starts := a.loadStarts
+	a.setLoadView(m, u, starts)
+	if u.err != nil || len(u.past) == 0 {
+		return
+	}
+	go func() {
+		if !a.loadCurrent(u) {
+			return
+		}
+		next := a.readLoadStartups(u)
+		if slices.Equal(starts, next) || !a.loadCurrent(u) {
+			return
+		}
+		a.post(func() {
+			if a.loadCurrent(u) {
+				m := a.model.Peek()
+				a.setLoadView(&m, u, next)
+				a.model.Set(m)
+			}
+		})
+	}()
+}
+
+func (a *App) readLoadHistory(ctx context.Context, scan *Scan, previous []p.Claim, blocked bool) loadUpdate {
 	a.loadMu.Lock()
 	defer a.loadMu.Unlock()
-	var records p.Records
-	var blocked error
-	if scan == nil {
-		records, blocked = registry.New(a.locations).Load()
-	} else {
-		records, blocked = scan.Records, scan.Blocked
-	}
 	history := loadreport.NewHistory(a.locations)
 	now := a.now()
 	past, err := history.Load()
-	if err == nil && blocked == nil {
-		if changes := a.loadSnapshots(ctx, records, previous, past, now); ctx.Err() == nil && len(changes) > 0 {
-			if err = history.Append(changes); err == nil {
-				past, err = history.Load()
+	if err == nil && !blocked && (scan != nil && scan.Blocked == nil || scan == nil && !a.loadBlocked.Load()) {
+		records, loadErr := registry.New(a.locations).Load()
+		if loadErr == nil && records.SchemaVersion != 0 {
+			if scan != nil && !slices.Equal(scan.Records.Claims, records.Claims) {
+				previous = nil
+			}
+			changes := a.loadSnapshots(ctx, records, previous, past, now)
+			if len(changes) > 0 && ctx.Err() == nil && (scan != nil || !a.loadBlocked.Load()) {
+				if err = history.Append(changes); err == nil {
+					past, err = history.Load()
+				}
 			}
 		}
-	}
-	view := &LoadView{Err: err}
-	if err == nil {
-		view.Report = loadreport.MakeLoadReport(loadreport.Startups(a.locations.Home, loadreport.FirstDay(now)), past, now)
 	}
 	if ctx.Err() != nil {
 		return loadUpdate{}
 	}
-	return loadUpdate{version: a.loadVersion.Add(1), view: view}
+	return loadUpdate{version: a.loadVersion.Add(1), past: past, now: now, err: err}
 }
 
 func (a *App) loadSnapshots(ctx context.Context, records p.Records, previous []p.Claim, past []p.LoadSnapshot, now time.Time) []p.LoadSnapshot {
@@ -379,7 +422,10 @@ func (a *App) loadSnapshots(ctx context.Context, records p.Records, previous []p
 func (a *App) loadSnapshot(ctx context.Context, projector *projection.Projection, records p.Records, targets, oldTargets []p.InstallTarget, host p.Host, now time.Time) (p.LoadSnapshot, bool) {
 	snapshot := p.LoadSnapshot{At: now, Host: host}
 	indexed := false
-	for _, c := range records.Claims {
+	effective := records
+	effective.Claims = slices.Clone(records.Claims)
+	var nonIndexed []p.ManagedSkill
+	for slot, c := range records.Claims {
 		if c.Host != host {
 			continue
 		}
@@ -388,7 +434,7 @@ func (a *App) loadSnapshot(ctx context.Context, projector *projection.Projection
 			return snapshot, false
 		}
 		managed := records.Managed[i]
-		level := verifiedLoadLevel(ctx, projector, records, managed, c, targets, oldTargets)
+		level := verifiedLoadLevel(ctx, projector, c, targets, oldTargets)
 		if level == p.Unselected {
 			return snapshot, false
 		}
@@ -399,6 +445,20 @@ func (a *App) loadSnapshot(ctx context.Context, projector *projection.Projection
 		}
 		snapshot.Skills = append(snapshot.Skills, p.SkillUsage{Name: name, Level: level, Tokens: loadreport.StartupTokens(name, description)})
 		indexed = indexed || level == p.Indexed
+		effective.Claims[slot].Level = level
+		if level != p.Indexed {
+			nonIndexed = append(nonIndexed, managed)
+		}
+	}
+	for _, managed := range nonIndexed {
+		disabled := slices.ContainsFunc(effective.Claims, func(c p.Claim) bool {
+			return c.ID == managed.ID && c.Host == host && c.Level == p.Disabled
+		})
+		for _, h := range projector.ExitResidue(effective, managed) {
+			if h.Host == host && (h.Rule != "" || len(h.Rows) > 0 || len(h.Gaps) > 0 || disabled && h.Entry != "") {
+				return snapshot, false
+			}
+		}
 	}
 	if indexed {
 		health := projector.InspectIndex(host, indexMode(records, host))
@@ -410,14 +470,9 @@ func (a *App) loadSnapshot(ctx context.Context, projector *projection.Projection
 	return snapshot, true
 }
 
-func verifiedLoadLevel(ctx context.Context, projector *projection.Projection, records p.Records, managed p.ManagedSkill, claim p.Claim, targets, oldTargets []p.InstallTarget) p.ExposureLevel {
+func verifiedLoadLevel(ctx context.Context, projector *projection.Projection, claim p.Claim, targets, oldTargets []p.InstallTarget) p.ExposureLevel {
 	if claim.Level == p.Disabled {
-		for _, h := range projector.ExitResidue(records, managed) {
-			if h.Host == claim.Host && h.Entry == "" && h.Rule == "" && len(h.Rows) == 0 && len(h.Gaps) == 0 {
-				return p.Disabled
-			}
-		}
-		return p.Unselected
+		return p.Disabled
 	}
 	for _, candidates := range [][]p.InstallTarget{targets, oldTargets} {
 		i := slices.IndexFunc(candidates, func(t p.InstallTarget) bool { return t.Claim.ID == claim.ID && t.Claim.Host == claim.Host })

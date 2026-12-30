@@ -4,12 +4,16 @@ package app_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -40,15 +44,6 @@ func (f scopedIndexFixture) choose(t *testing.T, oneHost p.Host, oneLevel, twoLe
 		batch2Selection(t, f.app, f.one.ID, f.oneOriginal.Path, oneHost, oneLevel),
 		batch2Selection(t, f.app, f.two.ID, f.twoOriginal.Path, p.Antigravity, twoLevel),
 	}
-}
-
-func planScopedIndex(t *testing.T, a *app.App, items []p.Selection, count int) *app.ExposureConfirm {
-	t.Helper()
-	plan := a.PreviewExposurePlan("S6", items)
-	if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != count {
-		t.Fatalf("目标披露不符，预期 %d 项：%+v", count, plan)
-	}
-	return plan
 }
 
 func TestS6IndexScope(t *testing.T) {
@@ -174,4 +169,60 @@ func TestS6IndexScope(t *testing.T) {
 			t.Fatalf("待撤指引仍在：%v", err)
 		}
 	})
+}
+
+func TestLoadExposureS25SessionFIFODoesNotBlockPublishing(t *testing.T) {
+	for _, confirmation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("confirmation=%t", confirmation), func(t *testing.T) {
+			l, _, sk, orig, _ := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+			posted := make(chan func(), 8)
+			post := func(f func()) { posted <- f }
+			publish := func() {
+				t.Helper()
+				select {
+				case f := <-posted:
+					f()
+				case <-time.After(3 * time.Second):
+					t.Fatal("会话管道阻止了列表或确认结果的发布")
+				}
+			}
+			var a *app.App
+			if confirmation {
+				a = app.OpenWithPost(l, post)
+				publish()
+			}
+			dir := filepath.Join(l.Home, ".codex", "sessions")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(dir, "blocked.jsonl"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if confirmation {
+				plan := planScopedIndex(t, a, []p.Selection{batch2Selection(t, a, sk.ID, orig.Path, p.Codex, p.Direct)}, 1)
+				if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a = app.OpenWithPost(l, post)
+			}
+			publish()
+			if !a.Model().Loaded || confirmation && (a.Model().ExposureReport == nil || a.Model().ExposureReport.Err != nil) {
+				t.Fatalf("会话管道影响了技能列表或确认结果：%+v", a.Model().ExposureReport)
+			}
+			if confirmation {
+				rows := readUsageHistory(t, loadreport.NewHistory(l))
+				if len(rows) != 2 || rows[1].Skills[0].Level != p.Direct {
+					t.Fatalf("确认发布前应完成快照写入：%+v", rows)
+				}
+			}
+			done := make(chan struct{})
+			go func() { a.TerminateInFlight(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("会话管道阻止了退出")
+			}
+		})
+	}
 }

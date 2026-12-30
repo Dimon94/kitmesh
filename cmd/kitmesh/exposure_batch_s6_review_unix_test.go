@@ -167,7 +167,7 @@ func TestBatchS6ReviewP2StaleSecondBatchClearsPreviousSuccess(t *testing.T) {
 	clickAll(t, v, "预览本次批量调整")
 	piAlpha := filepath.Join(l.Home, ".pi/agent/skills/alpha/SKILL.md")
 	testkit.Write(t, piAlpha, "edited\n")
-	clickAll(t, v, "确认批量调整（2 个技能，2 处改动）")
+	clickAll(t, v, "确认停用（2 个技能，2 处改动）")
 	if has("全部生效") {
 		t.Fatalf("第二批失效后不应仍显示上一批「全部生效」：%v", v.Texts())
 	}

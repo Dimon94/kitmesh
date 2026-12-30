@@ -319,7 +319,7 @@ func TestBatchS6SealReviewP2SharedConfirmAndKnownBlockedCounting(t *testing.T) {
 		if !strings.Contains(shown, "将执行 1 个技能，1 处改动") || !strings.Contains(shown, "需先处理") {
 			t.Fatalf("停用目标带规则冲突时应将预检未通过项归入需先处理且仅计 1 处可执行：%v", v.Texts())
 		}
-		clickAll(t, v, "确认批量调整（1 个技能，1 处改动）")
+		clickAll(t, v, "确认停用（1 个技能，1 处改动）")
 		recs, err := registry.New(l).Load()
 		if err != nil {
 			t.Fatal(err)
@@ -651,7 +651,7 @@ func TestBatchS6SealReviewP2ExitIssueDisclosureAndRecovery(t *testing.T) {
 		}
 
 		// 确认：alpha 正常停用，beta 保持按需；结果栏另写「另有 1 处需先处理，未改动」并含一致路径与原因。
-		clickAll(t, v, "确认批量调整（1 个技能，1 处改动）")
+		clickAll(t, v, "确认停用（1 个技能，1 处改动）")
 		afterText := strings.Join(v.Texts(), " ")
 		for _, want := range []string{"1 个技能，1 处改动", "成功 1 处", "另有 1 处需先处理，未改动", exitIss.Path, exitIss.Reason} {
 			if !strings.Contains(afterText, want) {
@@ -740,7 +740,7 @@ func TestBatchS6SealReviewP2ExitIssueDisclosureAndRecovery(t *testing.T) {
 				t.Fatalf("全部被拦预览缺少 %q：%v", want, v.Texts())
 			}
 		}
-		for _, btn := range []string{"确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
+		for _, btn := range []string{"确认停用（2 个技能，2 处改动）", "确认停用（1 个技能，1 处改动）", "确认停用（0 个技能，0 处改动）", "确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
 			if _, ok := v.AccessNamed(btn); ok {
 				t.Fatalf("全部被拦不应出现确认按钮 %q", btn)
 			}
@@ -785,7 +785,7 @@ func TestBatchS6SealReviewP2ExitIssueDisclosureAndRecovery(t *testing.T) {
 					testkit.Write(t, tablePath, "corrupt-header-without-tabs\n")
 				}
 
-				clickAll(t, v, "确认批量调整（1 个技能，1 处改动）")
+				clickAll(t, v, "确认停用（1 个技能，1 处改动）")
 				if c := a.Model().ExposurePreview; c == nil || !c.Stale {
 					t.Fatalf("%s 后旧确认应作废：%+v", mutation, c)
 				}
@@ -848,7 +848,7 @@ func TestBatchS6SealReviewP2ExitIssueDisclosureAndRecovery(t *testing.T) {
 		if strings.Contains(shown, "恢复受管索引标记") {
 			t.Fatalf("权限错误不应出现「恢复受管索引标记」：%v", v.Texts())
 		}
-		for _, btn := range []string{"确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
+		for _, btn := range []string{"确认停用（2 个技能，2 处改动）", "确认停用（1 个技能，1 处改动）", "确认停用（0 个技能，0 处改动）", "确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
 			if _, ok := v.AccessNamed(btn); ok {
 				t.Fatalf("全部因权限被拦不应出现确认按钮 %q", btn)
 			}
@@ -866,7 +866,7 @@ func TestBatchS6SealReviewP2ExitIssueDisclosureAndRecovery(t *testing.T) {
 		v.Key(0, ui.KeyEnd) // Disabled
 		v.Key(0, ui.KeyEnter)
 		v.Frame()
-		clickAll(t, v, "预览本次批量调整", "确认批量调整（2 个技能，2 处改动）")
+		clickAll(t, v, "预览本次批量调整", "确认停用（2 个技能，2 处改动）")
 		done := strings.Join(v.Texts(), " ")
 		if !strings.Contains(done, "批量调整已完成：2 个技能，2 处改动 全部生效。") {
 			t.Fatalf("恢复权限后重选停用未成功：%v", v.Texts())
@@ -1056,7 +1056,7 @@ func TestBatchS6UnchangedReasonAndMixedDisabledBatch(t *testing.T) {
 			}
 		}
 
-		clickAll(t, v, "确认批量调整（1 个技能，1 处改动）")
+		clickAll(t, v, "确认停用（1 个技能，1 处改动）")
 		done := strings.Join(v.Texts(), " ")
 		if !strings.Contains(done, "批量调整已完成：1 个技能，1 处改动 全部生效。") {
 			t.Fatalf("确认后结果数量不符：%v", v.Texts())
@@ -1109,7 +1109,7 @@ func TestBatchS6UnchangedReasonAndMixedDisabledBatch(t *testing.T) {
 				t.Fatalf("全批未启用预览不应出现 %q：%v", forbid, v.Texts())
 			}
 		}
-		for _, btn := range []string{"确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
+		for _, btn := range []string{"确认停用（2 个技能，2 处改动）", "确认停用（1 个技能，1 处改动）", "确认停用（0 个技能，0 处改动）", "确认批量调整（2 个技能，2 处改动）", "确认批量调整（1 个技能，1 处改动）", "确认批量调整（0 个技能，0 处改动）"} {
 			if _, ok := v.AccessNamed(btn); ok {
 				t.Fatalf("全批未启用不应出现确认按钮 %q", btn)
 			}

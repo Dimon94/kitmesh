@@ -67,7 +67,7 @@ func directories(m app.SkillReadModel) {
 		inlineExpansion(open, func() {
 			ui.Column().Style(s.Padding(0, 16, 14), s.Gap(8), s.FontSize(13), s.BreakAll(true)).Children(func() {
 				for _, issue := range m.Issues {
-					ui.Text(issue.Path + "　" + issue.Reason).Selectable()
+					ui.Text(issue.Path + "　" + issue.Detail()).Selectable()
 				}
 			})
 		})

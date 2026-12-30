@@ -115,15 +115,15 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 func exitStageSummary(stage app.ExitStage) (string, string) {
 	switch stage {
 	case app.ExitWithdraw:
-		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitCommit:
-		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitReadback:
-		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitComplete:
 		return "已完成", ""
 	default:
-		return "状态待核实", "当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "状态待核实", "当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	}
 }
 
@@ -268,10 +268,22 @@ func exitStopScopeSummary(action app.ExitAction, hosts []p.Host, items []app.Exi
 	return summary
 }
 
+func exitItemPath(item app.ExitItem) string {
+	if item.FailedPath != "" {
+		return item.FailedPath
+	}
+	return item.Path
+}
+
+func exitItemDetail(item app.ExitItem) string {
+	return item.Reason + item.RawErr
+}
+
 func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	type dedupKey struct {
 		path   string
 		reason string
+		rawErr string
 	}
 	var failed []app.ExitItem
 	indexByKey := map[dedupKey]int{}
@@ -279,7 +291,7 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 		if item.Status != app.ExitFailed {
 			continue
 		}
-		k := dedupKey{item.Path, item.Reason}
+		k := dedupKey{exitItemPath(item), item.Reason, item.RawErr}
 		if idx, exists := indexByKey[k]; exists {
 			if failed[idx].Host == "" && item.Host != "" {
 				failed[idx] = item
@@ -292,8 +304,12 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	reasons := make([]string, 0, len(failed)+1)
 	covered := map[string]bool{}
 	for _, item := range failed {
+		path := exitItemPath(item)
+		itemDetail := exitItemDetail(item)
 		addStructuredIssueCovered(covered, item.Path, item.Reason)
-		detail := strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "：")
+		addStructuredIssueCovered(covered, item.Path, itemDetail)
+		addStructuredIssueCovered(covered, path, itemDetail)
+		detail := strings.Join(nonEmpty(exitItemTitle(item), path, itemDetail), "：")
 		if strings.TrimSpace(detail) != "" {
 			covered[detail] = true
 			reasons = append(reasons, detail)
@@ -516,9 +532,9 @@ func renderExitPreviewItems(items []app.ExitItem) {
 			ui.Row().Style(line, s.Padding(6, 8), s.Radius(6), s.Background(inset()), s.Wrap(true)).Children(func() {
 				ui.Text(exitPreviewStatusLabel(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), item.Path), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
-					if item.Reason != "" {
-						ui.Text(item.Reason).Style(muted, s.BreakAll(true))
+					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), exitItemPath(item)), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
+					if detail := exitItemDetail(item); detail != "" {
+						ui.Text(detail).Style(muted, s.BreakAll(true))
 					}
 				})
 			})
@@ -530,11 +546,16 @@ func showExitReportCard(rep *app.ExposureOutcomeReport) bool {
 	if rep == nil || rep.Exit == nil {
 		return false
 	}
-	return rep.Exit.Stage != app.ExitComplete || rep.Err != nil || rep.Rechecked
+	return rep.Exit.Stage != app.ExitComplete || rep.Err != nil || rep.UnlistedErr != nil || rep.Rechecked
 }
 
-func exitReportCard(a *app.App) {
-	dismissed := ui.NewSignal[*app.ExposureOutcomeReport](nil)
+func exitReportCard(a *app.App, window *windowState) {
+	var dismissed *ui.Signal[*app.ExposureOutcomeReport]
+	if window != nil && window.batch != nil {
+		dismissed = window.batch.dismissedExitReport
+	} else {
+		dismissed = ui.NewSignal[*app.ExposureOutcomeReport](nil)
+	}
 	ui.Show(func() bool {
 		rep := a.Model().ExposureReport
 		return showExitReportCard(rep) && dismissed.Get() != rep
@@ -641,12 +662,12 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 					}
 				})
 			}
-			if rep.Err != nil {
-				readable(rep.Err.Error())
+			for _, msg := range errorEntries(rep.UnlistedErr) {
+				ui.Text(msg).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg)).Selectable()
 			}
 
-			if er.MayRecreate || er.RemovalAuthorizationMayPersist {
-				riskTitle, riskBody := exitRiskCopy(er.Stage, er.MayRecreate, er.RemovalAuthorizationMayPersist)
+			if er.MayRecreate || er.RemovalAuthorizationMayPersist || er.RegistryUnknown {
+				riskTitle, riskBody := exitRiskCopy(er.Stage, er.RegistryUnknown, er.MayRecreate, er.RemovalAuthorizationMayPersist)
 				exitCallout(riskTitle, riskBody, true)
 			}
 
@@ -700,12 +721,12 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 									ui.Row().Style(line, s.Gap(8), s.Wrap(true)).Children(func() {
 										ui.Text(exitItemTitle(item)).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-										if item.Path != "" {
-											ui.Text(item.Path).Style(muted, s.BreakAll(true)).Selectable()
+										if path := exitItemPath(item); path != "" {
+											ui.Text(path).Style(muted, s.BreakAll(true)).Selectable()
 										}
 									})
-									if item.Reason != "" {
-										ui.Text(item.Reason).Style(muted, s.BreakAll(true)).Selectable()
+									if detail := exitItemDetail(item); detail != "" {
+										ui.Text(detail).Style(muted, s.BreakAll(true)).Selectable()
 									}
 								})
 								exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
@@ -720,7 +741,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		exitFactRow("保留内容", "原文件与上述标注为「保留」或「未执行」的入口均保持现状；上次确认已作废。", false, false)
 		exitFactRow("下一步", "处理上述异常后点「重新检查」核实磁盘与记录，之后按最新状态重新选择。", false, false)
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
-			ui.Text("只读检查，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
+			ui.Text("重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
 			if dismiss != nil {
 				ui.Button("关闭").Key("dismiss-exit-report").Style(s.Radius(7)).OnClick(dismiss)
 			}
@@ -731,7 +752,16 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 	})
 }
 
-func exitRiskCopy(stage app.ExitStage, mayRecreate, removalAuth bool) (string, string) {
+func exitRiskCopy(stage app.ExitStage, registryUnknown, mayRecreate, removalAuth bool) (string, string) {
+	if registryUnknown {
+		title := "登记状态未知 · 请重新读取后核对"
+		body := "管理记录保存结果未知，请重新读取后核对；若旧登记仍在，后续执行更新或再次确认改档时可能重新生成入口。"
+		if removalAuth {
+			title = "请注意两项风险：登记状态未知，旧移除授权仍可能生效"
+			body += "旧移除授权尚未结束，仍可能触发移除。"
+		}
+		return title, body
+	}
 	recreateReason := func() string {
 		switch stage {
 		case app.ExitWithdraw:

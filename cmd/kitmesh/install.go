@@ -239,7 +239,7 @@ func installResults(a *app.App, result *app.InstallResult) {
 					part("个人规则", "个人规则已核实", t.RulePath, r.Rule)
 				}
 				for _, problem := range r.Issues {
-					readable(problem.Path + "　" + problem.Reason)
+					readable(problem.Path + "　" + problem.Detail())
 				}
 				if !app.Installed(r) {
 					ui.Button("处理后重新预览原目标").Key("retry:" + t.Path).Style(disabledButton()).Disabled(func() bool { return a.Model().Loading }).OnClick(func() { a.RetryInstall(i) })

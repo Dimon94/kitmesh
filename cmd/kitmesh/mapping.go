@@ -133,7 +133,7 @@ func mappingRecords(a *app.App, m app.SkillReadModel, finish func(error)) {
 		if m.Outcome != p.Complete || m.Projects.Outcome != p.Complete {
 			for _, issues := range [][]p.Issue{m.Issues, m.Projects.Issues} {
 				for _, issue := range issues {
-					ui.Text(issue.Path + "　" + issue.Reason).Style(muted).Selectable()
+					ui.Text(issue.Path + "　" + issue.Detail()).Style(muted).Selectable()
 				}
 			}
 		}

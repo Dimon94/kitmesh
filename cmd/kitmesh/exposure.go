@@ -36,6 +36,7 @@ type targetOutcome struct {
 	err               string
 	outcome           *app.ExposureTargetOutcome
 	claimSaved        bool
+	registryUnknown   bool
 	compact           bool
 	releaseSummary    string
 	sharedReadable    bool
@@ -148,8 +149,10 @@ func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
 		details = append(details, text)
 	}
 	for _, iss := range o.Readback.Issues {
-		add(strings.Join(nonEmpty(iss.Path, iss.Reason), "："))
+		detail := iss.Detail()
+		add(strings.Join(nonEmpty(iss.Path, detail), "："))
 		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
+		addStructuredIssueCovered(covered, iss.Path, detail)
 	}
 	details = appendUniqueErrorEntries(details, o.Err, covered)
 	if len(details) == 0 {
@@ -362,7 +365,10 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 				redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
 				redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
 				badge := "未完成"
-				if o.claimSaved {
+				switch {
+				case o.registryUnknown:
+					badge = "登记状态未知"
+				case o.claimSaved:
 					badge = "已登记、未生效"
 				}
 				ui.Row().Style(line, s.Padding(6, 9, 6, left), s.Gap(8)).Children(func() {
@@ -794,11 +800,13 @@ func exposureDialog(a *app.App) editExposure {
 		for _, o := range report.Outcomes {
 			errMsg := ""
 			claimSavedErr := false
+			registryUnknownErr := false
 			var outcomePtr *app.ExposureTargetOutcome
 			if o.Err != nil || len(o.Readback.Issues) > 0 {
 				copied := o
 				outcomePtr = &copied
-				if report.Exit == nil && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
+				registryUnknownErr = o.Readback.RegistryUnknown
+				if report.Exit == nil && !registryUnknownErr && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 					claimSavedErr = true
 					errMsg = o.Name + " · " + hostNames([]p.Host{o.Host}) + "：" + claimSavedFailureDetail(o)
 				} else {
@@ -818,6 +826,7 @@ func exposureDialog(a *app.App) editExposure {
 				err:               errMsg,
 				outcome:           outcomePtr,
 				claimSaved:        claimSavedErr,
+				registryUnknown:   registryUnknownErr,
 				sharedReadable:    o.SharedReadable,
 				ruleApplied:       o.RuleApplied,
 				unverified:        o.Unverified,

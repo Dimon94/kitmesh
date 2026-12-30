@@ -20,8 +20,8 @@ func projectUsage(u readmodel.ProjectUse) (source, expected, actual string) {
 	actual = levelNames[u.Level]
 	if u.Level == p.Unselected {
 		actual = "未知"
-		if u.Gap.Reason != "" {
-			actual += "（" + u.Gap.Reason + "）"
+		if detail := u.Gap.Detail(); detail != "" {
+			actual += "（" + detail + "）"
 		}
 	}
 	return source, expected, actual

@@ -83,7 +83,7 @@ func indexHost(h p.IndexHealth) {
 					prefix = "CLI 索引不可用。"
 				}
 			}
-			ui.Text(prefix + issue.Reason).Role(ui.RoleAlert).Selectable()
+			ui.Text(prefix + issue.Detail()).Role(ui.RoleAlert).Selectable()
 		}
 		if h.SuggestCLI {
 			ui.Text("已超过 50 条，建议使用 CLI Top-5。")

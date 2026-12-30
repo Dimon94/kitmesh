@@ -165,7 +165,7 @@ func renderTargetIssues(t p.InstallTarget) {
 		if iss == nil {
 			return
 		}
-		text := strings.Join(nonEmpty(iss.Path, iss.Reason), "：")
+		text := strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")
 		if text == "" || seen[text] {
 			return
 		}
@@ -176,7 +176,7 @@ func renderTargetIssues(t p.InstallTarget) {
 	renderAlert(t.Work.IndexIssue)
 	if iss := t.Work.RuleIssue; iss != nil {
 		if isPreservedRuleNotice(t) {
-			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Reason), "：")).Style(muted, s.BreakAll(true)).Selectable()
+			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")).Style(muted, s.BreakAll(true)).Selectable()
 		} else {
 			renderAlert(iss)
 		}
@@ -193,12 +193,13 @@ func confirmErrLines(c *app.ExposureConfirm) []string {
 	covered := map[string]bool{}
 	for _, sk := range c.Impact.Skipped {
 		addStructuredIssueCovered(covered, sk.Path, sk.Reason)
+		addStructuredIssueCovered(covered, sk.Path, sk.Detail())
 	}
 	return appendUniqueErrorEntries(nil, c.Err, covered)
 }
 
 func skipSummaryLine(skip p.Skip) string {
-	reason := skip.Reason
+	reason := skip.Detail()
 	if reason == "" && skip.Unchanged {
 		reason = "无需变化"
 	}
@@ -336,7 +337,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 					if c.ExternalConflict != nil {
 						ui.Column().Style(s.Gap(6)).Children(func() {
 							ui.Text("已有外部目录 · 保留原目录不覆盖，请先处理冲突。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger))
-							readable(c.ExternalConflict.Reason)
+							readable(c.ExternalConflict.Detail())
 							ui.Row().Style(line).Children(func() {
 								ui.Button("查看冲突处理").Key("inspect-conflict:" + string(r.RowID)).OnClick(func() {
 									a.InspectSkill(r.Row, p.SurfaceScope{Host: c.ConflictHost})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"strings"
 
@@ -59,25 +60,54 @@ func buildFailureCopyText(d failureCardData) string {
 }
 
 func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect func()) failureCardData {
-	claimSaved := o.Level != p.Disabled && o.ClaimSaved && o.Err != nil
-	statusLabel := "未完成"
-	chips := ""
-	if claimSaved {
-		statusLabel = "已登记、未生效"
-		chips = "登记：" + levelNames[o.Level] +
-			" · 宿主实际读取：未确认 · 入口 " + verificationText(o.Readback.Entry) +
-			" · 索引 " + verificationText(o.Readback.Index) +
-			" · 规则 " + verificationText(o.Readback.Rule)
+	registryUnknown := o.Readback.RegistryUnknown
+	claimSaved := !registryUnknown && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil
+	hostReadUnconfirmed := claimSaved
+	for _, iss := range o.Readback.Issues {
+		if iss.HostReadUnconfirmed {
+			hostReadUnconfirmed = true
+			break
+		}
 	}
 
-	var paths []string
-	var reasons []string
+	statusLabel := "未完成"
+	var chipParts []string
+	switch {
+	case registryUnknown:
+		statusLabel = "登记状态未知"
+		chipParts = append(chipParts, "登记状态：未知（请重新读取后核对）")
+		if hostReadUnconfirmed {
+			chipParts = append(chipParts, "宿主实际读取：未确认")
+		}
+	case claimSaved:
+		statusLabel = "已登记、未生效"
+		chipParts = append(chipParts,
+			"登记："+levelNames[o.Level],
+			"宿主实际读取：未确认",
+			"入口 "+verificationText(o.Readback.Entry),
+			"索引 "+verificationText(o.Readback.Index),
+			"规则 "+verificationText(o.Readback.Rule),
+		)
+	default:
+		if hostReadUnconfirmed {
+			chipParts = append(chipParts, "宿主实际读取：未确认")
+		}
+	}
+	chips := strings.Join(chipParts, " · ")
+
+	var paths, rawErrors, reasons []string
 	covered := map[string]bool{}
 	addPath := func(path string) {
 		if strings.TrimSpace(path) == "" || slices.Contains(paths, path) {
 			return
 		}
 		paths = append(paths, path)
+	}
+	addRaw := func(raw string) {
+		if strings.TrimSpace(raw) == "" || slices.Contains(rawErrors, raw) {
+			return
+		}
+		rawErrors = append(rawErrors, raw)
 	}
 	addReason := func(text string) {
 		if strings.TrimSpace(text) == "" || covered[text] {
@@ -89,7 +119,9 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 	for _, iss := range o.Readback.Issues {
 		addPath(iss.Path)
 		addReason(iss.Reason)
+		addRaw(iss.RawErr)
 		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
+		addStructuredIssueCovered(covered, iss.Path, iss.Detail())
 	}
 	reasons = appendUniqueErrorEntries(reasons, o.Err, covered)
 	if len(paths) == 0 {
@@ -109,6 +141,7 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 		chips:       chips,
 		reason:      joinDetailSections(reasons...),
 		paths:       paths,
+		rawErrors:   rawErrors,
 		completed:   uniqueNonEmpty(o.Readback.EntryCompleted),
 		pending:     uniqueNonEmpty(o.Readback.EntryPending),
 		copyKey:     copyKey,
@@ -117,15 +150,24 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 }
 
 func failureCardFromExitItem(item app.ExitItem, copyKey string, inspect func()) failureCardData {
-	var paths []string
-	if strings.TrimSpace(item.Path) != "" {
+	var paths, rawErrors []string
+	if strings.TrimSpace(item.FailedPath) != "" {
+		if strings.TrimSpace(item.Path) != "" && item.FailedPath != item.Path && !strings.HasPrefix(item.FailedPath, item.Path+string(os.PathSeparator)) {
+			paths = append(paths, item.Path)
+		}
+		paths = append(paths, item.FailedPath)
+	} else if strings.TrimSpace(item.Path) != "" {
 		paths = append(paths, item.Path)
+	}
+	if strings.TrimSpace(item.RawErr) != "" {
+		rawErrors = append(rawErrors, item.RawErr)
 	}
 	return failureCardData{
 		statusLabel: "失败",
 		subject:     exitItemTitle(item),
 		reason:      item.Reason,
 		paths:       paths,
+		rawErrors:   rawErrors,
 		copyKey:     copyKey,
 		inspect:     inspect,
 	}

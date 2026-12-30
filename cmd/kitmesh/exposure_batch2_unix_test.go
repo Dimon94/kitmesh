@@ -224,9 +224,11 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 		if err := a2.ConfirmExposurePlan(oldID); err != nil {
 			t.Fatal(err)
 		}
-		// 重新检查后获得新凭据并成功仅改专属入口。
+		// 重新检查先发布检查结果并恢复按钮，不等待后台会话统计完成；随后确认并排空主线程回调队列。
 		clickAll(t, v2, "重新检查", "确认（仅改专属）")
-		(<-posted)()
+		for len(a2.Model().PendingExposure) > 0 {
+			(<-posted)()
+		}
 		v2.Advance(time.Second)
 		if !has2("alpha · Codex 已改为仅手动（仅改专属入口，共享入口仍可读）。") {
 			t.Fatalf("异步重查重选后未成功：%v", v2.Texts())

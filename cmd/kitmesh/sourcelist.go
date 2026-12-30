@@ -420,7 +420,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 	ui.DynamicOn(window.filter.Get, func(tab int) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
 			exitPreviewCard(a, edit)
-			exitReportCard(a)
+			exitReportCard(a, window)
 			batchOutcomeBanner(a, window)
 			renderUnverifiedReportBanner(a)
 			ui.Show(func() bool {

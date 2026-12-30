@@ -90,14 +90,14 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 				t.Fatalf("%s 未生成含「已完成：」的完整失败详情：%q", mode, detail)
 			}
 			t.Logf("%s full detail: %s", mode, detail)
-			for _, bad := range []string{"。；", "；；", "。。", "denied宿主实际读取档位未确认"} {
+			for _, bad := range []string{"。；", "；；", "。。", "denied宿主实际读取档位未确认", "（宿主实际读取档位未确认）"} {
 				if strings.Contains(detail, bad) {
-					t.Fatalf("%s 失败详情出现非法标点拼接或粘连 %q：%q", mode, bad, detail)
+					t.Fatalf("%s 失败详情出现非法标点拼接、粘连或重复未确认 %q：%q", mode, bad, detail)
 				}
 			}
 			for _, want := range []string{
 				"宿主实际读取：未确认",
-				"（宿主实际读取档位未确认）",
+				"原文：",
 				"已完成：",
 				"未执行：",
 				"请核对权限后重新选择。",

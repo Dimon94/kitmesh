@@ -27,9 +27,10 @@ type batchState struct {
 	currentOrigin    *ui.Signal[string]
 	previewItems     *ui.Signal[[]p.Selection]
 	scopeInvalidated *ui.Signal[bool]
-	lastReport       *ui.Signal[string]
-	dismissedReport  *ui.Signal[*app.ExposureOutcomeReport]
-	confirmedBlocked map[string]map[batchTargetKey]bool
+	lastReport          *ui.Signal[string]
+	dismissedReport     *ui.Signal[*app.ExposureOutcomeReport]
+	dismissedExitReport *ui.Signal[*app.ExposureOutcomeReport]
+	confirmedBlocked    map[string]map[batchTargetKey]bool
 	selected         *ui.Signal[map[p.SkillID]bool]
 	hosts            *ui.Signal[map[p.Host]p.ExposureLevel]
 	overrides        *ui.Signal[map[p.SkillID]map[p.Host]p.ExposureLevel]
@@ -42,9 +43,10 @@ func newBatchState() *batchState {
 		currentOrigin:    ui.NewSignal(""),
 		previewItems:     ui.NewSignalFunc([]p.Selection(nil), nil),
 		scopeInvalidated: ui.NewSignal(false),
-		lastReport:       ui.NewSignal(""),
-		dismissedReport:  ui.NewSignal[*app.ExposureOutcomeReport](nil),
-		confirmedBlocked: map[string]map[batchTargetKey]bool{},
+		lastReport:          ui.NewSignal(""),
+		dismissedReport:     ui.NewSignal[*app.ExposureOutcomeReport](nil),
+		dismissedExitReport: ui.NewSignal[*app.ExposureOutcomeReport](nil),
+		confirmedBlocked:    map[string]map[batchTargetKey]bool{},
 		selected:         ui.NewSignalFunc(map[p.SkillID]bool{}, nil),
 		hosts:            ui.NewSignalFunc(map[p.Host]p.ExposureLevel{}, nil),
 		overrides:        ui.NewSignalFunc(map[p.SkillID]map[p.Host]p.ExposureLevel{}, nil),
@@ -81,8 +83,12 @@ func (b *batchState) showingReport(rep *app.ExposureOutcomeReport) bool {
 	return allowed != "" && rep.Origin == allowed && b.dismissedReport.Get() != rep
 }
 
+func (b *batchState) showingExitReport(rep *app.ExposureOutcomeReport) bool {
+	return b != nil && showExitReportCard(rep) && b.dismissedExitReport.Get() != rep
+}
+
 func (b *batchState) showingReportFor(rep *app.ExposureOutcomeReport, origin string) bool {
-	return origin != "" && b.showingReport(rep) && rep.Origin == origin
+	return origin != "" && (b.showingReport(rep) || b.showingExitReport(rep)) && rep.Origin == origin
 }
 
 func isBatchOrigin(origin string) bool {
@@ -256,7 +262,7 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 			}
 			blockedSet := state.batch.blockedForOrigin(rep.Origin)
 			skills := map[p.SkillID]bool{}
-			okCount, failCount, claimSavedCount := 0, 0, 0
+			okCount, failCount, claimSavedCount, unknownCount := 0, 0, 0, 0
 			hasPartialFiles := false
 			var failed, preBlocked []app.ExposureTargetOutcome
 			for _, o := range rep.Outcomes {
@@ -268,7 +274,9 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 				if o.Err != nil || len(o.Readback.Issues) > 0 {
 					failCount++
 					failed = append(failed, o)
-					if o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
+					if o.Readback.RegistryUnknown {
+						unknownCount++
+					} else if o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 						claimSavedCount++
 					}
 					if len(o.Readback.EntryCompleted) > 0 {
@@ -293,19 +301,25 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8)).Children(func() {
 				ui.Row().Style(line, s.Wrap(true), s.Gap(8)).Children(func() {
 					switch {
-					case (failCount > 0 || (rep.Err != nil && len(preBlocked) == 0)) && okCount == 0:
+					case (failCount > 0 || (rep.UnlistedErr != nil && len(preBlocked) == 0)) && okCount == 0:
 						ui.Text(fmt.Sprintf("批量调整未生效（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 						exitBadge(fmt.Sprintf("成功 0 处 · 失败 %d 处", failCount), redFg, redBg, redBd)
 						switch {
-						case claimSavedCount > 0 && claimSavedCount == failCount:
+						case claimSavedCount > 0 && claimSavedCount == failCount && unknownCount == 0:
 							exitBadge("登记已保存", amberFg, amberBg, amberBd)
 						case claimSavedCount > 0:
 							exitBadge(fmt.Sprintf("登记已保存 %d/%d 处", claimSavedCount, failCount), amberFg, amberBg, amberBd)
+						}
+						if unknownCount > 0 {
+							exitBadge(fmt.Sprintf("登记状态未知 %d 处", unknownCount), amberFg, amberBg, amberBd)
 						}
 					case failCount > 0:
 						ui.Text(fmt.Sprintf("批量调整部分完成（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 						exitBadge(fmt.Sprintf("成功 %d 处", okCount), okFg, okBg, okBd)
 						exitBadge(fmt.Sprintf("失败 %d 处", failCount), redFg, redBg, redBd)
+						if unknownCount > 0 {
+							exitBadge(fmt.Sprintf("登记状态未知 %d 处", unknownCount), amberFg, amberBg, amberBd)
+						}
 					case len(preBlocked) > 0:
 						msg := fmt.Sprintf("批量调整已执行（%s）：成功 %d 处；另有 %d 处需先处理，未改动。", countLabel, okCount, len(preBlocked))
 						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold))
@@ -320,6 +334,8 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 					var subParts []string
 					if okCount == 0 {
 						switch {
+						case unknownCount > 0 && claimSavedCount == 0:
+							subParts = append(subParts, "登记保存状态未知，请重新读取后核对当前设置。")
 						case claimSavedCount > 0 && hasPartialFiles:
 							subParts = append(subParts, "已保存目标档位登记，部分文件已更新但入口未能完成生效。")
 						case claimSavedCount > 0:
@@ -329,6 +345,9 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 						default:
 							subParts = append(subParts, fmt.Sprintf("%d 处改动失败，请按各项提示分别处理后重新选择。", failCount))
 						}
+						if unknownCount > 0 && claimSavedCount > 0 {
+							subParts = append(subParts, fmt.Sprintf("另有 %d 处登记状态未知，请重新读取后核对。", unknownCount))
+						}
 					} else {
 						subParts = append(subParts, fmt.Sprintf("成功 %d 处，失败 %d 处；请按下方失败项提示处理后重新选择。", okCount, failCount))
 					}
@@ -336,6 +355,9 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 						subParts = append(subParts, fmt.Sprintf("另有 %d 处需先处理，未改动。", len(preBlocked)))
 					}
 					ui.Text(strings.Join(subParts, " ")).Style(s.FontSize(12), muted)
+				}
+				for _, msg := range errorEntries(rep.UnlistedErr) {
+					ui.Text(msg).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg)).Selectable()
 				}
 				for i, o := range failed {
 					out := o
@@ -743,10 +765,11 @@ func summarizeBatchConfirm(m app.SkillReadModel, c *app.ExposureConfirm) batchSu
 				entry.hosts = append(entry.hosts, sk.Host)
 			}
 		}
-		if sk.Reason != "" && !slices.Contains(entry.reasons, sk.Reason) {
-			entry.reasons = append(entry.reasons, sk.Reason)
+		detail := sk.Detail()
+		if detail != "" && !slices.Contains(entry.reasons, detail) {
+			entry.reasons = append(entry.reasons, detail)
 		}
-		entry.addReasonGroup(sk.Host, "", sk.Reason)
+		entry.addReasonGroup(sk.Host, "", detail)
 	}
 	for _, sk := range c.Impact.Skipped {
 		if sk.Unchanged {
@@ -781,10 +804,11 @@ func summarizeBatchConfirm(m app.SkillReadModel, c *app.ExposureConfirm) batchSu
 		if sk.Path != "" && !slices.Contains(entry.paths, sk.Path) {
 			entry.paths = append(entry.paths, sk.Path)
 		}
-		if sk.Reason != "" && !slices.Contains(entry.reasons, sk.Reason) {
-			entry.reasons = append(entry.reasons, sk.Reason)
+		detail := sk.Detail()
+		if detail != "" && !slices.Contains(entry.reasons, detail) {
+			entry.reasons = append(entry.reasons, detail)
 		}
-		entry.addReasonGroup(sk.Host, sk.Path, sk.Reason)
+		entry.addReasonGroup(sk.Host, sk.Path, detail)
 	}
 	for _, sk := range out.skipped {
 		if !targetSkills[selectedIDByDir[sk.dir]] {

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -332,6 +334,278 @@ func TestBatch4SignalWarningRemovedDismissAndConsecutiveBatches(t *testing.T) {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("第二批部分失败缺少 %q：%s", want, joined)
 			}
+		}
+	})
+}
+
+func TestBatch4Step2BackendFieldsAndNoDuplicate(t *testing.T) {
+	t.Run("真实退出_专属入口撤回失败且双宿主共用另一入口均保留_计数列表与复制一致", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "pi")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		a := installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Pi: p.Direct})
+
+		// 创建由 Codex 和 Pi 共同读取的共享入口 ~/.agents/skills/alpha
+		shared := filepath.Join(l.Home, ".agents", "skills", "alpha")
+		if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(alphaDir, shared); err != nil {
+			t.Fatal(err)
+		}
+		a.Rescan()
+
+		piEntryDir := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "更多 alpha", "全部停用")
+		if err := os.Chmod(piEntryDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(piEntryDir, 0o755) })
+		clickAll(t, v, "确认停用")
+		_ = os.Chmod(piEntryDir, 0o755)
+
+		rep := a.Model().ExposureReport
+		if rep == nil || rep.Exit == nil {
+			t.Fatalf("缺少退出报告：%+v", rep)
+		}
+		var failedItems, sharedPreserved []app.ExitItem
+		totalPreserved := 0
+		for _, item := range rep.Exit.Items {
+			if item.Status == app.ExitFailed {
+				failedItems = append(failedItems, item)
+			}
+			if item.Status == app.ExitPreserved {
+				totalPreserved++
+				if item.Path == shared {
+					sharedPreserved = append(sharedPreserved, item)
+				}
+			}
+		}
+		if len(failedItems) != 1 || failedItems[0].Host != p.Pi {
+			t.Fatalf("预期仅 Pi 专属入口失败 1 项：%+v", failedItems)
+		}
+		if failedItems[0].FailedPath == "" || !strings.HasPrefix(failedItems[0].FailedPath, piEntryDir) {
+			t.Fatalf("失败项缺少具体 FailedPath：%+v", failedItems[0])
+		}
+		hasCodex, hasPi := false, false
+		for _, item := range sharedPreserved {
+			if item.Host == p.Codex {
+				hasCodex = true
+			}
+			if item.Host == p.Pi {
+				hasPi = true
+			}
+		}
+		if len(sharedPreserved) < 2 || !hasCodex || !hasPi {
+			t.Fatalf("共用入口至少应包含 Codex 与 Pi 各自一条保留，实际=%d：%+v", len(sharedPreserved), sharedPreserved)
+		}
+
+		joined := strings.Join(v.Texts(), "\n")
+		// 1. 失败计数为 1，保留计数与条目数一致，具体失败文件与原文显示，且无顶部重复 rep.Err
+		if !strings.Contains(joined, "失败 1") || !strings.Contains(joined, "失败（1）") {
+			t.Fatalf("摘要或分组失败计数应为 1：%s", joined)
+		}
+		wantPreservedSummary := fmt.Sprintf("保留 %d", totalPreserved)
+		wantPreservedGroup := fmt.Sprintf("保留（%d）", totalPreserved)
+		if !strings.Contains(joined, wantPreservedSummary) || !strings.Contains(joined, wantPreservedGroup) {
+			t.Fatalf("摘要或分组保留计数应为 %d：%s", totalPreserved, joined)
+		}
+		if got := strings.Count(joined, failedItems[0].Reason); got != 1 {
+			t.Fatalf("同一失败原因应只完整显示 1 次（不再重复顶部 rep.Err），实际=%d：%s", got, joined)
+		}
+		if !strings.Contains(joined, failedItems[0].FailedPath) {
+			t.Fatalf("未展示具体失败文件路径 %q：%s", failedItems[0].FailedPath, joined)
+		}
+		if failedItems[0].RawErr != "" && !strings.Contains(joined, failedItems[0].RawErr) {
+			t.Fatalf("未展示系统原文 %q：%s", failedItems[0].RawErr, joined)
+		}
+		// 2. 共用入口的每个宿主各显示一行「保留」
+		if got := strings.Count(joined, shared); got != len(sharedPreserved) {
+			t.Fatalf("共用入口应按宿主各显示一行保留（预期 %d 次，实际 %d 次）：%s", len(sharedPreserved), got, joined)
+		}
+		// 3. 复制详情包含对象、状态、原因、路径与原文
+		clickAll(t, v, "复制详情")
+		clip := v.Clipboard()
+		for _, want := range []string{"Pi · 入口", "失败", failedItems[0].Reason, "路径：" + failedItems[0].FailedPath} {
+			if !strings.Contains(clip, want) {
+				t.Fatalf("复制详情缺少 %q：clip=%q", want, clip)
+			}
+		}
+		if failedItems[0].RawErr != "" && !strings.Contains(clip, "原文："+failedItems[0].RawErr) {
+			t.Fatalf("复制详情缺少原文：clip=%q", clip)
+		}
+	})
+
+	t.Run("同一入口两条失败均成卡_无对应项UnlistedErr单独显示且不重复repErr", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		orig := p.CanonicalPath(filepath.Join(l.Home, "kit", "alpha"))
+		entryDir := filepath.Join(l.Home, ".codex", "skills", "alpha")
+		file1 := filepath.Join(entryDir, "agents", "openai.yaml")
+		file2 := filepath.Join(entryDir, ".kitmesh-managed.json")
+		rep := &app.ExposureOutcomeReport{
+			Origin:      "alpha:stop-host",
+			Err:         errors.New("这份顶层汇总 Err 不应再渲染"),
+			UnlistedErr: errors.New("撤回未完成。请重新检查后选择。"),
+			Exit: &app.ExitReport{
+				Disclosure: app.ExitDisclosure{Action: app.ExitStopHost, Original: orig, Hosts: []p.Host{p.Codex}},
+				Stage:      app.ExitWithdraw,
+				Items: []app.ExitItem{
+					{Status: app.ExitFailed, Kind: app.ExitEntry, Host: p.Codex, Dir: orig, Path: entryDir, FailedPath: file1, Reason: "第一处文件撤回失败。", RawErr: "remove openai.yaml: permission denied"},
+					{Status: app.ExitFailed, Kind: app.ExitEntry, Host: p.Codex, Dir: orig, Path: entryDir, FailedPath: file2, Reason: "第二处归属标记撤回失败。", RawErr: "remove marker: permission denied"},
+				},
+			},
+		}
+		v := ui.NewTester(func() { renderExitReport(a, rep, func() {}) }, 860, 640)
+		defer v.Close()
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{
+			"失败（2）",
+			file1, "第一处文件撤回失败。", "remove openai.yaml: permission denied",
+			file2, "第二处归属标记撤回失败。", "remove marker: permission denied",
+			"撤回未完成。请重新检查后选择。",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("同一入口双失败或 UnlistedErr 缺少 %q：%s", want, joined)
+			}
+		}
+		if strings.Contains(joined, "这份顶层汇总 Err 不应再渲染") {
+			t.Fatalf("不应再显示顶层 rep.Err：%s", joined)
+		}
+	})
+
+	t.Run("登记状态未知优先判定_批量部分已存与未知分列且退出风险不误写写入失败", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		orig := p.CanonicalPath(filepath.Join(l.Home, "kit", "alpha"))
+
+		// 1. 退出报告 RegistryUnknown=true：不得写「写入失败，仍保留原启用设置」
+		exitRep := &app.ExposureOutcomeReport{
+			Origin: "alpha:stop-all",
+			Exit: &app.ExitReport{
+				Disclosure:      app.ExitDisclosure{Action: app.ExitStopAll, Original: orig, Hosts: []p.Host{p.Codex}},
+				Stage:           app.ExitCommit,
+				RegistryUnknown: true,
+				MayRecreate:     true,
+				Items: []app.ExitItem{
+					{Status: app.ExitFailed, Kind: app.ExitRegistry, Path: filepath.Join(l.ConfigDir, "com.dimon.kitmesh/registry.json"), Reason: "登记保存结果未确认。"},
+				},
+			},
+		}
+		vExit := ui.NewTester(func() { renderExitReport(a, exitRep, func() {}) }, 860, 640)
+		defer vExit.Close()
+		exitJoined := strings.Join(vExit.Texts(), "\n")
+		if !strings.Contains(exitJoined, "登记状态未知") {
+			t.Fatalf("RegistryUnknown 时缺少「登记状态未知」：%s", exitJoined)
+		}
+		if strings.Contains(exitJoined, "仍保留原启用设置") {
+			t.Fatalf("RegistryUnknown 时不应断言「仍保留原启用设置」：%s", exitJoined)
+		}
+
+		// 2. 批量 0 成功：1 项已保存登记 + 1 项登记状态未知（未知不计入已保存）
+		oSaved := app.ExposureTargetOutcome{
+			ID:         p.SkillID{Source: "/tmp/alpha"},
+			Dir:        "/tmp/alpha",
+			Name:       "alpha",
+			Host:       p.Codex,
+			Level:      p.Direct,
+			ClaimSaved: true,
+			Err:        errors.New("publish failed"),
+			Readback: p.Readback{
+				Entry:  p.VerificationFailed,
+				Issues: []p.Issue{{Path: "/tmp/alpha/SKILL.md", Reason: "无法撤回文件。请核对权限后重新选择。", RawErr: "permission denied", HostReadUnconfirmed: true}},
+			},
+		}
+		oUnknown := app.ExposureTargetOutcome{
+			ID:         p.SkillID{Source: "/tmp/beta"},
+			Dir:        "/tmp/beta",
+			Name:       "beta",
+			Host:       p.Codex,
+			Level:      p.Direct,
+			ClaimSaved: true, // RegistryUnknown 优先，不得计入已保存
+			Err:        errors.New("durability unconfirmed"),
+			Readback: p.Readback{
+				RegistryUnknown: true,
+				Issues:          []p.Issue{{Path: "/tmp/registry.json", Reason: "登记持久化未确认。请重新读取后核对。"}},
+			},
+		}
+		cardSaved := failureCardFromOutcome(oSaved, "c1", nil)
+		cardUnknown := failureCardFromOutcome(oUnknown, "c2", nil)
+		if cardSaved.statusLabel != "已登记、未生效" || len(cardSaved.rawErrors) != 1 || cardSaved.rawErrors[0] != "permission denied" {
+			t.Fatalf("Saved 卡片字段异常：%+v", cardSaved)
+		}
+		if strings.Contains(cardSaved.reason, "宿主实际读取档位未确认") {
+			t.Fatalf("有状态行的卡片 Reason 不应重复「宿主实际读取档位未确认」：%q", cardSaved.reason)
+		}
+		if cardUnknown.statusLabel != "登记状态未知" {
+			t.Fatalf("RegistryUnknown 应优先于 ClaimSaved 显示「登记状态未知」：%+v", cardUnknown)
+		}
+
+		// 3. 验证纯文本详情（阻断列表/复制原值）保留 RawErr 含末尾空白，不截断
+		rawWithSpace := "open /tmp/x: permission denied \t"
+		cardCopy := buildFailureCopyText(failureCardData{
+			subject:     "alpha · Codex",
+			statusLabel: "已登记、未生效",
+			reason:      "无法撤回文件。",
+			paths:       []string{"/tmp/x"},
+			rawErrors:   []string{rawWithSpace},
+		})
+		if !strings.Contains(cardCopy, "原文："+rawWithSpace) {
+			t.Fatalf("复制详情丢失 RawErr 末尾空白：%q", cardCopy)
+		}
+		blocked := exitBlockedReasons(&app.ExposureConfirm{
+			Exit: &app.ExitDisclosure{
+				Items: []app.ExitItem{{
+					Status:     app.ExitFailed,
+					Kind:       app.ExitEntry,
+					Host:       p.Codex,
+					Path:       "/tmp/entry",
+					FailedPath: "/tmp/entry/agents/openai.yaml",
+					Reason:     "无法核实入口。",
+					RawErr:     rawWithSpace,
+				}},
+			},
+		})
+		if len(blocked) != 1 || !strings.Contains(blocked[0], "/tmp/entry/agents/openai.yaml") || !strings.Contains(blocked[0], rawWithSpace) {
+			t.Fatalf("退出阻断原因未保留 FailedPath 或 RawErr：%q", blocked)
+		}
+	})
+
+	t.Run("真实登记保存权限不足_卡片路径行与复制内容均含完整registry路径", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		regDir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+		regPath := filepath.Join(regDir, "registry.json")
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "更多 alpha", "全部停用")
+		if err := os.Chmod(regDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(regDir, 0o755) })
+		clickAll(t, v, "确认停用")
+		_ = os.Chmod(regDir, 0o755)
+
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{"路径", regPath, "原文"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("登记保存失败卡片缺少 %q：%s", want, joined)
+			}
+		}
+		clickAll(t, v, "复制详情")
+		clip := v.Clipboard()
+		if !strings.Contains(clip, "路径："+regPath) || !strings.Contains(clip, "原文：") {
+			t.Fatalf("登记保存失败复制详情缺少完整 registry 路径或原文：clip=%q", clip)
 		}
 	})
 }

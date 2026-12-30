@@ -138,7 +138,7 @@ func publishEntryStep(stageDir string, step entryStep, existed bool, validate fu
 		}
 		if step.file == nil {
 			if err := os.Remove(step.path); err != nil {
-				return blocked(step.path, "无法撤回文件。请核对权限后重新选择。"+err.Error())
+				return issueError{Path: step.path, Reason: "无法撤回文件。请核对权限后重新选择。", RawErr: err.Error()}
 			}
 			return nil
 		}
@@ -176,7 +176,7 @@ func publishEntryStep(stageDir string, step entryStep, existed bool, validate fu
 		err = os.Rename(stage, step.path)
 	}
 	if err != nil {
-		return blocked(step.path, "无法发布文件。请核对技能根和目标权限与卷位置后重选。"+err.Error())
+		return issueError{Path: step.path, Reason: "无法发布文件。请核对技能根和目标权限与卷位置后重选。", RawErr: err.Error()}
 	}
 	return nil
 }

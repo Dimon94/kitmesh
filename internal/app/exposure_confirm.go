@@ -133,6 +133,7 @@ type ExposureOutcomeReport struct {
 	Rechecked      bool
 	RecheckSummary []string
 	Err            error
+	UnlistedErr    error
 	withdrew       bool
 }
 
@@ -637,7 +638,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		var report *ExposureOutcomeReport
 		var stale *ExposureConfirm
 		if prevErr != nil {
-			report = &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Err: prevErr}
+			report = &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Err: prevErr, UnlistedErr: prevErr}
 		} else {
 			var nextChain []codexTransition
 			var nextPiChain []piTransition
@@ -658,6 +659,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 			a.readExitResult(&plan, report, scan)
 		} else if report != nil && scan.Blocked != nil {
 			report.Err = errors.Join(report.Err, scan.Blocked)
+			report.UnlistedErr = scan.Blocked
 		}
 		usage := a.loadAfterExposure(plan.Impact.Operation, report, records, &scan)
 
@@ -1115,6 +1117,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 			appliedOutcomes[i].RegistryPath = regPath
 			appliedOutcomes[i].Unverified = true
 			appliedOutcomes[i].Err = err
+			appliedOutcomes[i].Readback.RegistryUnknown = registry.CommitStateUnknown(err)
 		}
 		report.Outcomes = appliedOutcomes
 		return report, nil, nil, nil
@@ -1309,7 +1312,7 @@ func targetHasSharedReader(t p.InstallTarget) bool {
 func readbackError(r p.Readback) error {
 	var failures []error
 	for _, issue := range r.Issues {
-		failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Reason))
+		failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Detail()))
 	}
 	if len(r.Issues) == 0 && !Installed(r) {
 		failures = append(failures, fmt.Errorf("%s 未能核实宿主入口。请重新扫描。", r.Target.Path))

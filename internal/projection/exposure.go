@@ -592,6 +592,7 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 			hosts = append(hosts, t.Claim.Host)
 		}
 		if unstable != nil {
+			r.RegistryUnknown = true
 			fail(&r, &r.Entry, t.Path, fmt.Errorf("登记状态未知。请重新读取后核对。%w", unstable))
 			results[i] = r
 			continue
@@ -777,7 +778,7 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, upd
 
 func publicationFailure(path string, err error) error {
 	problem := issue(path, err)
-	problem.Reason += "（宿主实际读取档位未确认）"
+	problem.HostReadUnconfirmed = true
 	return issueError(problem)
 }
 

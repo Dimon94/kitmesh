@@ -36,7 +36,7 @@ var (
 
 type issueError p.Issue
 
-func (e issueError) Error() string { return e.Path + "：" + e.Reason }
+func (e issueError) Error() string { return e.Path + "：" + p.Issue(e).Detail() }
 
 func blocked(path, reason string) error { return issueError{Path: path, Reason: reason} }
 
@@ -49,7 +49,7 @@ func issue(path string, err error) p.Issue {
 	if errors.As(err, &disk) {
 		path = disk.Path
 	}
-	return p.Issue{Path: path, Reason: "无法处理此位置。请检查文件类型与权限，恢复后重新确认。" + err.Error()}
+	return p.Issue{Path: path, Reason: "无法处理此位置。请检查文件类型与权限，恢复后重新确认。", RawErr: err.Error()}
 }
 
 func choice(claim p.Claim, original p.Original, root p.CanonicalPath, slug string, profile p.Profile, mode string) p.InstallTarget {

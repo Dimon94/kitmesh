@@ -532,7 +532,7 @@ func TestSharedPublicationFailureSeparatesHostStatus(t *testing.T) {
 			results := r.projector.Reconcile(approved, r.records)
 			if len(results) != 1 || results[0].Entry != p.VerificationFailed ||
 				!slices.ContainsFunc(results[0].Issues, func(iss p.Issue) bool {
-					return iss.Path == body && strings.HasSuffix(iss.Reason, "permission denied（宿主实际读取档位未确认）")
+					return iss.Path == body && strings.HasSuffix(iss.RawErr, "permission denied") && iss.HostReadUnconfirmed && !strings.Contains(iss.Reason, "permission denied")
 				}) {
 				t.Fatalf("入口发布错误缺少分隔：%+v", results)
 			}

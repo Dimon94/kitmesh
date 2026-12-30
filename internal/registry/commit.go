@@ -291,8 +291,33 @@ type CommitError struct {
 func (e *CommitError) Error() string { return e.Err.Error() }
 func (e *CommitError) Unwrap() error { return e.Err }
 
+type errorDetail struct {
+	reason string
+	cause  error
+}
+
+func (e errorDetail) Error() string { return e.reason + e.cause.Error() }
+func (e errorDetail) Unwrap() error { return e.cause }
+
+func ErrorDetails(err error) (reason, rawErr string) {
+	var detail errorDetail
+	if errors.As(err, &detail) {
+		return detail.reason, detail.cause.Error()
+	}
+	var load *LoadError
+	if errors.As(err, &load) && load.Err != nil {
+		return load.Error(), load.Err.Error()
+	}
+	return err.Error(), ""
+}
+
+func CommitStateUnknown(err error) bool {
+	var commit *CommitError
+	return errors.As(err, &commit) && (commit.Reason == DurabilityUnconfirmed || commit.Reason == ExternallyModified)
+}
+
 func (r *Registry) writeError(err error) error {
-	return &CommitError{WriteFailed, fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)}
+	return &CommitError{WriteFailed, errorDetail{fmt.Sprintf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。", r.path), err}}
 }
 
 func (r *Registry) noChange() error {
@@ -315,7 +340,7 @@ func (r *Registry) checkCurrent() error {
 	current, _, err := r.read()
 	if err != nil {
 		r.loaded = false
-		return fmt.Errorf("无法核对登记 %s。请检查文件和链接后重新读取。%w", r.path, err)
+		return errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err}
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
 		r.loaded = false
@@ -358,7 +383,7 @@ func (r *Registry) save(data []byte) error {
 	if err != nil {
 		if replaced {
 			r.loaded = false
-			return &CommitError{DurabilityUnconfirmed, fmt.Errorf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。%w", r.path, err)}
+			return &CommitError{DurabilityUnconfirmed, errorDetail{fmt.Sprintf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。", r.path), err}}
 		}
 		return r.writeError(err)
 	}

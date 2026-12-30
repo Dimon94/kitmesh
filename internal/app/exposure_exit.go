@@ -56,13 +56,15 @@ const (
 
 // ExitItem 每个读者各占一项。宿主为空的项属于原件或登记。
 type ExitItem struct {
-	Status    ExitStatus
-	Kind      ExitItemKind
-	Path      string
-	Reason    string
-	Host      p.Host
-	Workspace p.CanonicalPath
-	Dir       p.CanonicalPath
+	Status     ExitStatus
+	Kind       ExitItemKind
+	Path       string
+	FailedPath string
+	Reason     string
+	RawErr     string
+	Host       p.Host
+	Workspace  p.CanonicalPath
+	Dir        p.CanonicalPath
 }
 
 type ExitDisclosure struct {
@@ -77,6 +79,7 @@ type ExitDisclosure struct {
 type ExitReport struct {
 	Disclosure                     ExitDisclosure
 	Stage                          ExitStage
+	RegistryUnknown                bool
 	Items                          []ExitItem
 	MayRecreate                    bool
 	RemovalAuthorizationMayPersist bool

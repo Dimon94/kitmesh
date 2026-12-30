@@ -41,8 +41,18 @@ type RootReport struct {
 }
 
 type Issue struct {
-	Path   string
-	Reason string
+	Path                string
+	Reason              string
+	RawErr              string
+	HostReadUnconfirmed bool
+}
+
+func (i Issue) Detail() string {
+	detail := i.Reason + i.RawErr
+	if i.HostReadUnconfirmed {
+		detail += "（宿主实际读取档位未确认）"
+	}
+	return detail
 }
 
 // FileID 只比较物理对象。不同路径的硬链接可以共用一个 FileID。

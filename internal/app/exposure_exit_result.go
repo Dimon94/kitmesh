@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,42 +18,7 @@ func (a *App) withdrawExit(plan *ExposureConfirm) *ExposureOutcomeReport {
 	w := a.projector().WithdrawReviewed(scope, plan.Exit.RecordOnly)
 	exit := &ExitReport{Disclosure: *plan.Exit, Stage: ExitWithdraw, Items: slices.Clone(plan.Exit.Items), managed: plan.exitManaged}
 	report := &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Exit: exit}
-	separator := string(filepath.Separator)
-	for i := range exit.Items {
-		item := &exit.Items[i]
-		if item.Status == ExitPreserved || item.Kind == ExitOriginal || item.Kind == ExitRegistry {
-			continue
-		}
-		if slices.Contains(w.Removed, item.Path) {
-			item.Status = ExitRemoved
-			continue
-		}
-		if slices.Contains(w.Missing, item.Path) {
-			item.Status = ExitMissing
-		}
-		for _, f := range w.Failed {
-			if item.Path == f.Path || strings.HasPrefix(f.Path, item.Path+separator) {
-				item.Status, item.Reason = ExitFailed, f.Reason
-				break
-			}
-		}
-	}
-	for _, f := range w.Failed {
-		if !slices.ContainsFunc(exit.Items, func(item ExitItem) bool {
-			return item.Status == ExitFailed && (item.Path == f.Path || strings.HasPrefix(f.Path, item.Path+separator))
-		}) {
-			host := a.exitHost(f.Path)
-			kind := exitIssueKind(f.Path)
-			if f.Path == registryFilePath(a.locations) {
-				kind = ExitRegistry
-			}
-			exit.Items = append(exit.Items, ExitItem{Status: ExitFailed, Kind: kind, Host: host, Path: f.Path, Reason: f.Reason, Dir: plan.Exit.Original})
-		}
-		report.Err = errors.Join(report.Err, fmt.Errorf("%s：%s", f.Path, f.Reason))
-	}
-	if len(w.NotRun) != 0 && report.Err == nil {
-		report.Err = errors.New("撤回未完成。请重新检查后选择。")
-	}
+	a.recordExitWithdrawal(report, w)
 	if report.Err == nil {
 		exit.Stage = ExitCommit
 		change := registry.FinishExit(scope, w)
@@ -77,6 +43,55 @@ func (a *App) withdrawExit(plan *ExposureConfirm) *ExposureOutcomeReport {
 	return report
 }
 
+func (a *App) recordExitWithdrawal(report *ExposureOutcomeReport, w p.Withdrawal) {
+	exit := report.Exit
+	separator := string(filepath.Separator)
+	matched := make([]bool, len(w.Failed))
+	var items []ExitItem
+	for _, item := range exit.Items {
+		if item.Status == ExitPreserved || item.Kind == ExitOriginal || item.Kind == ExitRegistry {
+			items = append(items, item)
+			continue
+		}
+		if slices.Contains(w.Removed, item.Path) {
+			item.Status = ExitRemoved
+			items = append(items, item)
+			continue
+		}
+		if slices.Contains(w.Missing, item.Path) {
+			item.Status = ExitMissing
+		}
+		found := false
+		for i, f := range w.Failed {
+			if !matched[i] && (item.Path == f.Path || strings.HasPrefix(f.Path, item.Path+separator)) {
+				failure := item
+				failure.Status, failure.FailedPath, failure.Reason, failure.RawErr = ExitFailed, f.Path, f.Reason, f.RawErr
+				items = append(items, failure)
+				matched[i], found = true, true
+			}
+		}
+		if !found {
+			items = append(items, item)
+		}
+	}
+	for i, f := range w.Failed {
+		if !matched[i] {
+			kind := exitIssueKind(f.Path)
+			if f.Path == registryFilePath(a.locations) {
+				kind = ExitRegistry
+			}
+			items = append(items, ExitItem{Status: ExitFailed, Kind: kind, Host: a.exitHost(f.Path),
+				Path: f.Path, FailedPath: f.Path, Reason: f.Reason, RawErr: f.RawErr, Dir: exit.Disclosure.Original})
+		}
+		report.Err = errors.Join(report.Err, fmt.Errorf("%s：%s", f.Path, f.Detail()))
+	}
+	exit.Items = items
+	if len(w.NotRun) != 0 && report.Err == nil {
+		report.UnlistedErr = errors.New("撤回未完成。请重新检查后选择。")
+		report.Err = report.UnlistedErr
+	}
+}
+
 func (a *App) exitHost(path string) p.Host {
 	for _, route := range hostprofile.Routes(a.locations.Home) {
 		if path == route.RulePath || path == route.Root || strings.HasPrefix(path, route.Root+string(filepath.Separator)) {
@@ -88,13 +103,20 @@ func (a *App) exitHost(path string) p.Host {
 
 func (a *App) failExitRegistry(report *ExposureOutcomeReport, err error) {
 	report.Err = errors.Join(report.Err, err)
+	report.Exit.RegistryUnknown = report.Exit.Stage == ExitReadback || registry.CommitStateUnknown(err)
 	for i := range report.Exit.Items {
 		item := &report.Exit.Items[i]
 		if item.Kind == ExitRegistry {
-			item.Status, item.Reason = ExitFailed, err.Error()
+			item.Status = ExitFailed
+			item.Reason, item.RawErr = registry.ErrorDetails(err)
+			var disk *os.PathError
+			if errors.As(err, &disk) {
+				item.FailedPath = disk.Path
+			}
 			return
 		}
 	}
+	report.UnlistedErr = errors.Join(report.UnlistedErr, err)
 }
 
 func (a *App) readExitResult(plan *ExposureConfirm, report *ExposureOutcomeReport, scan Scan) {
@@ -118,7 +140,7 @@ func (a *App) readExitResult(plan *ExposureConfirm, report *ExposureOutcomeRepor
 	}
 	if scan.Blocked == nil {
 		for _, item := range a.exitDiskReadback(exit.Disclosure, exit.managed, scan) {
-			report.Err = errors.Join(report.Err, fmt.Errorf("%s：%s", item.Path, item.Reason))
+			report.Err = errors.Join(report.Err, fmt.Errorf("%s：%s", item.Path, item.Reason+item.RawErr))
 			exit.Items = append(exit.Items, item)
 		}
 	}
@@ -156,18 +178,18 @@ func (a *App) exitDiskReadback(d ExitDisclosure, m p.ManagedSkill, scan Scan) []
 		if d.Action != ExitRelease && !slices.Contains(d.Hosts, residue.Host) {
 			continue
 		}
-		add := func(kind ExitItemKind, path, reason string) {
+		add := func(kind ExitItemKind, path, reason, raw string) {
 			if path != "" {
-				failures = append(failures, ExitItem{Kind: kind, Status: ExitFailed, Host: residue.Host, Path: path, Reason: reason, Dir: d.Original})
+				failures = append(failures, ExitItem{Kind: kind, Status: ExitFailed, Host: residue.Host, Path: path, FailedPath: path, Reason: reason, RawErr: raw, Dir: d.Original})
 			}
 		}
-		add(ExitEntry, residue.Entry, "重新核对时仍有宿主入口。请检查该位置。")
-		add(ExitRule, residue.Rule, "重新核对时仍有独占指引。请检查规则文件。")
+		add(ExitEntry, residue.Entry, "重新核对时仍有宿主入口。请检查该位置。", "")
+		add(ExitRule, residue.Rule, "重新核对时仍有独占指引。请检查规则文件。", "")
 		for _, r := range residue.Rows {
-			add(ExitIndex, r.File, fmt.Sprintf("重新核对时第 %d 行仍指向该技能。请检查索引。", r.Row))
+			add(ExitIndex, r.File, fmt.Sprintf("重新核对时第 %d 行仍指向该技能。请检查索引。", r.Row), "")
 		}
 		for _, g := range residue.Gaps {
-			add(exitIssueKind(g.Path), g.Path, g.Reason)
+			add(exitIssueKind(g.Path), g.Path, g.Reason, g.RawErr)
 		}
 	}
 	return failures
@@ -203,7 +225,7 @@ func (a *App) recheckExit(report *ExposureOutcomeReport, scan Scan) {
 		report.RecheckSummary = append(report.RecheckSummary, err.Error())
 	}
 	for _, item := range a.exitDiskReadback(d, exit.managed, scan) {
-		report.RecheckSummary = append(report.RecheckSummary, fmt.Sprintf("%s：%s", item.Path, item.Reason))
+		report.RecheckSummary = append(report.RecheckSummary, fmt.Sprintf("%s：%s", item.Path, item.Reason+item.RawErr))
 	}
 	if len(report.RecheckSummary) == 0 {
 		report.RecheckSummary = []string{"已读取登记和宿主位置，退出结果一致。"}

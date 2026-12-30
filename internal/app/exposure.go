@@ -239,7 +239,9 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 				r.Entry = p.VerificationFailed
 				r.Issues = w.Failed
 				if len(r.Issues) == 0 {
-					r.Issues = []p.Issue{{Path: registryFilePath(a.locations), Reason: err.Error()}}
+					reason, raw := registry.ErrorDetails(err)
+					r.Issues = []p.Issue{{Path: registryFilePath(a.locations), Reason: reason, RawErr: raw}}
+					r.RegistryUnknown = registry.CommitStateUnknown(err)
 				}
 			}
 			results[positions[t.Path]] = r
@@ -308,14 +310,14 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 }
 
 func (a *App) claimSaveFailure(r p.Readback, err error) p.Readback {
-	reason := err.Error()
-	var commit *registry.CommitError
-	if errors.As(err, &commit) && (commit.Reason == registry.DurabilityUnconfirmed || commit.Reason == registry.ExternallyModified) {
+	reason, raw := registry.ErrorDetails(err)
+	r.RegistryUnknown = registry.CommitStateUnknown(err)
+	if r.RegistryUnknown {
 		reason = "登记状态未知。请重新读取后核对。" + reason
 	} else if r.Index == p.Verified {
 		reason = "旧索引行已撤回，新档位未保存。请重新读取并选择。" + reason
 	}
-	r.Issues = append(r.Issues, p.Issue{Path: registryFilePath(a.locations), Reason: reason})
+	r.Issues = append(r.Issues, p.Issue{Path: registryFilePath(a.locations), Reason: reason, RawErr: raw})
 	return r
 }
 
@@ -407,7 +409,7 @@ func exposureErrors(results []p.Readback) error {
 	var failures []error
 	for _, r := range results {
 		for _, issue := range r.Issues {
-			failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Reason))
+			failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Detail()))
 		}
 		if len(r.Issues) == 0 && !Installed(r) {
 			failures = append(failures, fmt.Errorf("%s 未能核实宿主入口。请重新扫描。", r.Target.Path))

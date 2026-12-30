@@ -248,16 +248,16 @@ func TestS6PublicationStopsOnAgentsDriftBeforePolicyRemoval(t *testing.T) {
 func TestPublicationFailurePreservesReasonAndSeparatesHostStatus(t *testing.T) {
 	const path = "/synthetic/skills/one/agents/openai.yaml"
 	for _, tc := range []struct {
-		name, reason string
+		name, reason, raw string
 	}{
-		{"无句末标点", "permission denied"},
-		{"保留末尾空白", "permission denied  \t\n"},
-		{"已有句末标点", "文件字节已变化。"},
+		{"无句末标点", "发布失败。请恢复权限。", "permission denied"},
+		{"保留末尾空白", "发布失败。请恢复权限。", "permission denied  \t\n"},
+		{"已有句末标点", "文件字节已变化。", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := issue("", publicationFailure("/synthetic/fallback", blocked(path, tc.reason)))
-			want := p.Issue{Path: path, Reason: tc.reason + "（宿主实际读取档位未确认）"}
-			if got != want {
+			got := issue("", publicationFailure("/synthetic/fallback", issueError{Path: path, Reason: tc.reason, RawErr: tc.raw}))
+			want := p.Issue{Path: path, Reason: tc.reason, RawErr: tc.raw, HostReadUnconfirmed: true}
+			if got != want || got.Detail() != tc.reason+tc.raw+"（宿主实际读取档位未确认）" {
 				t.Fatalf("发布错误详情为 %q %q，预期 %q %q", got.Path, got.Reason, want.Path, want.Reason)
 			}
 		})

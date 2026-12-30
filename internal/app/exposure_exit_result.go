@@ -63,7 +63,7 @@ func (a *App) recordExitWithdrawal(report *ExposureOutcomeReport, w p.Withdrawal
 		}
 		found := false
 		for i, f := range w.Failed {
-			if !matched[i] && (item.Path == f.Path || strings.HasPrefix(f.Path, item.Path+separator)) {
+			if item.Path == f.Path || strings.HasPrefix(f.Path, item.Path+separator) {
 				failure := item
 				failure.Status, failure.FailedPath, failure.Reason, failure.RawErr = ExitFailed, f.Path, f.Reason, f.RawErr
 				items = append(items, failure)

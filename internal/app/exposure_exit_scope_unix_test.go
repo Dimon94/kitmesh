@@ -247,7 +247,7 @@ func TestBatch3ReleasePublishesEmptyUsageAfterReadback(t *testing.T) {
 			}
 			stoppedBytes := readFile(t, path)
 			startup("after-stop", stopped.At.Add(time.Nanosecond))
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			a = app.Open(l)
 			if !bytes.Equal(stoppedBytes, readFile(t, path)) {
 				t.Fatal("全停后重复刷新或重开改变了历史")
@@ -330,7 +330,7 @@ func TestS26StopHostVerifiesWithdrawnArtifacts(t *testing.T) {
 			default:
 				testkit.Write(t, filepath.Join(target.Path, "SKILL.md"), skill("alpha"))
 			}
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			if !bytes.Equal(before, readFile(t, historyPath)) {
 				t.Fatal("入口有残留、规则未撤或目录读不清时误记为已核实停用")
 			}

@@ -135,6 +135,7 @@ type ExposureOutcomeReport struct {
 	Err            error
 	UnlistedErr    error
 	withdrew       bool
+	project        bool
 }
 
 // MagpieManaged 判定个人目录是否来自 Magpie 旧库或受其关联记录管理。
@@ -661,6 +662,9 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 			report.Err = errors.Join(report.Err, scan.Blocked)
 			report.UnlistedErr = scan.Blocked
 		}
+		if report != nil {
+			report.project = plan.Impact.Operation == p.ProjectLevel
+		}
 		usage := a.loadAfterExposure(plan.Impact.Operation, report, records, &scan)
 
 		publish := func() {
@@ -1112,11 +1116,13 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	if _, err := a.registry.Commit(registry.SetProjectExposure(claims)); err != nil && err != registry.ErrNoChange {
 		report.Err = projectFailure(claims, err)
 		regPath := registryFilePath(a.locations)
+		reason, raw := registry.ErrorDetails(err)
 		for i := range appliedOutcomes {
 			appliedOutcomes[i].RegistryPending = true
 			appliedOutcomes[i].RegistryPath = regPath
 			appliedOutcomes[i].Unverified = true
 			appliedOutcomes[i].Err = err
+			appliedOutcomes[i].Readback.Issues = append(appliedOutcomes[i].Readback.Issues, p.Issue{Path: regPath, Reason: reason, RawErr: raw})
 			appliedOutcomes[i].Readback.RegistryUnknown = registry.CommitStateUnknown(err)
 		}
 		report.Outcomes = appliedOutcomes
@@ -1144,7 +1150,9 @@ func (a *App) RecheckExposure() {
 	if m.ExposurePreview != nil {
 		project = m.ExposurePreview.Impact.Operation == p.ProjectLevel
 	} else if m.ExposureReport != nil {
-		project = slices.ContainsFunc(m.ExposureReport.Outcomes, func(o ExposureTargetOutcome) bool { return o.Workspace != "" })
+		project = m.ExposureReport.project || slices.ContainsFunc(m.ExposureReport.Outcomes, func(o ExposureTargetOutcome) bool { return o.Workspace != "" })
+	} else if m.Exposure != nil {
+		project = m.Exposure.Impact.Operation == p.ProjectLevel
 	}
 	async := project && a.post != nil
 	if async {
@@ -1188,6 +1196,12 @@ func (a *App) RecheckExposure() {
 			}
 			current.retainUpdates(scan, view)
 			current.Scan, current.CheckView = scan, view
+			publishCheck := func() {
+				a.publish(current)
+				if !project {
+					a.refreshRecheckedLoad(scan.Blocked != nil)
+				}
+			}
 			if current.ExposurePreview != nil {
 				prev := *current.ExposurePreview
 				prev.Stale, prev.StaleReason, prev.StaleReaders, prev.ID = false, "", nil, 0
@@ -1202,7 +1216,7 @@ func (a *App) RecheckExposure() {
 					current.ExposurePreview = a.reviewExit(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
 				} else {
 					current.ExposurePreview = nil
-					a.publish(current)
+					publishCheck()
 					switch {
 					case prev.Kind == ExposureChangeConfirm && prev.Impact.Operation != p.ProjectLevel:
 						a.PreviewExposurePlan(prev.Origin, prev.Items)
@@ -1216,7 +1230,7 @@ func (a *App) RecheckExposure() {
 				}
 			}
 			current.ExposureReport = latest
-			a.publish(current)
+			publishCheck()
 		}
 		if async {
 			a.post(publish)
@@ -1235,7 +1249,7 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 	if o.Workspace != "" {
 		use, found := scan.ProjectUse(o.Workspace, o.Dir, o.Host)
 		if !found || use.Level == p.Unselected {
-			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Reason, "未找到该项目入口"))
+			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Detail(), "未找到该项目入口"))
 		}
 		if use.Level == o.Level && use.Expected() == o.Level {
 			return fmt.Sprintf("%s · %s 磁盘设置与本机记录均已为「%s」，无需重复执行。", o.Name, o.Host, o.Level)
@@ -1268,7 +1282,7 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 		return fmt.Sprintf("%s · %s 入口、索引与记录均已核实一致，无需重复执行。", o.Name, o.Host)
 	}
 	if len(rb.Issues) > 0 {
-		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, o.Host, rb.Issues[0].Path, rb.Issues[0].Reason)
+		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, o.Host, rb.Issues[0].Path, rb.Issues[0].Detail())
 	}
 	return fmt.Sprintf("%s · %s 入口或记录缺失/未核实（%s）；请按当前实际状态重新选择。", o.Name, o.Host, o.Target.Path)
 }

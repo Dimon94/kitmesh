@@ -20,7 +20,10 @@ func TestExitWithdrawalReportsEachFailureAtSameEntry(t *testing.T) {
 	first, second := filepath.Join(entry, "SKILL.md"), filepath.Join(entry, "agents", "openai.yaml")
 	const raw = "permission denied \t\n"
 	report := &ExposureOutcomeReport{Exit: &ExitReport{
-		Items: []ExitItem{{Kind: ExitEntry, Host: p.Codex, Status: ExitNotRun, Path: entry}},
+		Items: []ExitItem{
+			{Kind: ExitEntry, Host: p.Codex, Status: ExitNotRun, Path: entry},
+			{Kind: ExitEntry, Host: p.Pi, Status: ExitNotRun, Path: entry},
+		},
 	}}
 	a.recordExitWithdrawal(report, p.Withdrawal{Failed: []p.Issue{
 		{Path: first, Reason: "无法处理此位置。请恢复读取权限。", RawErr: raw},
@@ -29,6 +32,10 @@ func TestExitWithdrawalReportsEachFailureAtSameEntry(t *testing.T) {
 	want := []ExitItem{
 		{Kind: ExitEntry, Host: p.Codex, Status: ExitFailed, Path: entry, FailedPath: first, Reason: "无法处理此位置。请恢复读取权限。", RawErr: raw},
 		{Kind: ExitEntry, Host: p.Codex, Status: ExitFailed, Path: entry, FailedPath: second, Reason: "个人规则已变化。请重新确认。"},
+	}
+	for _, item := range slices.Clone(want) {
+		item.Host = p.Pi
+		want = append(want, item)
 	}
 	if !slices.Equal(report.Exit.Items, want) || report.Err == nil || !strings.Contains(report.Err.Error(), raw) || report.UnlistedErr != nil {
 		t.Fatalf("两条已结构化失败应分别定位并保留原文：%+v %v", report.Exit.Items, report.Err)

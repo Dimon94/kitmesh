@@ -288,8 +288,7 @@ type loadUpdate struct {
 	err     error
 }
 
-func (a *App) RefreshLoadReport() {
-	blocked := a.model.Peek().Blocked != nil
+func (a *App) refreshRecheckedLoad(blocked bool) {
 	run := func() {
 		u := a.readLoadHistory(a.loadContext, nil, nil, blocked)
 		if !a.loadCurrent(u) {

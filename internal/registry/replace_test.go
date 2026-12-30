@@ -94,3 +94,40 @@ func TestResetS19WriteFailure(t *testing.T) {
 		t.Fatalf("修复后未按盘面重读 %+v %v", got, err)
 	}
 }
+
+func TestCommitWriteFailureSeparatesPermissionGuidanceAndRawError(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		cause      error
+	}{
+		{"permission", "无法保存登记。请恢复配置目录写入权限后重试。", os.ErrPermission},
+		{"other", "请检查磁盘空间和目录权限后重试。", errors.New("disk full \t\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testkit.New(t)
+			r := New(l)
+			if _, err := r.Load(); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(l.Home, "project")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			root, err := discovery.ProjectRoot(l.Home, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := &os.PathError{Op: "rename", Path: r.path, Err: tc.cause}
+			r.replace = func(string, string) (bool, error) { return false, raw }
+			_, err = r.Commit(AddProject(root))
+			var commit *CommitError
+			if !errors.As(err, &commit) || commit.Reason != WriteFailed || !errors.Is(err, tc.cause) {
+				t.Fatalf("登记失败原因或错误链不符：%v", err)
+			}
+			reason, original := ErrorDetails(err)
+			if !strings.Contains(reason, tc.want) || original != raw.Error() || !strings.Contains(err.Error(), original) {
+				t.Fatalf("登记文案或系统原文不符：%q %q", reason, original)
+			}
+		})
+	}
+}

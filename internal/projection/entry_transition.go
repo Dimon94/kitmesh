@@ -120,7 +120,7 @@ func entryDirectory(path string) (p.FileID, error) {
 	}
 	id, err := discovery.DirectoryID(path)
 	if err != nil {
-		return "", blocked(path, "无法核实入口的物理目录。请重新检查后重选。"+err.Error())
+		return "", issueError{Path: path, Reason: "无法核实入口的物理目录。请重新检查后重选。", RawErr: err.Error()}
 	}
 	return id, nil
 }

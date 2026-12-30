@@ -22,7 +22,7 @@ func (s *Projection) indexWithdrawal(t p.InstallTarget, disk indexDisk) (p.Index
 	}
 	id, err := discovery.DirectoryID(t.IndexPath)
 	if err != nil {
-		return plan, blocked(t.IndexPath, err.Error())
+		return plan, issueError{Path: t.IndexPath, Reason: "无法核实索引目录。请重新检查后确认。", RawErr: err.Error()}
 	}
 	plan.Directory = id
 	var parts []string

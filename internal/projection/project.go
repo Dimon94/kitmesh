@@ -473,7 +473,8 @@ func (s *Projection) applyCodex(targets []p.InstallTarget, expected *CodexConfig
 	for _, t := range targets {
 		file := filepath.Join(t.Path, "SKILL.md")
 		if gap := levels[file].Gap; gap != (p.Issue{}) {
-			return nil, blocked(gap.Path, gap.Reason+"。请核对后重新选择。")
+			gap.Reason += "。请核对后重新选择。"
+			return nil, issueError(gap)
 		}
 		if t.Claim.Level == p.Direct {
 			restore[file] = true

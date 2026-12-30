@@ -973,7 +973,11 @@ func TestBatch2PiDriftAndProjectionRecheck(t *testing.T) {
 			t.Fatalf("Pi 外改拒写后不应写入按需索引：%v", err)
 		}
 		// 首次拒写后只读重查、重选 alpha 并确认：必须保留外部 beta 且不把 beta 顺带写入登记！
+		priorUsage := a.Model().Load
 		a.RecheckExposure()
+		if a.Model().Load != priorUsage {
+			t.Fatal("项目档位重新检查不应刷新个人用法")
+		}
 		c2 := a.PreviewExposurePlan("alpha@pi", []p.Selection{{
 			Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(alphaDir)},
 			Host:     p.Pi,

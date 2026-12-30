@@ -179,7 +179,7 @@ func exitAccessError(err error) error {
 	if !errors.As(err, &disk) || errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return blocked(disk.Path, "无法读取此位置。请恢复访问权限后重新选择。"+err.Error())
+	return issueError{Path: disk.Path, Reason: "无法读取此位置。请恢复访问权限后重新选择。", RawErr: err.Error()}
 }
 
 func previewExitEntry(t p.InstallTarget) ([]string, error) {

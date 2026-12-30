@@ -246,7 +246,7 @@ func scanError(scan p.ScanResult) error {
 		return nil
 	}
 	issue := scan.Issues[0]
-	return fmt.Errorf("%s　%s", issue.Path, issue.Reason)
+	return fmt.Errorf("%s　%s", issue.Path, issue.Detail())
 }
 
 func (v *SourcePreview) collect(ctx context.Context, scan p.ScanResult, checkout *p.Checkout, facts p.Facts, subpath string, row p.RowID) error {

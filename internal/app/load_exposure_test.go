@@ -45,7 +45,7 @@ func TestLoadExposureS25UsesVerifiedPublication(t *testing.T) {
 			at := initial[0].At.Add(time.Minute).UTC().Format(time.RFC3339)
 			testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", "s25.jsonl"),
 				fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", at))
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			initialBytes := readFile(t, historyPath)
 			item := batch2Selection(t, a, skill.ID, original.Path, p.Codex, p.Direct)
 			plan := planScopedIndex(t, a, []p.Selection{item}, 1)
@@ -62,7 +62,7 @@ func TestLoadExposureS25UsesVerifiedPublication(t *testing.T) {
 			}
 			if failure {
 				exposureClaim(t, a, item, p.Direct)
-				a.RefreshLoadReport()
+				a.RecheckExposure()
 				if !bytes.Equal(initialBytes, readFile(t, historyPath)) {
 					t.Error("仅登记的新档位进入了历史")
 				}
@@ -86,8 +86,8 @@ func TestLoadExposureS25UsesVerifiedPublication(t *testing.T) {
 				t.Fatalf("旧启动与当前档位混算：%+v", r)
 			}
 			before := readFile(t, historyPath)
-			a.RefreshLoadReport()
-			a.RefreshLoadReport()
+			a.RecheckExposure()
+			a.RecheckExposure()
 			if !bytes.Equal(before, readFile(t, historyPath)) {
 				t.Fatal("重复刷新追加或改写了已核实用法")
 			}
@@ -107,7 +107,7 @@ func TestLoadExposureS25PreservesHistoryWhenEntryCannotBeVerified(t *testing.T) 
 			}
 			dir := filepath.Join(filepath.Dir(filepath.Dir(table)), "one")
 			body := filepath.Join(dir, "SKILL.md")
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			before := readFile(t, usageHistoryPath(l))
 			exposureClaim(t, a, item, p.Direct)
 			switch change {
@@ -132,7 +132,7 @@ func TestLoadExposureS25PreservesHistoryWhenEntryCannotBeVerified(t *testing.T) 
 				t.Fatal(err)
 			}
 			a.Rescan()
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			if !bytes.Equal(before, readFile(t, usageHistoryPath(l))) {
 				t.Fatal("实物未经核实却写入了新档位")
 			}
@@ -153,7 +153,7 @@ func TestLoadExposureS26ReleaseLastPublishesEmptyUsage(t *testing.T) {
 	before := readFile(t, usageHistoryPath(l))
 	testkit.Write(t, registryPath, "{\"schemaVersion\":99}\n")
 	restricted := app.Open(l)
-	restricted.RefreshLoadReport()
+	restricted.RecheckExposure()
 	if restricted.Model().Blocked == nil || !bytes.Equal(before, readFile(t, usageHistoryPath(l))) {
 		t.Fatal("登记受限时改写了旧用法")
 	}
@@ -170,7 +170,7 @@ func TestLoadExposureS26ReleaseLastPublishesEmptyUsage(t *testing.T) {
 	if len(rows) != 2 || rows[1].Host != p.Codex || len(rows[1].Skills) != 0 || rows[1].IndexTokens != 0 {
 		t.Fatalf("最后一项解除后没有写入真实空用法：%+v", rows)
 	}
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	if got := readUsageHistory(t, history); len(got) != 2 {
 		t.Fatalf("重复刷新追加了空用法：%+v", got)
 	}
@@ -257,7 +257,7 @@ func TestLoadExposureS25SameHostPartialPublication(t *testing.T) {
 			if !bytes.Equal(before, readFile(t, usageHistoryPath(l))) {
 				t.Fatal("beta 的旧档不完整，不能追加整宿主用法")
 			}
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			if !bytes.Equal(before, readFile(t, usageHistoryPath(l))) {
 				t.Fatal("手动刷新不能把无索引行的旧入口当成已核实")
 			}
@@ -272,7 +272,7 @@ func TestLoadExposureS25SameHostPartialPublication(t *testing.T) {
 				t.Fatalf("恢复后应记录两项常驻：%+v", rows)
 			}
 			after := readFile(t, usageHistoryPath(l))
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			if !bytes.Equal(after, readFile(t, usageHistoryPath(l))) {
 				t.Fatal("恢复后的重复刷新追加了记录")
 			}
@@ -305,7 +305,7 @@ func TestLoadExposureS25MissingIndexRowBlocksHostSnapshot(t *testing.T) {
 		!bytes.Equal(oldMarker, readFile(t, filepath.Join(target.Path, ".kitmesh-managed.json"))) {
 		t.Fatal("反例需要 beta 的旧入口完整、仅索引行缺失，且其他索引行仍可读")
 	}
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	if !bytes.Equal(before, readFile(t, usageHistoryPath(l))) {
 		t.Fatal("beta 缺索引行时写入了 alpha 的常驻用法")
 	}
@@ -348,7 +348,7 @@ func TestLoadExposureS25RejectsOrphanRuleAndAllowsSharedRule(t *testing.T) {
 					t.Fatal(err)
 				}
 				testkit.Write(t, rule, string(oldRule))
-				a.RefreshLoadReport()
+				a.RecheckExposure()
 				rows := readUsageHistory(t, loadreport.NewHistory(l))
 				if !shared && len(rows) != 0 || shared && (len(rows) != 1 || len(rows[0].Skills) != 2 || rows[0].IndexTokens == 0) {
 					t.Fatalf("用法未区分孤立与共享指引：%+v", rows)
@@ -464,7 +464,7 @@ func TestLoadExposureS25WithdrawalHistoryWithSharedIndex(t *testing.T) {
 				t.Fatal(err)
 			}
 			testkit.Write(t, table, string(before))
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			if len(readUsageHistory(t, history)) != 0 {
 				t.Fatal("刷新接受了仅手动技能的残留索引行")
 			}

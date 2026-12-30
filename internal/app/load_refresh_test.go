@@ -36,12 +36,12 @@ func TestLoadExposureS25LateRefreshDoesNotReplaceCurrentReport(t *testing.T) {
 		}
 	}
 	wait()()
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	old := wait()
 	stamp := at.Add(time.Minute).UTC().Format(time.RFC3339)
 	testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", "new.jsonl"),
 		fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", stamp))
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	wait()()
 	current := a.Model().Load
 	if current == nil || len(current.Report.Hosts) != 1 || current.Report.Hosts[0].Startups != (p.Count{Known: true, Value: 1}) {
@@ -99,14 +99,14 @@ func TestLoadExposureS25UnavailableRegistryPreservesHistory(t *testing.T) {
 					t.Fatalf("登记无法核实时应零写入，保留原历史：%v", err)
 				}
 			}
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			assertUntouched()
 			app.Open(l)
 			assertUntouched()
 		})
 	}
 	fresh := testkit.New(t)
-	app.Open(fresh).RefreshLoadReport()
+	app.Open(fresh).RecheckExposure()
 	if _, err := os.Stat(usageHistoryPath(fresh)); !os.IsNotExist(err) {
 		t.Fatalf("首次使用应等到登记就绪才写用法：%v", err)
 	}
@@ -121,11 +121,11 @@ func TestLoadExposureS25RecoveryRescanRefreshesHistory(t *testing.T) {
 	if a.Model().Blocked == nil {
 		t.Fatal("合成登记应受限")
 	}
-	testkit.Write(t, path, string(raw))
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	if _, err := os.Stat(usageHistoryPath(l)); !os.IsNotExist(err) || a.Model().Blocked == nil {
-		t.Fatalf("手动刷新绕过了窗口的受限状态：%v", err)
+		t.Fatalf("登记仍受限时重查改动了用法：%v", err)
 	}
+	testkit.Write(t, path, string(raw))
 	a.Rescan()
 	rows := readUsageHistory(t, loadreport.NewHistory(l))
 	if a.Model().Blocked != nil || len(rows) != 1 || len(rows[0].Skills) != 1 || rows[0].Skills[0].Level != p.Indexed {

@@ -368,7 +368,8 @@ func entrances(t p.InstallTarget, name string, profile p.Profile, scan p.ScanRes
 			if inside(root.Path, problem.Path) && (problem.Path == root.Path ||
 				strings.EqualFold(filepath.Base(filepath.Dir(problem.Path)), filepath.Base(t.Path)) ||
 				strings.EqualFold(filepath.Base(problem.Path), filepath.Base(t.Path))) {
-				return nil, blocked(problem.Path, fmt.Sprintf("无法核实 %v 读取的个人入口。%s", root.Hosts, problem.Reason))
+				problem.Reason = fmt.Sprintf("无法核实 %v 读取的个人入口。%s", root.Hosts, problem.Reason)
+				return nil, issueError(problem)
 			}
 		}
 	}

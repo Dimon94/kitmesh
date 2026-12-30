@@ -433,3 +433,50 @@ exec %q "$@"
 		t.Fatal("重查未按实际结果只读核对")
 	}
 }
+
+func TestExitFailurePreservesAllSharedReaders(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要可限制的目录权限")
+	}
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "pi")
+	a, sk, orig := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Pi: p.Direct})
+	shared := filepath.Join(l.Home, ".agents", "skills", "alpha")
+	if err := os.MkdirAll(filepath.Dir(shared), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(string(orig.Path), shared); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	plan := a.PreviewExit("alpha", sk.ID, app.ExitStopAll, "")
+	if plan.ID == 0 || plan.Err != nil {
+		t.Fatalf("预览失败：%+v", plan)
+	}
+	entry := filepath.Join(l.Home, ".codex", "skills", "alpha")
+	body := filepath.Join(entry, "SKILL.md")
+	old := readFile(t, body)
+	reg := batch1RegistryBytes(t, l)
+	chmodPath(t, entry, 0500)
+	t.Cleanup(func() { chmodPath(t, entry, 0755) })
+	if err := a.ConfirmExposurePlan(plan.ID); err == nil {
+		t.Fatal("受限专属入口应撤回失败")
+	}
+	report := a.Model().ExposureReport.Exit
+	if report == nil || report.Stage != app.ExitWithdraw {
+		t.Fatalf("缺少撤回阶段结果：%+v", report)
+	}
+	for _, h := range []p.Host{p.Codex, p.Pi} {
+		exitItem(t, report.Items, app.ExitPreserved, h, shared)
+	}
+	if !slices.ContainsFunc(report.Items, func(i app.ExitItem) bool {
+		return i.Host == p.Codex && i.Status == app.ExitFailed && i.Path == entry &&
+			i.FailedPath == body && strings.Contains(i.Reason, "文件类型与权限") && strings.Contains(i.RawErr, "permission denied")
+	}) {
+		t.Fatalf("专属入口失败没有具体文件和原因：%+v", report.Items)
+	}
+	got, err := os.Readlink(shared)
+	if err != nil || got != string(orig.Path) || !bytes.Equal(old, readFile(t, body)) || !bytes.Equal(reg, batch1RegistryBytes(t, l)) {
+		t.Fatal("撤回失败后磁盘或登记与报告不符")
+	}
+}

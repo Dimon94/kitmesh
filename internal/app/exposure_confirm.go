@@ -881,8 +881,7 @@ func (r *ExposureOutcomeReport) addUnlistedLoadFailure(err error) {
 			return
 		}
 		for _, issue := range outcome.Readback.Issues {
-			if load != nil && issue.Path == load.Path && issue.Reason == reason && issue.RawErr == raw ||
-				outcome.Readback.RegistryUnknown && raw != "" && issue.RawErr == raw {
+			if load != nil && issue.Path == load.Path && issue.Reason == reason && issue.RawErr == raw {
 				return
 			}
 		}

@@ -594,11 +594,14 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 		if unstable != nil {
 			r.RegistryUnknown = true
 			var problem issueError
-			if !errors.As(unstable, &problem) {
-				reason, raw := registry.ErrorDetails(unstable)
-				problem = issueError{Path: t.Path, Reason: reason, RawErr: raw}
+			var load *registry.LoadError
+			if errors.As(unstable, &load) {
+				reason, raw := registry.ErrorDetails(load)
+				problem = issueError{Path: load.Path, Reason: reason, RawErr: raw}
+			} else {
+				problem = issueError(issue(t.Path, unstable))
+				problem.Reason = "登记状态未知。请重新读取后核对。" + problem.Reason
 			}
-			problem.Reason = "登记状态未知。请重新读取后核对。" + problem.Reason
 			fail(&r, &r.Entry, t.Path, problem)
 			results[i] = r
 			continue

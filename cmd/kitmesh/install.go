@@ -189,6 +189,7 @@ func installImpact(plan *app.InstallReview) {
 }
 
 func installResults(a *app.App, result *app.InstallResult) {
+	surfaceDialog(a)
 	title := "已入库"
 	if len(result.Readbacks) > 0 {
 		title = "磁盘安装完成"
@@ -217,7 +218,11 @@ func installResults(a *app.App, result *app.InstallResult) {
 				if app.Installed(r) {
 					state = "已安装"
 				}
-				ui.Text(hostNames([]p.Host{t.Claim.Host}) + "　" + state + "　·　" + levelNames[t.Claim.Level]).Style(s.FontWeight(s.Semibold))
+				row, _ := resolveInspectTarget(ui.Untrack(a.Model), t.Claim.ID, t.Original.Path, "", t.Claim.Host, "")
+				ui.Row().Style(line).Children(func() {
+					ui.Text(hostNames([]p.Host{t.Claim.Host})+"　"+state+"　·　"+levelNames[t.Claim.Level]).Style(s.FontWeight(s.Semibold), s.Grow(1))
+					inspectResultButton(a, "inspect-install:"+string(t.Claim.Host)+":"+string(t.Original.Path), t.Claim.ID, t.Original.Path, "", t.Claim.Host, row.Name)
+				})
 				part := func(label, verified, path string, status p.Verification) {
 					if status == p.NotApplicable {
 						return

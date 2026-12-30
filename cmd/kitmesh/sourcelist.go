@@ -504,7 +504,13 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 
 func (v *listRow) actions(a *app.App, r member) {
 	v.read = func() { a.Read(r.RowID, "") }
-	v.menu = []action{{"查看内容", v.read}, {"使用位置", nil}}
+	v.menu = []action{{"查看内容", v.read}, {"使用位置", func() {
+		host := p.Codex
+		if hosts := a.Model().InstalledHosts; len(hosts) > 0 {
+			host = hosts[0]
+		}
+		a.InspectSkill(r.Row, p.SurfaceScope{Host: host, Workspace: r.Workspace})
+	}}}
 	if r.original != nil {
 		v.menu = append(v.menu, action{title: "移除"})
 	}

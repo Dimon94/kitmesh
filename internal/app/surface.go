@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"time"
@@ -11,11 +12,17 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
 // Inspection 是主窗口的只读核对。它不调和，只列期望、读回与会话证据。
 type Inspection struct {
-	Report readmodel.SurfaceReport
+	Report                  readmodel.SurfaceReport
+	Row                     p.Row
+	Detail                  readmodel.SurfaceDetail
+	Loading, ReadingRequest bool
+	catalog                 p.Catalog
+	HostHints               []string
 	// Antigravity 只在用户选定请求库时读取，绑定观察时的范围、运行形态与索引模式；重查或关闭核对即释放。
 	Antigravity        *projection.AntigravityRequest
 	AntigravityRuntime string
@@ -32,47 +39,98 @@ type LoadView struct {
 
 // InspectSurface 读取当前登记、宿主入口、索引与读者，按范围生成核对。切换范围清空旧会话证据。
 func (a *App) InspectSurface(scope p.SurfaceScope) {
-	m := a.model.Peek()
-	proj := a.projector()
-	// 读者、候选和残留索引按完整宿主路由列出；写资格只决定 Blocked，不让宿主从核对中消失。
-	routes := hostprofile.Routes(a.locations.Home)
-	writable, blocked := hostprofile.InstallOptions(a.locations)
-	for _, route := range routes {
-		listed := func(h p.Host) bool { return h == route.Host }
-		if !slices.ContainsFunc(writable, func(w p.Profile) bool { return listed(w.Host) }) &&
-			!slices.ContainsFunc(blocked, func(b p.BlockedHost) bool { return listed(b.Host) }) {
-			blocked = append(blocked, p.BlockedHost{Host: route.Host, Issue: p.Issue{Path: route.Root, Reason: "未检测到该宿主程序，只读列出预期入口，不可写入。安装宿主后重新核对。"}})
+	a.InspectSkill(p.Row{}, scope)
+}
+
+// InspectSkill 在独立的只读扫描中定位原行。等待期间不发布上一次的路径或证据。
+func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
+	prev := a.model.Peek().Inspection
+	pending := &Inspection{Row: row, Loading: true, Report: readmodel.SurfaceReport{Scope: scope}}
+	a.readInspection(pending, func() *Inspection {
+		m := a.scan(context.Background(), registry.New(a.locations).Load)
+		next := &Inspection{Row: row, catalog: m.Catalog, Report: readmodel.SurfaceReport{Scope: scope}}
+		if m.Blocked != nil {
+			next.Detail.Problem = "登记无法读取。请关闭面板，检查登记后重新扫描。"
+			return next
 		}
-	}
-	facts := readmodel.SurfaceFacts{
-		Records: m.Records, Profiles: routes, Blocked: blocked, At: a.now(),
-		Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]p.Reach{},
-		Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
-	}
-	for _, profile := range routes {
-		facts.Support[profile.Host] = hostprofile.Support(profile, scope)
-		facts.Indexes = append(facts.Indexes, proj.InspectIndex(profile.Host, indexMode(m.Records, profile.Host)))
-		for _, entry := range m.Catalog.Installations {
-			// 个人核对也列项目入口，Readers 将其标为候选；项目核对只列本项目。
-			if scope.Workspace == "" || entry.Workspace == scope.Workspace {
-				facts.Reach[entry.Dir] = append(facts.Reach[entry.Dir], hostprofile.Readers(profile, entry)...)
+		proj := a.projector()
+		// 读者、候选和残留索引按完整宿主路由列出；写资格只决定 Blocked，不让宿主从核对中消失。
+		routes := hostprofile.Routes(a.locations.Home)
+		writable, blocked := hostprofile.InstallOptions(a.locations)
+		for _, route := range routes {
+			listed := func(h p.Host) bool { return h == route.Host }
+			if !slices.ContainsFunc(writable, func(w p.Profile) bool { return listed(w.Host) }) &&
+				!slices.ContainsFunc(blocked, func(b p.BlockedHost) bool { return listed(b.Host) }) {
+				blocked = append(blocked, p.BlockedHost{Host: route.Host, Issue: p.Issue{Path: route.Root, Reason: "未检测到该宿主程序，只读列出预期入口，不可写入。安装宿主后重新核对。"}})
 			}
 		}
-	}
-	if scope.Workspace == "" {
-		targets, issues := proj.ClaimTargets(m.Records)
-		facts.Issues = append(facts.Issues, issues...)
-		for _, t := range targets {
-			facts.Readbacks = append(facts.Readbacks, proj.InspectInstallation(t))
+		facts := readmodel.SurfaceFacts{
+			Records: m.Records, Profiles: routes, Blocked: blocked, At: a.now(),
+			Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]p.Reach{},
+			Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
 		}
-	}
-	next := &Inspection{facts: facts}
-	if m.Inspection != nil && m.Inspection.Report.Scope == scope {
-		next.samples = m.Inspection.samples
-	}
-	next.Report = readmodel.Surface(m.Catalog, scope, facts, next.samples)
-	m.Inspection = next
+		for _, profile := range routes {
+			facts.Support[profile.Host] = hostprofile.Support(profile, scope)
+			facts.Indexes = append(facts.Indexes, proj.InspectIndex(profile.Host, indexMode(m.Records, profile.Host)))
+			for _, entry := range m.Catalog.Installations {
+				// 个人核对也列项目入口，Readers 将其标为候选；项目核对只列本项目。
+				if scope.Workspace == "" || entry.Workspace == scope.Workspace {
+					facts.Reach[entry.Dir] = append(facts.Reach[entry.Dir], hostprofile.Readers(profile, entry)...)
+				}
+			}
+		}
+		if scope.Workspace == "" {
+			targets, issues := proj.ClaimTargets(m.Records)
+			facts.Issues = append(facts.Issues, issues...)
+			for _, t := range targets {
+				facts.Readbacks = append(facts.Readbacks, proj.InspectInstallation(t))
+			}
+		}
+		next.facts = facts
+		if prev != nil && prev.Report.Scope == scope && prev.Row.RowID == row.RowID {
+			next.samples = prev.samples
+		}
+		next.Report = readmodel.Surface(m.Catalog, scope, facts, next.samples)
+		if row.RowID != "" {
+			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues)
+			for _, hint := range slices.Concat(m.Residue.SharedConfigHints, m.Residue.UnverifiedPi) {
+				if hint.Host == scope.Host {
+					next.HostHints = append(next.HostHints, hint.Path)
+				}
+			}
+			next.Detail.Format = hostprofile.NativeCommand(scope.Host, "<name>")
+			if dir := next.Detail.CommandDir; dir != "" {
+				name, _, err := discovery.Metadata(filepath.Join(string(dir), "SKILL.md"))
+				if err == nil && name != "" && name == next.Detail.Name {
+					next.Detail.Command = hostprofile.NativeCommand(scope.Host, name)
+				}
+			}
+		}
+		return next
+	})
+}
+
+// 每次请求用自己的等待对象。只合并当前请求的结果，保留读取期间发生的搜索等更新。
+func (a *App) readInspection(pending *Inspection, read func() *Inspection) {
+	m := a.model.Peek()
+	m.Inspection = pending
 	a.model.Set(m)
+	publish := func(result *Inspection) {
+		current := a.model.Peek()
+		if current.Inspection != pending {
+			return
+		}
+		current.Inspection = result
+		a.model.Set(current)
+	}
+	if a.post == nil {
+		publish(read())
+		return
+	}
+	go func() {
+		result := read()
+		a.post(func() { publish(result) })
+	}()
 }
 
 func indexMode(records p.Records, host p.Host) p.IndexMode {
@@ -85,37 +143,39 @@ func indexMode(records p.Records, host p.Host) p.IndexMode {
 // ReviewSession 记入一次独立新会话的证据位置并重算核对。它不启动宿主，也不发送消息。
 func (a *App) ReviewSession(observation p.SessionObservation) {
 	m := a.model.Peek()
-	if m.Inspection == nil {
+	if m.Inspection == nil || m.Inspection.Loading || m.Inspection.ReadingRequest {
 		return
 	}
 	next := *m.Inspection
 	next.samples = append(slices.Clone(next.samples), observation)
-	next.Report = readmodel.Surface(m.Catalog, next.Report.Scope, next.facts, next.samples)
+	next.Report = readmodel.Surface(next.catalog, next.Report.Scope, next.facts, next.samples)
+	next.Detail.UpdateCells(next.Report)
 	m.Inspection = &next
 	a.model.Set(m)
 }
 
 // ObserveAntigravity 只读用户选定的请求库中最近的完整请求，不保存正文。请求绑定当前范围、所选运行形态和
-// Antigravity 索引模式；范围不含 Antigravity 或未选运行形态时不采用请求，只给原因。
+// Antigravity 索引模式；形态未知时只展示请求事实，不填写会话观测。
 func (a *App) ObserveAntigravity(path, runtime string) {
 	m := a.model.Peek()
-	if m.Inspection == nil {
+	if m.Inspection == nil || m.Inspection.Loading || m.Inspection.ReadingRequest {
 		return
 	}
-	next := *m.Inspection
-	next.AntigravityRuntime, next.AntigravityMode = runtime, indexMode(m.Records, p.Antigravity)
-	var request projection.AntigravityRequest
-	switch scope := next.Report.Scope; {
-	case scope.Host != "" && scope.Host != p.Antigravity:
-		request = projection.AntigravityRequest{Source: path, Issue: &p.Issue{Path: path, Reason: "当前核对范围是 " + string(scope.Host) + "，不采用 Antigravity 请求。请切换到 Antigravity 或全部宿主后重查。"}}
-	case runtime == "":
-		request = projection.AntigravityRequest{Source: path, Issue: &p.Issue{Path: path, Reason: "未选择 Antigravity 运行形态，不采用请求。请选择形态后重查。"}}
-	default:
-		request = a.projector().ObserveAntigravityRequest(path)
-	}
-	next.Antigravity = &request
-	m.Inspection = &next
-	a.model.Set(m)
+	pending := *m.Inspection
+	pending.ReadingRequest = true
+	pending.Antigravity = nil
+	pending.AntigravityRuntime, pending.AntigravityMode = runtime, indexMode(pending.facts.Records, p.Antigravity)
+	a.readInspection(&pending, func() *Inspection {
+		next := pending
+		next.ReadingRequest = false
+		if host := next.Report.Scope.Host; host != "" && host != p.Antigravity {
+			next.Antigravity = &projection.AntigravityRequest{Source: path, Issue: &p.Issue{Path: path, Reason: "当前核对范围是 " + string(host) + "，请切换到 Antigravity 后重查。"}}
+		} else {
+			request := a.projector().ObserveAntigravityRequest(path)
+			next.Antigravity = &request
+		}
+		return &next
+	})
 }
 
 func (a *App) CloseInspection() {

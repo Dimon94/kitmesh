@@ -1,0 +1,177 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func surfaceFacts(a *app.App, v *app.Inspection) {
+	d := v.Detail
+	ui.Column().Style(s.Gap(7), s.Padding(10, 0, 0), s.NoShrink(true)).Children(func() {
+		hairline()
+		heading := func(text string) { ui.Text(text).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Margin(6, 0, 0)) }
+		heading("检查依据")
+		if b := d.Blocked; b != nil {
+			ui.Text("宿主程序或目录不可用，请核对安装与目录权限后重查。").Selectable()
+			surfacePath(b.Path)
+		} else {
+			ui.Text("宿主版本未知，请在宿主中核对版本。")
+		}
+		if d.Host.Support.Limit != "" {
+			ui.Text(d.Host.Support.Limit).Selectable()
+		}
+		if b := d.Host.Readback; b != nil {
+			state := map[p.Verification]string{p.Verified: "已核实", p.NotApplicable: "不适用", p.VerificationFailed: "未通过", p.Unchecked: "未知"}
+			ui.Text("入口 " + state[b.Entry] + "　索引 " + state[b.Index] + "　规则 " + state[b.Rule]).Selectable()
+		} else if v.Report.Scope.Workspace != "" {
+			ui.Text("项目配置未知。这里只列登记用法，未读取宿主配置。")
+		} else {
+			ui.Text("磁盘收录未知。没有该目标的索引读回。")
+		}
+		observation := func(label, expected, actual, check string) {
+			ui.Row().Style(line).Children(func() {
+				for i, text := range []string{label, expected, actual, check} {
+					ui.Text(text).Style(s.Width([]int{80, 60, 80, 235}[i]), s.When(i == 3, s.TextColor(s.Palette.TextMuted))).Selectable()
+				}
+			})
+		}
+		hairline()
+		observation("宿主观测", "期望", "实际", "复核方式")
+		cells := d.Host.Cells
+		if len(cells) == 0 {
+			ui.Text("未知。所选范围没有对应目标，请核对入口后重查。")
+		}
+		for _, c := range cells {
+			label := map[p.Dimension]string{p.FirstTurn: "首请求注入", p.OnDemand: "索引发现", p.Explicit: "原生点名"}[c.Dimension]
+			check := map[p.Dimension]string{p.FirstTurn: "新会话看首请求", p.OnDemand: "不点名的业务任务", p.Explicit: "只输入点名命令"}[c.Dimension]
+			if d.Command == "" && c.Dimension == p.Explicit {
+				check = "先核实技能名"
+			}
+			level := d.Host.Expected
+			expect := "否"
+			if level == p.Unselected {
+				expect = "未设档"
+			} else if c.Dimension == p.FirstTurn && level == p.Direct || c.Dimension == p.OnDemand && level == p.Indexed || c.Dimension == p.Explicit && level != p.Disabled {
+				expect = "是"
+			}
+			observation(label, expect, verdict(c.Verdict), check)
+			if c.Reason != "" {
+				ui.Text(c.Reason).Style(muted).Selectable()
+			}
+			for _, sample := range slices.Concat(c.Samples, c.Counter) {
+				ui.Text(fmt.Sprintf("%s · %s · %s %s · %s · %s · %s", verdict(sample.Verdict), sample.Platform, sample.HostVersion, sample.Runtime, sample.Session, sample.At.Local().Format("2006-01-02 15:04:05"), sample.Evidence)).Selectable()
+				if sample.Deviation != "" {
+					ui.Text("反证 · 实际读取了其他目标，请核对路径。")
+				}
+				surfacePath(string(sample.Target.Dir))
+			}
+		}
+		heading(fmt.Sprintf("入口 %d 个", len(d.Entries)))
+		if len(d.Entries) == 0 {
+			ui.Text("当前范围未发现入口").Style(muted)
+		}
+		for _, e := range d.Entries {
+			surfacePath(e.AsFound)
+			label := "消费者 "
+			if e.Workspace != "" {
+				label = "项目候选 "
+			}
+			ui.Text(label + hostNames(e.Hosts)).Selectable()
+			surfaceEvidence("完整路径、归属与依据", func() {
+				ui.Text("实际去向").Style(muted)
+				surfacePath(string(e.Dir))
+				ui.Text("扫描根 " + e.Root).Selectable()
+			})
+		}
+		if len(d.Conflicts) > 0 {
+			heading("同名入口")
+			for _, e := range d.Conflicts {
+				surfacePath(e.AsFound)
+			}
+			ui.Text("请核对各宿主实际读取的路径。")
+		}
+		heading("原件")
+		if d.Original == "" {
+			ui.Text("无登记原件").Style(muted)
+		} else {
+			surfacePath(string(d.Original))
+			if len(d.Checkouts) > 0 {
+				surfaceEvidence(fmt.Sprintf("检出与发现位置 · %d 处", len(d.Checkouts)), func() {
+					for _, c := range d.Checkouts {
+						surfacePath(string(c.Root))
+					}
+				})
+			}
+		}
+		if len(v.HostHints) > 0 {
+			heading("宿主级线索 · 不归属单个技能")
+			for _, path := range v.HostHints {
+				surfacePath(path)
+			}
+			ui.Text("逐技能分发来源未知。请在原工具核对实际目标。")
+		}
+		if v.Report.Scope.Host == p.Antigravity {
+			heading("Antigravity 选定记录 · 仅解释规则与裁剪")
+			surfaceRequest(a, v)
+		}
+	})
+}
+
+func surfaceEvidence(label string, body func()) {
+	open := ui.NewSignal(false)
+	ui.ButtonBase().Expanded(open).Label(label).OnClick(func() { open.Set(!open.Peek()) }).Style(s.AlignSelf(s.Start), s.Gap(6)).Children(func() {
+		ui.Text(func() string { return arrow(open.Get()) })
+		ui.Text(label).Style(muted)
+	})
+	ui.Show(open, body)
+}
+
+func verdict(v p.Verdict) string {
+	return map[p.Verdict]string{p.Unknown: "未知", p.Yes: "是", p.No: "否"}[v]
+}
+
+func surfaceRequest(a *app.App, v *app.Inspection) {
+	fail := ui.NewSignal("")
+	switch r := v.Antigravity; {
+	case v.ReadingRequest:
+		ui.Text("正在读取所选记录…")
+	case r == nil:
+		ui.Text("尚未选择记录")
+	case r.Issue != nil:
+		ui.Text("未知 · " + r.Issue.Reason).Role(ui.RoleAlert)
+	default:
+		ui.Text(fmt.Sprintf("%s · 请求 %d", filepath.Base(r.Source), r.Request))
+		at := "未知"
+		if !r.At.IsZero() {
+			at = r.At.Local().Format("2006-01-02 15:04:05")
+		}
+		ui.Text("请求时间 " + at)
+		ui.Text("个人短规则进入请求：" + verdict(r.Rule))
+		ui.Text(map[projection.IndexListing]string{projection.IndexIncluded: "普通索引已进入技能段", projection.IndexTrimmed: "普通索引已被预算裁剪", projection.IndexNotListed: "普通索引未列入技能段"}[r.Index])
+		if v.AntigravityRuntime == "" {
+			ui.Text("运行形态未知。请在宿主中核实，不能据此判断会话加载。")
+		}
+	}
+	ui.Row().Style(line).Children(func() {
+		ui.Text("此记录不填写三项观测。").Style(muted, s.Grow(1))
+		pill("选择 Antigravity 会话记录…", false).Disabled(v.ReadingRequest).OnClick(func() {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.FocusedWindow(), Title: "选择 Antigravity 会话记录"})
+			if err != nil {
+				fail.Set("未能打开文件选择器，请重试。")
+				return
+			}
+			if len(paths) > 0 && a.Model().Inspection == v {
+				a.ObserveAntigravity(paths[0], "")
+			}
+		})
+	})
+	ui.Show(func() bool { return fail.Get() != "" }, func() { ui.Text(fail).Role(ui.RoleAlert) })
+}

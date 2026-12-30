@@ -109,6 +109,7 @@ type App struct {
 	writeExposure                      func(ExposureReview) error
 	exposureTail                       *exposureBatch
 	exposureVersion, publishedExposure uint64
+	codexReplaceMu                     sync.Mutex
 	codexWriteSeq                      atomic.Uint64
 	nextPreview                        PreviewID
 	afterScan                          []func()

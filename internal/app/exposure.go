@@ -46,8 +46,10 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
 		}
 		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
+			a.codexReplaceMu.Lock()
 			afterSeq := a.codexWriteSeq.Load()
 			snap, err := a.projector().ReadCodexConfig()
+			a.codexReplaceMu.Unlock()
 			if err != nil {
 				return ExposureReview{}, err
 			}
@@ -224,6 +226,8 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 	for _, h := range slices.Sorted(maps.Keys(grouped)) {
 		impact.Scope.Host, impact.Targets = h, grouped[h]
 		var expected *projection.CodexConfigSnapshot
+		var writeSeq uint64
+		var wrapRename func(func() error) error
 		if h == p.Codex && codexSnap != nil {
 			cur := *codexSnap
 			for _, step := range chain {
@@ -232,17 +236,25 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 				}
 			}
 			expected = &cur
+			wrapRename = func(commit func() error) error {
+				a.codexReplaceMu.Lock()
+				defer a.codexReplaceMu.Unlock()
+				if err := commit(); err != nil {
+					return err
+				}
+				writeSeq = a.codexWriteSeq.Add(1)
+				return nil
+			}
 		}
-		results, written := projector.ApplyProjectChecked(impact, records, expected)
+		results, written := projector.ApplyProjectChecked(impact, records, expected, wrapRename)
 		if err := exposureErrors(results); err != nil {
 			return nil, projectFailure(claims, err)
 		}
 		if len(results) != len(impact.Targets) {
 			return nil, projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
 		}
-		if h == p.Codex && expected != nil && written != nil {
-			seq := a.codexWriteSeq.Add(1)
-			transition = &codexTransition{seq: seq, from: *expected, to: *written}
+		if h == p.Codex && expected != nil && written != nil && writeSeq > 0 {
+			transition = &codexTransition{seq: writeSeq, from: *expected, to: *written}
 		}
 		for _, result := range results {
 			t := result.Target

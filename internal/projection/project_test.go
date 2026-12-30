@@ -442,18 +442,33 @@ func TestCodexConfigSnapshotAndCheckedApply(t *testing.T) {
 	}
 	testkit.Write(t, cfg, "# external\n")
 	disable := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled})
-	rbs, written := f.proj.ApplyProjectChecked(disable, p.Records{}, &snap)
+	rbs, written := f.proj.ApplyProjectChecked(disable, p.Records{}, &snap, nil)
 	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) != 1 || rbs[0].Issues[0].Path != cfg ||
 		!strings.Contains(rbs[0].Issues[0].Reason, "重新确认") || strings.Contains(rbs[0].Issues[0].Reason, "请重新应用") ||
 		read(t, cfg) != "# external\n" {
 		t.Fatalf("外部改动应仅报漂移拒写且不返回快照：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
 	}
 
+	// 晚漂移：读取通过但在 replaceFile 最终替换前外部改写，应显式识别漂移且不叠加写后读回报错。
 	fresh, err := f.proj.ReadCodexConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rbs, written = f.proj.ApplyProjectChecked(disable, p.Records{}, &fresh)
+	rbs, written = f.proj.ApplyProjectChecked(disable, p.Records{}, &fresh, func(commit func() error) error {
+		testkit.Write(t, cfg, "# late-external\n")
+		return commit()
+	})
+	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) != 1 || rbs[0].Issues[0].Path != cfg ||
+		!strings.Contains(rbs[0].Issues[0].Reason, "重新确认") || strings.Contains(rbs[0].Issues[0].Reason, "请重新应用") ||
+		read(t, cfg) != "# late-external\n" {
+		t.Fatalf("替换前晚漂移应仅报一次漂移且保留外改：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
+	}
+
+	fresh, err = f.proj.ReadCodexConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbs, written = f.proj.ApplyProjectChecked(disable, p.Records{}, &fresh, nil)
 	allVerified(t, rbs, 1)
 	if written == nil || !written.Existed || string(written.Data) != read(t, cfg) {
 		t.Fatalf("验证通过后应返回精确写入快照：written=%+v disk=%q", written, read(t, cfg))

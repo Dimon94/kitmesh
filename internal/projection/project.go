@@ -53,6 +53,11 @@ func (s *Projection) ReadCodexConfig() (CodexConfigSnapshot, error) {
 	return CodexConfigSnapshot{Path: path, Existed: existed, Data: data}, nil
 }
 
+type driftError struct{ err error }
+
+func (e driftError) Error() string { return e.err.Error() }
+func (e driftError) Unwrap() error { return e.err }
+
 // ApplyProject 按已核准的项目档位调和本机宿主设置（ADR 0014），只写用户目录和应用支持目录，不写项目目录。
 //
 // approved.Scope.Workspace 是项目工作区，Scope.Host 取 Pi 或 Codex，Operation 为 ProjectLevel。
@@ -61,13 +66,13 @@ func (s *Projection) ReadCodexConfig() (CodexConfigSnapshot, error) {
 // 工作区为空、任一目标不是该工作区供该宿主读取的实际项目入口，或不在 hostprofile.Support 内时，整批拒绝且零写入。写入后逐目标从磁盘重新读回。
 // 调用方只在全部读回无 Issues 时经 registry.SetProjectExposure 与 Commit 保存。
 func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Readback {
-	out, _ := s.ApplyProjectChecked(approved, current, nil)
+	out, _ := s.ApplyProjectChecked(approved, current, nil, nil)
 	return out
 }
 
 // ApplyProjectChecked 与 ApplyProject 相同，但当 expectedCodex 非空时先核对 Codex 配置未被外部改动，
-// 仅在写入与全部读回均验证通过后返回本次写入后的精确配置快照。
-func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, expectedCodex *CodexConfigSnapshot) ([]p.Readback, *CodexConfigSnapshot) {
+// wrapRename 可选地包裹最终核对与原子替换；仅在写入与全部读回均验证通过后返回本次写入后的精确配置快照。
+func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, expectedCodex *CodexConfigSnapshot, wrapRename func(func() error) error) ([]p.Readback, *CodexConfigSnapshot) {
 	host := approved.Scope.Host
 	// 按已确认工作区的实际项目入口核对每个目标：同一工作区、同一规范目录、该宿主读取。
 	// 空工作区匹配不到任何项目入口，因此不会落到个人能力表。
@@ -103,17 +108,17 @@ func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, e
 		}
 	}
 	var err error
-	var drifted bool
 	var written *CodexConfigSnapshot
 	read := s.readCodex
 	if host == p.Pi {
 		err = s.applyPi(string(approved.Scope.Workspace), approved.Targets, desired)
 		read = s.readPi
 	} else {
-		written, drifted, err = s.applyCodex(approved.Targets, desired, expectedCodex)
+		written, err = s.applyCodex(approved.Targets, desired, expectedCodex, wrapRename)
 	}
 	out := make([]p.Readback, 0, len(approved.Targets))
-	if drifted {
+	var drifted driftError
+	if errors.As(err, &drifted) {
 		for _, t := range approved.Targets {
 			out = append(out, p.Readback{
 				Target: t,
@@ -357,14 +362,14 @@ func (s *Projection) codexPath() string {
 	return filepath.Join(s.locations.Home, ".codex", "config.toml")
 }
 
-func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot) (*CodexConfigSnapshot, bool, error) {
+func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot, wrapRename func(func() error) error) (*CodexConfigSnapshot, error) {
 	path := s.codexPath()
 	before, existed, err := readOptional(path)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
-		return nil, true, blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")
+		return nil, driftError{blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")}
 	}
 	disabled := make(map[string]bool)
 	for dir := range desired {
@@ -378,15 +383,15 @@ func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.
 	}
 	after := mergeCodex(string(before), disabled, restore)
 	if strings.TrimSuffix(after, "\n") == strings.TrimSuffix(string(before), "\n") {
-		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, false, nil
+		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, nil
 	}
 	if err := codexBackupOnce(path, before, existed); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if err := replaceFile(path, before, existed, []byte(after)); err != nil {
-		return nil, false, err
+	if err := replaceFileWithHook(path, before, existed, []byte(after), wrapRename); err != nil {
+		return nil, err
 	}
-	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, false, nil
+	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, nil
 }
 
 // codexBackupOnce 首次写入前保留单槽备份。原文件不存在时只留空标记，供恢复时删除整份配置。
@@ -601,6 +606,10 @@ func writeOwned(path string, data []byte) error {
 
 // replaceFile 经同目录临时文件原子替换。替换前复核原字节，读取后被改动则拒写。
 func replaceFile(path string, before []byte, existed bool, data []byte) error {
+	return replaceFileWithHook(path, before, existed, data, nil)
+}
+
+func replaceFileWithHook(path string, before []byte, existed bool, data []byte, wrapRename func(func() error) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -617,14 +626,20 @@ func replaceFile(path string, before []byte, existed bool, data []byte) error {
 	if err := errors.Join(writeErr, tmp.Chmod(perm), tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	now, still, err := readOptional(path)
-	if err != nil {
-		return err
+	commit := func() error {
+		now, still, err := readOptional(path)
+		if err != nil {
+			return err
+		}
+		if still != existed || !bytes.Equal(now, before) {
+			return driftError{blocked(path, "文件在 KitMesh 读取后已变化，未覆盖。请检查当前内容后重新确认。")}
+		}
+		return os.Rename(tmp.Name(), path)
 	}
-	if still != existed || !bytes.Equal(now, before) {
-		return blocked(path, "文件在 KitMesh 读取后已变化，未覆盖。请检查当前内容后重新确认。")
+	if wrapRename != nil {
+		return wrapRename(commit)
 	}
-	return os.Rename(tmp.Name(), path)
+	return commit()
 }
 
 // piExtensionSource 是用户级 Pi 扩展，只注册 before_agent_start 与 input 两个钩子。

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/discovery"
@@ -549,6 +550,145 @@ func TestBatch1S11CodexDriftEdgesAndQueue(t *testing.T) {
 		if res == nil || res.Err == nil || strings.Count(res.Err.Error(), cfg) != 1 || strings.Contains(res.Err.Error(), "请重新应用") ||
 			!bytes.Equal(first, got) || len(a.Model().Records.ProjectClaims) != 1 {
 			t.Fatalf("历史写入被误用于解释预览后外改：err=%v claims=%d beta=%v", res, len(a.Model().Records.ProjectClaims), bytes.Contains(got, []byte("beta/SKILL.md")))
+		}
+	})
+
+	t.Run("落盘读回窗口外改拒写", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		root := filepath.Join(l.Home, "a")
+		var items []p.Selection
+		for _, name := range []string{"alpha", "beta"} {
+			dir := filepath.Join(root, ".agents", "skills", name)
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
+			items = append(items, p.Selection{
+				Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+				Host:     p.Codex,
+				Level:    p.Disabled,
+			})
+		}
+		if err := app.Open(l).AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		posted := make(chan func(), 4)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		(<-posted)()
+
+		cfg := filepath.Join(l.Home, ".codex", "config.toml")
+		initial := strings.Repeat("#\n", 1000000)
+		testkit.Write(t, cfg, initial)
+		testkit.Write(t, cfg+".old", initial)
+		preview := func(i int) app.ExposureReview {
+			r, err := a.PreviewExposure([]p.Selection{items[i]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		if err := a.ConfirmExposure(preview(0)); err != nil {
+			t.Fatal(err)
+		}
+		// 等待 alpha 实际替换落盘（此时后台可能仍在读回）。
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			info, err := os.Stat(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size() > int64(len(initial)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("alpha 未落盘")
+			}
+		}
+		time.Sleep(3 * time.Millisecond)
+		if err := os.Rename(cfg, cfg+".alpha"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(cfg+".old", cfg); err != nil {
+			t.Fatal(err)
+		}
+		r := preview(1)
+		if err := os.Rename(cfg+".alpha", cfg); err != nil {
+			t.Fatal(err)
+		}
+		first, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := <-posted
+		if err := a.ConfirmExposure(r); err != nil {
+			t.Fatal(err)
+		}
+		pub()
+		wantClaims := 1
+		if a.Model().Exposure.Err != nil {
+			wantClaims = 0
+		}
+		(<-posted)()
+		got, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := a.Model().Exposure
+		if res == nil || res.Err == nil || strings.Count(res.Err.Error(), cfg) != 1 || strings.Contains(res.Err.Error(), "请重新应用") ||
+			!bytes.Equal(first, got) || len(a.Model().Records.ProjectClaims) != wantClaims {
+			t.Fatalf("落盘读回窗口外改被误承接：err=%v claims=%d wantClaims=%d beta=%v", res, len(a.Model().Records.ProjectClaims), wantClaims, bytes.Contains(got, []byte("beta/SKILL.md")))
+		}
+	})
+
+	t.Run("替换前晚漂移无重复读回报错", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		root := filepath.Join(l.Home, "a")
+		dir := filepath.Join(root, ".agents", "skills", "alpha")
+		testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("alpha"))
+		item := p.Selection{
+			Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+			Host:     p.Codex,
+			Level:    p.Disabled,
+		}
+		if err := app.Open(l).AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		posted := make(chan func(), 4)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		(<-posted)()
+
+		cfg := filepath.Join(l.Home, ".codex", "config.toml")
+		initial := strings.Repeat("#", 8000000)
+		testkit.Write(t, cfg, initial)
+		testkit.Write(t, cfg+".old", "# external\n")
+		rev, err := a.PreviewExposure([]p.Selection{item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.ConfirmExposure(rev); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(cfg + ".kitmesh-project-backup"); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("未生成首次备份")
+			}
+		}
+		if err := os.Rename(cfg+".old", cfg); err != nil {
+			t.Fatal(err)
+		}
+		(<-posted)()
+		got, err := os.ReadFile(cfg)
+		if err != nil || !bytes.Equal(got, []byte("# external\n")) {
+			t.Fatalf("晚漂移后外改丢失：err=%v got=%q", err, got)
+		}
+		res := a.Model().Exposure
+		if res == nil || res.Err == nil || strings.Count(res.Err.Error(), cfg) != 1 || strings.Contains(res.Err.Error(), "请重新应用") {
+			t.Fatalf("晚漂移诊断重复或含冲突建议：%+v", res)
 		}
 	})
 }

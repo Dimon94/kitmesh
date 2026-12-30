@@ -193,8 +193,7 @@ func confirmErrLines(c *app.ExposureConfirm) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, line := range strings.Split(c.Err.Error(), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || seen[line] {
+		if strings.TrimSpace(line) == "" || seen[line] {
 			continue
 		}
 		dup := false

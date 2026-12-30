@@ -44,12 +44,38 @@ type targetOutcome struct {
 	registryPath      string
 }
 
+func joinDetailSections(parts ...string) string {
+	var out []string
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			out = append(out, part)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, part := range out {
+		if i > 0 {
+			prev := out[i-1]
+			switch {
+			case strings.HasSuffix(prev, "。"), strings.HasSuffix(prev, "！"), strings.HasSuffix(prev, "？"):
+				b.WriteString(" ")
+			case strings.HasSuffix(prev, "；"):
+			default:
+				b.WriteString("；")
+			}
+		}
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
 func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
 	var details []string
 	seen := map[string]bool{}
 	add := func(text string) {
-		text = strings.TrimSpace(text)
-		if text == "" || seen[text] {
+		if strings.TrimSpace(text) == "" || seen[text] {
 			return
 		}
 		seen[text] = true
@@ -60,8 +86,7 @@ func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
 	}
 	if o.Err != nil {
 		for _, line := range strings.Split(o.Err.Error(), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
+			if strings.TrimSpace(line) == "" {
 				continue
 			}
 			dup := false
@@ -94,8 +119,7 @@ func uniqueNonEmpty(items []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, item := range items {
-		item = strings.TrimSpace(item)
-		if item == "" || seen[item] {
+		if strings.TrimSpace(item) == "" || seen[item] {
 			continue
 		}
 		seen[item] = true
@@ -137,7 +161,7 @@ func claimSavedFailureDetail(o app.ExposureTargetOutcome) string {
 	if len(sections) == 0 {
 		return head
 	}
-	return head + "：" + strings.Join(sections, "；")
+	return head + "：" + joinDetailSections(sections...)
 }
 
 func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
@@ -709,7 +733,7 @@ func exposureDialog(a *app.App) editExposure {
 					claimSavedErr = true
 					errMsg = o.Name + " · " + hostNames([]p.Host{o.Host}) + "：" + claimSavedFailureDetail(o)
 				} else {
-					errMsg = "未能更改档位。" + strings.Join(outcomeErrorDetails(o), "；") + " 请核对宿主入口后重试。"
+					errMsg = joinDetailSections("未能更改档位。", joinDetailSections(outcomeErrorDetails(o)...), "请核对宿主入口后重试。")
 				}
 			}
 			entries = append(entries, targetOutcome{
@@ -750,7 +774,7 @@ func exposureDialog(a *app.App) editExposure {
 		targets := exposureTargets(ui.Untrack(a.Model), result.Impact)
 		errMsg := ""
 		if result.Err != nil {
-			errMsg = "未能更改档位。" + result.Err.Error() + " 请核对宿主入口后重试。"
+			errMsg = joinDetailSections("未能更改档位。", result.Err.Error(), "请核对宿主入口后重试。")
 		}
 		entries := make([]targetOutcome, 0, len(targets))
 		for _, t := range targets {

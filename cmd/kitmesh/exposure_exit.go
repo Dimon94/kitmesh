@@ -301,19 +301,19 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 		if reason != "" {
 			covered[reason] = true
 		}
-		detail := strings.TrimSpace(strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "："))
-		if detail != "" {
+		detail := strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "：")
+		if strings.TrimSpace(detail) != "" {
 			reasons = append(reasons, detail)
 		}
 	}
 	if c.Err != nil {
 		for _, raw := range strings.Split(c.Err.Error(), "\n") {
-			lineText := strings.TrimSpace(raw)
-			if lineText == "" || covered[lineText] {
+			key := strings.TrimSpace(raw)
+			if key == "" || covered[key] {
 				continue
 			}
-			covered[lineText] = true
-			reasons = append(reasons, lineText)
+			covered[key] = true
+			reasons = append(reasons, raw)
 		}
 	}
 	if len(reasons) == 0 {

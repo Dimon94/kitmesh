@@ -106,6 +106,9 @@ func TestSurfaceMenu(t *testing.T) {
 		t.Fatal(view.Texts())
 	}
 	click("查看技术详情")
+	if !has("项目工作区 · 候选尚未核实实际读取") || !has("Claude Code · 项目候选 · 已安装") || !has("不支持项目改档") || !has("全局设置按名称覆盖") || !has(filepath.Join(root, ".claude/skills/release")) || has("共享读者") || has("独立入口") {
+		t.Fatal("当前项目候选或限制说明错误", view.Texts())
+	}
 	if has(other) || !has("复制命令") {
 		t.Fatal(view.Texts())
 	}
@@ -233,5 +236,78 @@ func TestSurfaceRefresh(t *testing.T) {
 		if view.Clipboard() != "/beta" {
 			t.Fatal(view.Clipboard())
 		}
+	}
+}
+
+func TestSurfaceRelatedPathsS4(t *testing.T) {
+	for _, kind := range []string{".agents", ".claude"} {
+		t.Run(kind, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "claude", "codex", "pi")
+			atlas, other := filepath.Join(l.Home, "Atlas"), filepath.Join(l.Home, "Other")
+			install := func(root, folder, slug string) string {
+				dir := filepath.Join(root, folder, "skills", slug)
+				testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: release\ndescription: "+filepath.Base(root)+slug+"\n---\n")
+				return dir
+			}
+			personal := install(l.Home, kind, "release")
+			project := install(atlas, kind, "release")
+			sibling := install(other, kind, "release")
+			var unrelated string
+			if kind == ".agents" {
+				unrelated = install(other, ".claude", "unrelated")
+			}
+			a := app.Open(l)
+			for _, root := range []string{atlas, other} {
+				if err := a.AddProject(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := string(registryBytes(t, l))
+			a.SelectScope(app.Personal)
+			state := newWindowState(a)
+			view := ui.NewTester(func() { setTheme(); library(a, state, exposureDialog(a)) }, 860, 640)
+			defer view.Close()
+			click := func(labels ...string) {
+				t.Helper()
+				for _, label := range labels {
+					if err := view.Click(label); err != nil {
+						t.Fatal(err, view.Texts())
+					}
+					view.Frame()
+				}
+			}
+			panel := func() string { _, text, _ := strings.Cut(strings.Join(view.Texts(), " "), "使用检查"); return text }
+			if kind == ".agents" {
+				click("更多 release", "使用位置", "查看技术详情")
+				text := panel()
+				if !strings.Contains(text, "入口 1 个") || !strings.Contains(text, personal) || !strings.Contains(text, project) || !strings.Contains(text, sibling) || strings.Contains(text, unrelated) || strings.Count(text, "· 项目候选 ·") != 6 || strings.Count(text, "· 共享读者 ·") != 3 {
+					t.Fatal("项目候选缺失或混入当前入口", text)
+				}
+			} else {
+				a.SelectScope(app.Projects)
+				state.scope.Set(windowScope{Kind: app.Projects, Project: p.CanonicalPath(atlas)})
+				view.Frame()
+				click("展开 release", "更多 release", "使用位置", "查看技术详情")
+				check := func() {
+					t.Helper()
+					text := panel()
+					_, shadow, _ := strings.Cut(text, "个人入口遮蔽项目入口")
+					if !strings.Contains(shadow, personal) || !strings.Contains(shadow, project) || strings.Contains(text, sibling) {
+						t.Fatal("遮蔽路径缺失或跨项目", text)
+					}
+				}
+				check()
+				second := install(atlas, kind, "second")
+				click("重查")
+				check()
+				if text := panel(); !strings.Contains(text, "同范围歧义") || !strings.Contains(text, second) {
+					t.Fatal("同范围冲突未与遮蔽并列", text)
+				}
+			}
+			if string(registryBytes(t, l)) != before {
+				t.Fatal("核对改变了登记")
+			}
+		})
 	}
 }

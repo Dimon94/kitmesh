@@ -249,6 +249,7 @@ type windowState struct {
 	scope    *ui.Signal[windowScope]
 	query    *ui.Signal[string]
 	filter   *ui.Signal[int]
+	skills   skillFilters
 	expanded map[string]*ui.Signal[bool]
 	avatars  *avatarStore
 }
@@ -256,6 +257,7 @@ type windowState struct {
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
 	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
+	state.skills = skillFilters{ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")}
 	return state
 }
 
@@ -328,18 +330,6 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
 			refreshing := waiting(func() bool { m := a.Model(); return m.Loading && m.Loaded })
 			checking := waiting(func() bool { return a.Model().Progress != nil })
-			progress := ui.NewSignal("")
-			ui.Watch(func() string {
-				m := a.Model()
-				if m.Progress != nil {
-					return checkMessage(m)
-				}
-				return ""
-			}, func(msg, _ string) {
-				if msg != "" {
-					progress.Set(msg)
-				}
-			})
 			announceStart(refreshing.Get, "正在重新扫描")
 			announceStart(checking.Get, "正在检查更新")
 			ctx := ui.Current()
@@ -366,7 +356,7 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				return refreshing.Get() || checking.Get() || m.Blocked != nil || m.Loading || m.Progress != nil || len(m.PendingExposure) > 0 || m.CheckBlocked != ""
 			}
 			ui.ButtonBase().Label("检查更新").Key("check").Style(s.Width(24), s.Height(28), s.Radius(7)).
-				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() }).
+				AccessDisabled(blocked).Busy(func() bool { return refreshing.Get() || checking.Get() || a.Model().Progress != nil }).
 				OnClick(func() {
 					if !blocked() {
 						a.CheckNow()
@@ -376,10 +366,10 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 					ui.Show(checking, func() { uimotion.SpinnerIcon(14, "正在检查更新") }, func() { symbol("rotate-cw", 15) })
 				})
 			})
-			ui.Box().DragWindow().Style(s.Grow(1), s.Basis(0), s.Height(52), s.Justify(s.Center)).Children(func() {
-				ui.Show(checking, func() { ui.Text(progress).Style(muted, s.Width(104), s.MaxWidth(s.Percent(100)), s.MaxLines(1)) })
+			ui.Row().Style(s.Grow(1), s.Basis(filterWidth), s.Align(s.Center)).Children(func() {
+				ui.Box().DragWindow().Style(s.Grow(1), s.Height(52))
+				filterPicker(a, state)
 			})
-			ui.Show(func() bool { return len(a.Model().Candidates()) > 0 }, func() { pill("全部更新", true).Disabled(true) })
 			ui.Show(func() bool { return a.Model().Blocked == nil }, func() { addSourceButton(a, "添加", "add-source") })
 		})
 	})

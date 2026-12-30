@@ -87,11 +87,15 @@ func surfaceDialog(a *app.App) {
 						surfacePlaceholder()
 						return
 					}
+					lost := v.SelectedResidue()
 					if v.Detail.Problem != "" {
 						ui.Text(v.Detail.Problem).Role(ui.RoleAlert).Selectable()
-						return
+						if lost == nil {
+							return
+						}
+					} else {
+						surfaceSummary(v.Detail, v.Report.Scope)
 					}
-					surfaceSummary(v.Detail, v.Report.Scope)
 					ui.Column().Style(card, s.Padding(11, 12)).Children(func() {
 						title := func() string {
 							if expanded.Get() {
@@ -105,7 +109,7 @@ func surfaceDialog(a *app.App) {
 							ui.Box().Style(s.Grow(1))
 							ui.Text("路径、软链接、宿主观测与依据").Style(muted, s.FontSize(10))
 						})
-						ui.Show(expanded, func() { surfaceFacts(a, v) })
+						ui.Show(expanded, func() { surfaceFacts(a, v, lost) })
 					})
 				})
 			})

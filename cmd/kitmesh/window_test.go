@@ -13,6 +13,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	mcplib "github.com/Dimon94/kitmesh/internal/mcp/library"
 	"github.com/Dimon94/kitmesh/internal/mcp/projection"
+	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo"
@@ -241,6 +242,96 @@ func TestWillQuitWaitsForMCPSave(t *testing.T) {
 	stdio, ok := server.Link.(definition.Stdio)
 	if !ok || server.Name != "local-test" || stdio.Command != "local-command" || !slices.Equal(stdio.Args, []string{"--read-only"}) {
 		t.Fatal(server)
+	}
+}
+
+func TestToolbarFilters(t *testing.T) {
+	loc := testkit.New(t)
+	testkit.SourceHosts(t, loc, "codex", "claude")
+	for name, root := range map[string]string{"codex": ".agents", "claude": ".claude"} {
+		testkit.Write(t, filepath.Join(loc.Home, root, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: 同一关键词\n---\n"+name+"正文")
+	}
+	a := installAlpha(t, loc, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Claude: p.Indexed})
+	before := string(registryBytes(t, loc))
+	view := ui.NewTester(func() { setTheme(); windowContent(a, loc, newWindowState(a), ui.NewSignal(false)) }, 860, 640)
+	defer view.Close()
+	click := func(labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			if err := view.Click(label); err != nil {
+				t.Fatal(label, err, view.Texts())
+			}
+			view.Advance(time.Second)
+		}
+	}
+	bounds := func(label string) ui.Rect {
+		t.Helper()
+		x, ok := view.AccessNamed(label)
+		if !ok {
+			t.Fatal(label, view.Texts())
+		}
+		return x.Bounds
+	}
+	escape := func() { view.Key(0, ui.KeyEscape); view.Advance(time.Second) }
+	const search = "搜索 3 个技能"
+	click(search)
+	view.Type("关键词")
+	view.Frame()
+	for _, dark := range []bool{false, true} {
+		if dark {
+			view.Resize(1100, 720)
+		}
+		view.SetDark(dark)
+		view.Frame()
+		refresh, add := bounds("检查更新"), bounds("添加")
+		click("筛选", "来源", "本机个人技能", "宿主", "Codex", "状态", "已安装")
+		escape()
+		if bounds(search).W != 240 || bounds("检查更新") != refresh || bounds("添加") != add || view.HasExactText("claude") {
+			t.Fatal(bounds(search), refresh, add, view.Texts())
+		}
+		bounds("筛选 3")
+		click("codex　同一关键词")
+		if r := a.Model().Reader; r == nil || r.Path != filepath.Join(loc.Home, ".agents/skills/codex/SKILL.md") || !strings.Contains(r.Text, "codex正文") || r.Err != nil || len(r.Installations) != 1 || !slices.Equal(r.Installations[0].Hosts, []p.Host{p.Codex, p.Pi, p.Antigravity}) {
+			t.Fatal(r)
+		}
+		click("关闭", "MCP")
+		if bounds("重新核对") != refresh || bounds("添加服务器") != add {
+			t.Fatal(refresh, bounds("重新核对"), add, bounds("添加服务器"))
+		}
+		click("SKILL", "筛选 3", "状态", "未安装")
+		escape()
+		bounds("claude　同一关键词")
+		if view.HasExactText("codex") {
+			t.Fatal(view.Texts())
+		}
+		click("可更新")
+		bounds("没有符合筛选条件的技能。")
+		click("清除筛选")
+		bounds("可更新")
+		if q, _ := view.AccessNamed(search); q.Value != "关键词" || !view.HasExactText("没有找到“关键词”。") {
+			t.Fatal(q, view.Texts())
+		}
+		click("全部")
+		bounds("codex　同一关键词")
+		bounds("claude　同一关键词")
+	}
+
+	click(search)
+	escape()
+	click("筛选", "状态", "按需搜索")
+	escape()
+	bounds("alpha 档位 各不相同")
+	click("筛选 1", "宿主", "Codex")
+	escape()
+	bounds("没有符合筛选条件的技能。")
+	click("筛选 2", "状态", "常驻自动")
+	escape()
+	bounds("alpha 档位 各不相同")
+	click("筛选 2", "状态", "停用")
+	escape()
+	bounds("没有符合筛选条件的技能。")
+	if string(registryBytes(t, loc)) != before {
+		t.Fatal("筛选改变了登记")
 	}
 }
 

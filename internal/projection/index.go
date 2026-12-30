@@ -162,10 +162,11 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 	return out, nil
 }
 
-func decodeRows(disk *indexDisk, mode string) error {
+// parsedRows 按表中顺序保留重复路径，供只读核对逐行定位。
+func parsedRows(disk *indexDisk, mode string) ([]indexRow, error) {
 	invalid := blocked(disk.file, "索引中有无效或重复的行。请保留原表，核对归属后重新确认。")
 	if !utf8.Valid(disk.data) {
-		return invalid
+		return nil, invalid
 	}
 	var rows []indexRow
 	if mode == cliMode {
@@ -175,18 +176,18 @@ func decodeRows(disk *indexDisk, mode string) error {
 			Path        *string `json:"skill_md_path"`
 		}
 		if json.Unmarshal(bytes.TrimPrefix(disk.data, []byte("\ufeff")), &decoded) != nil || decoded == nil {
-			return invalid
+			return nil, invalid
 		}
 		for _, row := range decoded {
 			if row.Name == nil || row.Description == nil || row.Path == nil {
-				return invalid
+				return nil, invalid
 			}
 			rows = append(rows, indexRow{*row.Name, *row.Description, *row.Path})
 		}
 	} else {
 		header, tail, _ := strings.Cut(string(disk.data), "\n")
 		if strings.TrimSuffix(header, "\r") != columns {
-			return invalid
+			return nil, invalid
 		}
 		for _, line := range strings.Split(strings.TrimSuffix(tail, "\n"), "\n") {
 			if line == "" && tail == "" {
@@ -194,14 +195,22 @@ func decodeRows(disk *indexDisk, mode string) error {
 			}
 			parts := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 			if len(parts) != 3 || strings.ContainsAny(parts[0]+parts[1], lineBreaks) {
-				return invalid
+				return nil, invalid
 			}
 			rows = append(rows, indexRow{parts[0], parts[1], parts[2]})
 		}
 	}
+	return rows, nil
+}
+
+func decodeRows(disk *indexDisk, mode string) error {
+	rows, err := parsedRows(disk, mode)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
 		if _, exists := disk.rows[row.Path]; exists || !validIndexPath(row.Path) {
-			return invalid
+			return blocked(disk.file, "索引中有无效或重复的行。请保留原表，核对归属后重新确认。")
 		}
 		disk.rows[row.Path] = row
 	}

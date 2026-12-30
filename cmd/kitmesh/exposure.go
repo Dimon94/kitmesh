@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -35,6 +36,7 @@ type targetOutcome struct {
 	origin            string
 	err               string
 	outcome           *app.ExposureTargetOutcome
+	exitFailed        *[]app.ExitItem
 	claimSaved        bool
 	registryUnknown   bool
 	compact           bool
@@ -140,21 +142,24 @@ func appendUniqueErrorEntries(dst []string, err error, covered map[string]bool) 
 
 func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
 	var details []string
-	covered := map[string]bool{}
+	seen := map[failureKey]bool{}
 	add := func(text string) {
-		if strings.TrimSpace(text) == "" || covered[text] {
+		if strings.TrimSpace(text) == "" || slices.Contains(details, text) {
 			return
 		}
-		covered[text] = true
 		details = append(details, text)
 	}
 	for _, iss := range o.Readback.Issues {
-		detail := iss.Detail()
-		add(strings.Join(nonEmpty(iss.Path, detail), "："))
-		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
-		addStructuredIssueCovered(covered, iss.Path, detail)
+		k := failureKey{path: iss.Path, reason: iss.Reason, rawErr: iss.RawErr}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		add(strings.Join(nonEmpty(iss.Path, iss.Detail()), "："))
 	}
-	details = appendUniqueErrorEntries(details, o.Err, covered)
+	for _, f := range extraOutcomeErrors(o) {
+		add(strings.Join(nonEmpty(f.path, f.reason+f.rawErr), "："))
+	}
 	if len(details) == 0 {
 		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {
 			add("入口位置：" + o.Target.Path)
@@ -338,8 +343,10 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		}
 		key := "inspect-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
 		if o.unverified && o.appliedProject && o.registryPending {
+			rep := a.Model().ExposureReport
 			prefix := "上次操作 · 状态待核实："
-			if rep := a.Model().ExposureReport; rep != nil && rep.Rechecked {
+			bannerActive := rep != nil && rep.Exit == nil && rep.Origin == o.origin && !rep.Rechecked
+			if rep != nil && rep.Rechecked {
 				prefix = "上次操作结果（已作废）："
 			}
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
@@ -349,7 +356,9 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 						statusText = " 本机设置已写入，个人记录状态未知，请重新读取后核对（未核实·不报成功）。"
 					}
 					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+statusText).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
-					if o.err != "" {
+					if bannerActive {
+						ui.Text("详情见上方横幅").Style(muted)
+					} else if o.err != "" {
 						ui.Text(o.err).Style(muted, s.BreakAll(true))
 					}
 				})
@@ -386,7 +395,15 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
 			}
 			copyKey := "copy-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
-			ui.Column().Style(s.Padding(6, 9, 6, left)).Children(func() {
+			ui.Column().Style(s.Padding(6, 9, 6, left), s.Gap(6)).Children(func() {
+				if o.exitFailed != nil && len(*o.exitFailed) > 0 {
+					for idx, item := range *o.exitFailed {
+						it := item
+						itemCopyKey := fmt.Sprintf("%s:exit:%d", copyKey, idx)
+						renderFailureCard(failureCardFromExitItem(it, itemCopyKey, inspectFn))
+					}
+					return
+				}
 				if o.outcome != nil {
 					renderFailureCard(failureCardFromOutcome(*o.outcome, copyKey, inspectFn))
 					return
@@ -798,6 +815,67 @@ func exposureDialog(a *app.App) editExposure {
 				releaseSummary: summary,
 			})
 			e.outcomes.Set(next)
+			return
+		}
+		if report.Exit != nil {
+			d := report.Exit.Disclosure
+			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
+			type hostSummary struct {
+				host       p.Host
+				failed     []app.ExitItem
+				hasRemoved bool
+			}
+			var order []p.Host
+			byHost := map[p.Host]*hostSummary{}
+			for _, item := range report.Exit.Items {
+				if item.Host == "" {
+					continue
+				}
+				hs := byHost[item.Host]
+				if hs == nil {
+					hs = &hostSummary{host: item.Host}
+					byHost[item.Host] = hs
+					order = append(order, item.Host)
+				}
+				switch item.Status {
+				case app.ExitFailed:
+					hs.failed = append(hs.failed, item)
+				case app.ExitRemoved:
+					hs.hasRemoved = true
+				}
+			}
+			entries := make([]targetOutcome, 0, len(order))
+			for _, h := range order {
+				hs := byHost[h]
+				if len(hs.failed) > 0 {
+					failedCopy := slices.Clone(hs.failed)
+					entries = append(entries, targetOutcome{
+						exposureTarget: exposureTarget{
+							id:    d.ID,
+							dir:   d.Original,
+							host:  h,
+							level: p.Disabled,
+							name:  name,
+						},
+						origin:          report.Origin,
+						err:             cmp.Or(hs.failed[0].Reason, hs.failed[0].RawErr, "撤回失败"),
+						exitFailed:      &failedCopy,
+						registryUnknown: report.Exit.RegistryUnknown,
+					})
+				} else if hs.hasRemoved {
+					entries = append(entries, targetOutcome{
+						exposureTarget: exposureTarget{
+							id:    d.ID,
+							dir:   d.Original,
+							host:  h,
+							level: p.Disabled,
+							name:  name,
+						},
+						origin: report.Origin,
+					})
+				}
+			}
+			upsertOutcomes(entries)
 			return
 		}
 		entries := make([]targetOutcome, 0, len(report.Outcomes))

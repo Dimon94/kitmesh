@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -8,9 +9,133 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+type structuredFailure struct {
+	subject string
+	status  string
+	path    string
+	reason  string
+	rawErr  string
+}
+
+type failureKey struct {
+	path   string
+	reason string
+	rawErr string
+}
+
+func unlistedFailures(err error) []structuredFailure {
+	if err == nil {
+		return nil
+	}
+	var out []structuredFailure
+	seen := map[failureKey]bool{}
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range multi.Unwrap() {
+				walk(sub)
+			}
+			return
+		}
+		var path string
+		var loadErr *registry.LoadError
+		if errors.As(e, &loadErr) {
+			path = loadErr.Path
+		} else {
+			var pathErr *os.PathError
+			if errors.As(e, &pathErr) {
+				path = pathErr.Path
+			}
+		}
+		reason, raw := registry.ErrorDetails(e)
+		if strings.TrimSpace(reason) == "" && strings.TrimSpace(raw) == "" {
+			return
+		}
+		k := failureKey{path: path, reason: reason, rawErr: raw}
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, structuredFailure{path: path, reason: reason, rawErr: raw})
+	}
+	walk(err)
+	return out
+}
+
+func extraOutcomeErrors(o app.ExposureTargetOutcome) []structuredFailure {
+	if o.Err == nil {
+		return nil
+	}
+	if len(o.Readback.Issues) == 0 {
+		return unlistedFailures(o.Err)
+	}
+	coveredKeys := map[failureKey]bool{}
+	coveredText := map[string]bool{}
+	for _, iss := range o.Readback.Issues {
+		coveredKeys[failureKey{path: iss.Path, reason: iss.Reason, rawErr: iss.RawErr}] = true
+		if iss.Reason != "" {
+			coveredText[iss.Reason] = true
+		}
+		if d := iss.Detail(); d != "" {
+			coveredText[d] = true
+			if iss.Path != "" {
+				coveredText[iss.Path+"："+d] = true
+				coveredText[iss.Path+"　"+d] = true
+			}
+		}
+	}
+	var out []structuredFailure
+	seen := map[failureKey]bool{}
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range multi.Unwrap() {
+				walk(sub)
+			}
+			return
+		}
+		var commitErr *registry.CommitError
+		var loadErr *registry.LoadError
+		if errors.As(e, &commitErr) || errors.As(e, &loadErr) {
+			return
+		}
+		for _, f := range unlistedFailures(e) {
+			k := failureKey{path: f.path, reason: f.reason, rawErr: f.rawErr}
+			if seen[k] || coveredKeys[k] || (f.rawErr == "" && coveredText[f.reason]) {
+				continue
+			}
+			seen[k] = true
+			out = append(out, f)
+		}
+	}
+	walk(o.Err)
+	return out
+}
+
+func formatStructuredFailureCopy(f structuredFailure) string {
+	var lines []string
+	if strings.TrimSpace(f.reason) != "" {
+		lines = append(lines, f.reason)
+	}
+	if strings.TrimSpace(f.path) != "" && !strings.Contains(f.reason, f.path) {
+		lines = append(lines, "路径："+f.path)
+	}
+	if strings.TrimSpace(f.rawErr) != "" {
+		lines = append(lines, "原文："+f.rawErr)
+	}
+	return strings.Join(lines, "\n")
+}
 
 type failureCardData struct {
 	statusLabel string
@@ -97,7 +222,7 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 	chips := strings.Join(chipParts, " · ")
 
 	var paths, rawErrors, reasons []string
-	covered := map[string]bool{}
+	seenIssue := map[failureKey]bool{}
 	addPath := func(path string) {
 		if strings.TrimSpace(path) == "" || slices.Contains(paths, path) {
 			return
@@ -111,23 +236,29 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 		rawErrors = append(rawErrors, raw)
 	}
 	addReason := func(text string) {
-		if strings.TrimSpace(text) == "" || covered[text] {
+		if strings.TrimSpace(text) == "" || slices.Contains(reasons, text) {
 			return
 		}
-		covered[text] = true
 		reasons = append(reasons, text)
 	}
 	for _, iss := range o.Readback.Issues {
+		k := failureKey{path: iss.Path, reason: iss.Reason, rawErr: iss.RawErr}
+		if seenIssue[k] {
+			continue
+		}
+		seenIssue[k] = true
 		addPath(iss.Path)
 		addReason(iss.Reason)
 		addRaw(iss.RawErr)
-		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
-		addStructuredIssueCovered(covered, iss.Path, iss.Detail())
 	}
 	if strings.TrimSpace(o.MigrationPath) != "" {
 		addPath(o.MigrationPath)
 	}
-	reasons = appendUniqueErrorEntries(reasons, o.Err, covered)
+	for _, f := range extraOutcomeErrors(o) {
+		addPath(f.path)
+		addReason(f.reason)
+		addRaw(f.rawErr)
+	}
 	if len(paths) == 0 {
 		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {
 			addPath(o.Target.Path)
@@ -182,30 +313,38 @@ func failureCardFromExitItem(item app.ExitItem, copyKey string, inspect func()) 
 }
 
 func renderUnlistedErrors(err error, keyPrefix string) {
-	entries := errorEntries(err)
-	if len(entries) == 0 {
+	items := unlistedFailures(err)
+	if len(items) == 0 {
 		return
 	}
 	ctx := ui.Current()
 	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
 	redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
-	seen := map[string]bool{}
-	idx := 0
-	for _, msg := range entries {
-		if seen[msg] {
-			continue
-		}
-		seen[msg] = true
-		text := msg
-		key := fmt.Sprintf("%s:%d", keyPrefix, idx)
-		idx++
-		label := fmt.Sprintf("复制未列项详情 %d", idx)
-		ui.Row().Style(s.Align(s.Start), s.Gap(8), s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(redBd), s.Background(inset())).Children(func() {
-			ui.Text(text).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-			ui.Button("复制详情").Key(key).Label(label).Style(s.FontSize(11), s.Padding(3, 8), s.Radius(6), s.NoShrink(true)).OnClick(func() {
-				ctx.WriteClipboard(text)
-				ctx.Announce("已复制")
+	for i, item := range items {
+		f := item
+		key := fmt.Sprintf("%s:%d", keyPrefix, i)
+		label := fmt.Sprintf("复制未列项详情 %d", i+1)
+		copyText := formatStructuredFailureCopy(f)
+		ui.Column().Style(s.Gap(4), s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(redBd), s.Background(inset())).Children(func() {
+			ui.Row().Style(s.Align(s.Start), s.Gap(8)).Children(func() {
+				ui.Text(f.reason).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(redFg), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+				ui.Button("复制详情").Key(key).Label(label).Style(s.FontSize(11), s.Padding(3, 8), s.Radius(6), s.NoShrink(true)).OnClick(func() {
+					ctx.WriteClipboard(copyText)
+					ctx.Announce("已复制")
+				})
 			})
+			if strings.TrimSpace(f.path) != "" && !strings.Contains(f.reason, f.path) {
+				ui.Row().Style(s.Align(s.Start), s.Gap(8)).Children(func() {
+					ui.Text("路径").Style(muted, s.FontSize(11), s.Width(38), s.NoShrink(true))
+					ui.Text(f.path).Style(s.FontSize(11), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+				})
+			}
+			if strings.TrimSpace(f.rawErr) != "" {
+				ui.Row().Style(s.Align(s.Start), s.Gap(8)).Children(func() {
+					ui.Text("原文").Style(muted, s.FontSize(11), s.Width(38), s.NoShrink(true))
+					ui.Text(f.rawErr).Style(muted, s.FontSize(11), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+				})
+			}
 		})
 	}
 }
@@ -217,7 +356,7 @@ func renderFailureCard(d failureCardData) {
 	redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
 	copyText := buildFailureCopyText(d)
 
-	ui.Column().Style(card, s.Padding(10, 12), s.Gap(6), s.Radius(8), s.BorderWidth(1), s.BorderColor(redBd)).Children(func() {
+	ui.Column().Style(card, s.Padding(8, 10), s.Gap(4), s.Radius(8), s.BorderWidth(1), s.BorderColor(redBd)).Children(func() {
 		// 第一层：状态徽标 + 对象 + 关键状态（左侧自适应）+ 复制详情/使用位置（右侧不挤压）
 		ui.Row().Style(s.Align(s.Start), s.Gap(8)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
@@ -254,7 +393,7 @@ func renderFailureCard(d failureCardData) {
 
 		// 第三层：完整路径、系统原文与进度（等宽次级色块，每路径一行）
 		if len(d.paths) > 0 || len(d.rawErrors) > 0 || len(d.completed) > 0 || len(d.pending) > 0 {
-			ui.Column().Style(s.Padding(8, 10), s.Gap(4), s.Radius(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
+			ui.Column().Style(s.Padding(6, 8), s.Gap(2), s.Radius(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
 				renderMonoField := func(label string, values []string) {
 					if len(values) == 0 {
 						return

@@ -165,10 +165,10 @@ func exitCallout(title, body string, danger bool) {
 		border = tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
 	}
 	ui.Column().Style(
-		s.Padding(10, 12), s.Gap(4), s.Radius(8), s.BorderWidth(1),
+		s.Padding(6, 10), s.Gap(2), s.Radius(8), s.BorderWidth(1),
 		s.Background(bg), s.BorderColor(border), s.BreakAll(true),
 	).Children(func() {
-		t := ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(fg))
+		t := ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(fg))
 		if danger {
 			t.Role(ui.RoleAlert)
 		}
@@ -606,7 +606,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		}
 	}
 
-	ui.Column().Style(card, s.Padding(14), s.Gap(8), s.BreakAll(true)).Children(func() {
+	ui.Column().Style(card, s.Padding(10, 12), s.Gap(6), s.BreakAll(true)).Children(func() {
 		actionTitle := exitActionTitle(er.Disclosure.Action, name, er.Disclosure.Hosts, er.Disclosure.RecordOnly)
 		if rep.Rechecked {
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
@@ -617,12 +617,12 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					if interrupted {
-						ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(redFg))
+						ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(redFg))
 						if stageDetail != "" {
-							ui.Text(stageDetail).Style(muted)
+							ui.Text(stageDetail).Style(muted, s.FontSize(12))
 						}
 					} else {
-						ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+						ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 					}
 				})
 				if len(countParts) > 0 {
@@ -635,9 +635,8 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 				}
 			})
 		}
-		hairline()
 
-		ui.Column().Style(s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Gap(6)).Children(func() {
 			if rep.Rechecked {
 				for _, lineText := range rep.RecheckSummary {
 					readable(lineText)
@@ -673,65 +672,80 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			}
 
 			if len(er.Items) > 0 {
-				ui.Text("各项实际结果（点击右侧「使用位置」查看对应 AI 的真实入口）").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-				for _, st := range exitStatusOrder {
-					var groupItems []struct {
-						idx  int
-						item app.ExitItem
+				type indexedItem struct {
+					idx  int
+					item app.ExitItem
+				}
+				var failedItems, otherItems []indexedItem
+				otherCounts := map[app.ExitStatus]int{}
+				for i, item := range er.Items {
+					if item.Status == app.ExitFailed {
+						failedItems = append(failedItems, indexedItem{i, item})
+					} else {
+						otherItems = append(otherItems, indexedItem{i, item})
+						otherCounts[item.Status]++
 					}
-					for i, item := range er.Items {
-						if item.Status == st {
-							groupItems = append(groupItems, struct {
-								idx  int
-								item app.ExitItem
-							}{i, item})
-						}
-					}
-					if len(groupItems) == 0 {
-						continue
-					}
-					label := exitReportStatusLabel(st)
-					stFg, stBg, stBd := neutralFg, neutralBg, neutralBd
-					switch st {
-					case app.ExitRemoved:
-						stFg, stBg, stBd = okFg, okBg, okBd
-					case app.ExitPreserved, app.ExitNotRun:
-						stFg, stBg, stBd = amberFg, amberBg, amberBd
-					case app.ExitFailed:
-						stFg, stBg, stBd = redFg, redBg, redBd
-					}
-					ui.Column().Style(s.Gap(6)).Children(func() {
-						ui.Text(fmt.Sprintf("%s（%d）", label, len(groupItems))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(stFg))
-						for _, entry := range groupItems {
+				}
+				if len(failedItems) > 0 {
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Text(fmt.Sprintf("%s（%d）", exitReportStatusLabel(app.ExitFailed), len(failedItems))).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(redFg))
+						for _, entry := range failedItems {
 							item := entry.item
 							key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
-							if st == app.ExitFailed {
-								copyKey := fmt.Sprintf("copy-exit:%d:%s:%s", entry.idx, item.Host, item.Path)
-								var inspectFn func()
-								if item.Host != "" {
-									it := item
-									inspectFn = func() {
-										exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, it, name)
-									}
+							copyKey := fmt.Sprintf("copy-exit:%d:%s:%s", entry.idx, item.Host, item.Path)
+							var inspectFn func()
+							if item.Host != "" {
+								it := item
+								inspectFn = func() {
+									exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, it, name)
 								}
-								renderFailureCard(failureCardFromExitItem(item, copyKey, inspectFn))
+							}
+							renderFailureCard(failureCardFromExitItem(item, copyKey, inspectFn))
+						}
+					})
+				}
+				if len(otherItems) > 0 {
+					var headingParts []string
+					for _, st := range exitStatusOrder {
+						if st == app.ExitFailed || otherCounts[st] == 0 {
+							continue
+						}
+						headingParts = append(headingParts, fmt.Sprintf("%s（%d）", exitReportStatusLabel(st), otherCounts[st]))
+					}
+					ui.Column().Style(s.Gap(3)).Children(func() {
+						ui.Text(strings.Join(headingParts, " · ")).Style(s.FontSize(11), s.FontWeight(s.Semibold), muted)
+						for _, st := range exitStatusOrder {
+							if st == app.ExitFailed || otherCounts[st] == 0 {
 								continue
 							}
-							ui.Row().Style(line, s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
-								exitBadge(label, stFg, stBg, stBd)
-								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-									ui.Row().Style(line, s.Gap(8), s.Wrap(true)).Children(func() {
-										ui.Text(exitItemTitle(item)).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+							label := exitReportStatusLabel(st)
+							stFg, stBg, stBd := neutralFg, neutralBg, neutralBd
+							switch st {
+							case app.ExitRemoved:
+								stFg, stBg, stBd = okFg, okBg, okBd
+							case app.ExitPreserved, app.ExitNotRun:
+								stFg, stBg, stBd = amberFg, amberBg, amberBd
+							}
+							for _, entry := range otherItems {
+								if entry.item.Status != st {
+									continue
+								}
+								item := entry.item
+								key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
+								ui.Row().Style(line, s.Padding(4, 8), s.Radius(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
+									exitBadge(label, stFg, stBg, stBd)
+									ui.Text(exitItemTitle(item)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoShrink(true))
+									ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(1)).Children(func() {
 										if path := exitItemPath(item); path != "" {
-											ui.Text(path).Style(muted, s.BreakAll(true)).Selectable()
+											ui.Text(path).Style(muted, s.FontSize(11), s.BreakAll(true)).Selectable()
+										}
+										if detail := exitItemDetail(item); detail != "" {
+											ui.Text(detail).Style(muted, s.FontSize(11), s.BreakAll(true)).Selectable()
 										}
 									})
-									if detail := exitItemDetail(item); detail != "" {
-										ui.Text(detail).Style(muted, s.BreakAll(true)).Selectable()
-									}
+									exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
 								})
-								exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
-							})
+							}
 						}
 					})
 				}
@@ -739,8 +753,6 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		})
 
 		hairline()
-		exitFactRow("保留内容", "原文件与上述标注为「保留」或「未执行」的入口均保持现状；上次确认已作废。", false, false)
-		exitFactRow("下一步", "处理上述异常后点「重新检查」核实磁盘与记录，之后按最新状态重新选择。", false, false)
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
 			ui.Text("重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
 			if dismiss != nil {

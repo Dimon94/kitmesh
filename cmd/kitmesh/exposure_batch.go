@@ -335,6 +335,10 @@ func batchOutcomeBannerForReport(a *app.App, state *windowState, rep *app.Exposu
 						if unknownCount > 0 {
 							exitBadge(fmt.Sprintf("登记状态未知 %d 处", unknownCount), amberFg, amberBg, amberBd)
 						}
+					case rep.UnlistedErr != nil:
+						ui.Text(fmt.Sprintf("批量调整未完全确认（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						exitBadge(fmt.Sprintf("成功 %d 处", okCount), okFg, okBg, okBd)
+						exitBadge("存在未归项错误", redFg, redBg, redBd)
 					case len(preBlocked) > 0:
 						msg := fmt.Sprintf("批量调整已执行（%s）：成功 %d 处；另有 %d 处需先处理，未改动。", countLabel, okCount, len(preBlocked))
 						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold))
@@ -365,6 +369,9 @@ func batchOutcomeBannerForReport(a *app.App, state *windowState, rep *app.Exposu
 						}
 					} else {
 						subParts = append(subParts, fmt.Sprintf("成功 %d 处，失败 %d 处；请按下方失败项提示处理后重新选择。", okCount, failCount))
+						if hasPartialFiles {
+							subParts = append(subParts, "部分文件已更新，失败项入口未能完成生效。")
+						}
 						if unknownCount > 0 {
 							subParts = append(subParts, fmt.Sprintf("其中 %d 处登记状态未知，请重新读取后核对。", unknownCount))
 						}

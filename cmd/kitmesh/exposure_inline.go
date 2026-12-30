@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -537,10 +539,23 @@ func renderUnverifiedReportBannerForReport(a *app.App, window *windowState, rep 
 					})
 					readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
 					readable("KitMesh 记录　" + o.RegistryPath + regLineSuffix)
-					if o.Err != nil {
-						readable(o.Err.Error())
+					if len(o.Readback.Issues) > 0 {
+						for _, iss := range o.Readback.Issues {
+							readable(iss.Detail())
+						}
+					} else if o.Err != nil {
+						for _, f := range unlistedFailures(o.Err) {
+							readable(f.reason + f.rawErr)
+						}
 					}
-					ui.Text("解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。").Style(muted)
+					nextStep := "处理上述异常后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					switch {
+					case errors.Is(o.Err, fs.ErrPermission):
+						nextStep = "解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					case o.Readback.RegistryUnknown:
+						nextStep = "请重新读取登记后核对当前设置，再点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					}
+					ui.Text(nextStep).Style(muted)
 				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 					inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
 					ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)

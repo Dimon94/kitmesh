@@ -32,7 +32,20 @@ func recoveryView(a *app.App) {
 					return
 				}
 				ui.Text("无法读取登记").Role(ui.RoleAlert).Style(s.FontSize(21), s.FontWeight(s.Bold))
-				blockedShownInUnlisted := m.ExposureReport != nil && m.ExposureReport.UnlistedErr != nil && slices.Contains(errorEntries(m.ExposureReport.UnlistedErr), m.Blocked.Error())
+				blockedShownInUnlisted := false
+				if m.ExposureReport != nil && m.ExposureReport.UnlistedErr != nil {
+					unlisted := unlistedFailures(m.ExposureReport.UnlistedErr)
+					blockedItems := unlistedFailures(m.Blocked)
+					if len(blockedItems) > 0 {
+						blockedShownInUnlisted = true
+						for _, b := range blockedItems {
+							if !slices.Contains(unlisted, b) {
+								blockedShownInUnlisted = false
+								break
+							}
+						}
+					}
+				}
 				if !blockedShownInUnlisted {
 					readable(m.Blocked.Error())
 				}

@@ -906,23 +906,23 @@ func TestBatch4Ba1bc46RealBackendRework(t *testing.T) {
 		if rep == nil || rep.UnlistedErr == nil {
 			t.Fatalf("缺少多条 UnlistedErr：%+v", rep)
 		}
-		entries := errorEntries(rep.UnlistedErr)
-		if len(entries) != 2 {
-			t.Fatalf("预期 2 条不同 UnlistedErr，实际=%d：%q", len(entries), entries)
+		items := unlistedFailures(rep.UnlistedErr)
+		if len(items) != 2 {
+			t.Fatalf("预期 2 条不同 UnlistedErr，实际=%d：%+v", len(items), items)
 		}
 		joined := strings.Join(v.Texts(), "\n")
-		for i, entry := range entries {
-			if got := strings.Count(joined, entry); got != 1 {
-				t.Fatalf("第 %d 条 UnlistedErr 应只显示 1 次（实际 %d 次）：entry=%q\n%s", i+1, got, entry, joined)
+		for i, item := range items {
+			if got := strings.Count(joined, item.reason); got != 1 {
+				t.Fatalf("第 %d 条 UnlistedErr 应只显示 1 次（实际 %d 次）：reason=%q\n%s", i+1, got, item.reason, joined)
 			}
 		}
 		clickAll(t, v, "复制未列项详情 1")
-		if v.Clipboard() != entries[0] {
-			t.Fatalf("第一条复制不匹配：got=%q want=%q", v.Clipboard(), entries[0])
+		if v.Clipboard() != formatStructuredFailureCopy(items[0]) {
+			t.Fatalf("第一条复制不匹配：got=%q want=%q", v.Clipboard(), formatStructuredFailureCopy(items[0]))
 		}
 		clickAll(t, v, "复制未列项详情 2")
-		if v.Clipboard() != entries[1] {
-			t.Fatalf("第二条复制不匹配：got=%q want=%q", v.Clipboard(), entries[1])
+		if v.Clipboard() != formatStructuredFailureCopy(items[1]) {
+			t.Fatalf("第二条复制不匹配：got=%q want=%q", v.Clipboard(), formatStructuredFailureCopy(items[1]))
 		}
 	})
 
@@ -995,6 +995,276 @@ func TestBatch4Ba1bc46RealBackendRework(t *testing.T) {
 		}
 		if !strings.Contains(rowUnsaved, "个人记录未保存") {
 			t.Fatalf("确未保存时项目行内结果应保留「个人记录未保存」：%s", rowUnsaved)
+		}
+	})
+}
+
+func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
+	t.Run("FE1_两条同reason不同原文的登记读取失败均保留原文且分别可复制", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		betaDir := filepath.Join(l.Home, "kit", "beta")
+		installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		installSingleSkill(t, l, betaDir, "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+
+		posts := make(chan func(), 16)
+		a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+		defer a.TerminateInFlight()
+		next := func() func() {
+			select {
+			case fn := <-posts:
+				return fn
+			case <-time.After(5 * time.Second):
+				t.Fatal("后台回调超时")
+				return nil
+			}
+		}
+		next()()
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		clickAll(t, v, "alpha 档位 常驻自动", "仅手动")
+		testkit.Write(t, regPath, "broken")
+		clickAll(t, v, "确认更改")
+		first := next()
+
+		clickAll(t, v, "beta 档位 常驻自动", "仅手动")
+		testkit.Write(t, regPath, "{")
+		clickAll(t, v, "确认更改")
+		second := next()
+
+		first()
+		second()
+		v.Frame()
+		if _, ok := v.AccessNamed("取消"); ok {
+			clickAll(t, v, "取消")
+		}
+
+		rep := a.Model().ExposureReport
+		if rep == nil || rep.UnlistedErr == nil {
+			t.Fatalf("缺少 UnlistedErr：%+v", rep)
+		}
+		items := unlistedFailures(rep.UnlistedErr)
+		if len(items) != 2 {
+			t.Fatalf("不同原文的两条登记读取失败不得合并，实际=%d：%+v", len(items), items)
+		}
+		joined := strings.Join(v.Texts(), "\n")
+		for _, item := range items {
+			if item.rawErr == "" || !strings.Contains(joined, item.rawErr) {
+				t.Fatalf("界面缺少系统原文 %q：%s", item.rawErr, joined)
+			}
+		}
+		clickAll(t, v, "复制未列项详情 1")
+		if !strings.Contains(v.Clipboard(), items[0].rawErr) {
+			t.Fatalf("第一条复制缺少原文 %q：clip=%q", items[0].rawErr, v.Clipboard())
+		}
+		clickAll(t, v, "复制未列项详情 2")
+		if !strings.Contains(v.Clipboard(), items[1].rawErr) {
+			t.Fatalf("第二条复制缺少原文 %q：clip=%q", items[1].rawErr, v.Clipboard())
+		}
+	})
+
+	t.Run("FE2_关闭全停结果后仅失败宿主挂错_已撤回宿主不挂他人错误", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "claude")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{
+			p.Codex:  p.Indexed,
+			p.Claude: p.Direct,
+		})
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+		defer v.Close()
+
+		clickAll(t, v, "更多 alpha", "全部停用")
+		dir := filepath.Join(l.Home, ".codex", "skills", "alpha", "agents")
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		clickAll(t, v, "确认停用")
+		_ = os.Chmod(dir, 0o755)
+
+		if err := v.Focus("关闭"); err != nil {
+			t.Fatal(err)
+		}
+		v.Key(0, ui.KeyEnter)
+		v.Advance(time.Second)
+
+		joined := strings.Join(v.Texts(), " ")
+		if got := strings.Count(joined, "permission denied"); got != 1 {
+			t.Fatalf("关闭全停结果后错误不应挂到已撤回宿主，permission denied 应只出现 1 次，实际=%d：%s", got, joined)
+		}
+		if !strings.Contains(joined, "alpha · Claude Code 已停用。") {
+			t.Fatalf("已撤回的 Claude Code 应显示已停用：%s", joined)
+		}
+	})
+
+	t.Run("FE3_接管登记外部修改在界面与剪贴板均只完整出现一次", func(t *testing.T) {
+		l := testkit.New(t)
+		repo := filepath.Join(l.Home, "kit")
+		skillDir := filepath.Join(repo, "skills", "release-notes")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: release-notes\ndescription: 生成发布说明\n---\n# release-notes\n")
+		testkit.Repository(t, repo, "https://github.com/demo/kit.git")
+		sourceHostsWithGitCmd(t, l, "antigravity", "codex")
+		testkit.Write(t, filepath.Join(l.Home, ".gemini", "GEMINI.md"), "# 个人规则\n保持简洁。\n")
+		if err := os.MkdirAll(filepath.Join(l.Home, ".codex", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(skillDir, filepath.Join(l.Home, ".codex", "skills", "release-notes")); err != nil {
+			t.Fatal(err)
+		}
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		testkit.Write(t, regPath, `{"schemaVersion":2,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[]}`)
+		beforeReg, err := os.ReadFile(regPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a := app.Open(l)
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "交给 KitMesh 接管", "Antigravity")
+		if err := os.WriteFile(regPath, append(beforeReg, ' '), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clickAll(t, v, "确认接管并启用")
+
+		joined := strings.Join(v.Texts(), "\n")
+		clickAll(t, v, "复制详情")
+		clip := v.Clipboard()
+		for name, text := range map[string]string{"界面": joined, "剪贴板": clip} {
+			if got := strings.Count(text, "已在外部更改"); got != 1 {
+				t.Fatalf("接管失败 %s 中「已在外部更改」应只出现 1 次，实际=%d：%s", name, got, text)
+			}
+		}
+	})
+
+	t.Run("FE3_FE4_项目设置登记外部修改不重复且不误提示解除目录限制", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "pi")
+		proj := filepath.Join(l.Home, "Atlas")
+		skillDir := filepath.Join(proj, ".agents", "skills", "lint")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		testkit.Write(t, regPath, `{"schemaVersion":2,"projectScanRoots":[{"canonicalPath":"`+proj+`","asFoundPath":"`+proj+`"}],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[]}`)
+		beforeReg, err := os.ReadFile(regPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a := app.Open(l)
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "lint 档位 常驻自动", "仅手动")
+		testkit.Write(t, regPath, string(beforeReg)+" ")
+		clickAll(t, v, "确认更改", "关闭")
+
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "解除记录目录限制") {
+			t.Fatalf("登记被外部修改时不得提示解除目录限制：%s", joined)
+		}
+		if !strings.Contains(joined, "请重新读取登记后核对当前设置") {
+			t.Fatalf("登记被外部修改时应提示重新读取后核对：%s", joined)
+		}
+		if got := strings.Count(joined, "已在外部更改"); got != 1 {
+			t.Fatalf("项目设置失败原因应只出现 1 次，实际=%d：%s", got, joined)
+		}
+	})
+
+	t.Run("FE5_批量部分成功且有文件已改写时副标题写明部分文件已更新", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "批量调整", "Codex", "Codex 默认目标")
+		v.Key(0, ui.KeyDown)
+		v.Key(0, ui.KeyEnter)
+		v.Frame()
+		clickAll(t, v, "预览本次批量调整")
+		dir := filepath.Join(l.Home, ".codex", "skills", "beta", "agents")
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		clickAll(t, v, "确认批量调整（2 个技能，2 处改动）")
+		_ = os.Chmod(dir, 0o755)
+
+		joined := strings.Join(v.Texts(), " ")
+		if !strings.Contains(joined, "部分文件已更新") {
+			t.Fatalf("批量部分成功且有 EntryCompleted 时副标题应写明「部分文件已更新」：%s", joined)
+		}
+	})
+
+	t.Run("FE6", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+		policyDir := filepath.Join(l.Home, ".codex", "skills", "beta", "agents")
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+		defer v.Close()
+
+		clickAll(t, v, "beta · Codex")
+		if err := os.Chmod(policyDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(policyDir, 0o755) })
+		clickAll(t, v, "确认停用")
+		_ = os.Chmod(policyDir, 0o755)
+
+		for _, btn := range []string{"关闭", "重新检查"} {
+			r, ok := v.Find(btn)
+			if !ok {
+				t.Fatalf("未找到按钮 %q", btn)
+			}
+			if r.Y < 0 || r.Y+r.H > 594 {
+				t.Fatalf("860x594 下按钮 %q 不在首屏可见区域内：rect=%+v", btn, r)
+			}
+		}
+		if err := v.Click("关闭"); err != nil {
+			t.Fatalf("首屏直接点击「关闭」失败：%v", err)
+		}
+		// 再开一次核对首屏直接点击「重新检查」
+		state2 := newWindowState(a)
+		v2 := ui.NewTester(func() { mainWindow(a, l, state2) }, 860, 594)
+		defer v2.Close()
+		if err := v2.Click("重新检查"); err != nil {
+			t.Fatalf("首屏直接点击「重新检查」失败：%v", err)
+		}
+	})
+
+	t.Run("FED_有成功目标同时带UnlistedErr时不得显示全部生效", func(t *testing.T) {
+		a := app.Open(testkit.New(t))
+		rep := &app.ExposureOutcomeReport{
+			Origin:      "batch-exposure:1",
+			UnlistedErr: errors.New("未完成"),
+			Outcomes:    []app.ExposureTargetOutcome{{Host: p.Codex, Name: "one", Level: p.Direct, ClaimSaved: true}},
+		}
+		v := ui.NewTester(func() {
+			setTheme()
+			batchOutcomeBannerForReport(a, newWindowState(a), rep)
+		}, 860, 594)
+		defer v.Close()
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "全部生效") {
+			t.Fatalf("带 UnlistedErr 时不得显示「全部生效」：%s", joined)
+		}
+		if !strings.Contains(joined, "批量调整未完全确认") || !strings.Contains(joined, "未完成") {
+			t.Fatalf("应提示未完全确认并展示 UnlistedErr：%s", joined)
 		}
 	})
 }

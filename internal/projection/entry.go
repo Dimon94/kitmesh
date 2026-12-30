@@ -47,15 +47,20 @@ func (m marker) matches(t p.InstallTarget) bool {
 }
 
 func readMarker(path string) (marker, error) {
+	m, _, err := readMarkerFile(path)
+	return m, err
+}
+
+func readMarkerFile(path string) (marker, []byte, error) {
 	var m marker
 	data, err := readRegular(path)
 	if err != nil {
-		return m, err
+		return m, nil, err
 	}
 	if json.Unmarshal(data, &m) != nil {
-		return m, blocked(path, "受管标记无法解析。请恢复原标记后重新确认。")
+		return m, nil, blocked(path, "受管标记无法解析。请恢复原标记后重新确认。")
 	}
-	return m, nil
+	return m, data, nil
 }
 
 type artifact struct {

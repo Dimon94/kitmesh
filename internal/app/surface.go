@@ -29,6 +29,7 @@ type Inspection struct {
 	AntigravityMode    p.IndexMode
 	facts              readmodel.SurfaceFacts
 	samples            []p.SessionObservation
+	targets            map[p.CanonicalPath]bool
 }
 
 // SelectedResidue 用本轮全部宿主的入口定位唯一原件，只返回当前范围的残留。
@@ -133,7 +134,10 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 		if prev != nil && prev.Report.Scope == scope && prev.Row.RowID == row.RowID {
 			next.samples = prev.samples
 		}
-		next.Report = readmodel.Surface(m.Catalog, scope, facts, next.samples)
+		next.Report = readmodel.Surface(m.Catalog, scope, facts, nil)
+		if len(next.samples) > 0 {
+			a.reviewSamples(next)
+		}
 		if row.RowID != "" {
 			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues)
 			for _, hint := range slices.Concat(m.Residue.SharedConfigHints, m.Residue.UnverifiedPi) {
@@ -191,10 +195,42 @@ func (a *App) ReviewSession(observation p.SessionObservation) {
 	}
 	next := *m.Inspection
 	next.samples = append(slices.Clone(next.samples), observation)
-	next.Report = readmodel.Surface(next.catalog, next.Report.Scope, next.facts, next.samples)
+	a.reviewSamples(&next)
 	next.Detail.UpdateCells(next.Report)
 	m.Inspection = &next
 	a.model.Set(m)
+}
+
+// 只核对本轮目录中已有的目标，不按会话给出的任意路径读盘，也不回填采样摘要。
+func (a *App) reviewSamples(v *Inspection) {
+	f := v.facts
+	f.At = a.now()
+	// 首次接收样本前固定目录范围。旁路反证只列在报告里，不纳入读盘范围。
+	if v.targets == nil {
+		v.targets = map[p.CanonicalPath]bool{}
+		for _, path := range v.Report.Paths {
+			if path.Location.Workspace == v.Report.Scope.Workspace {
+				v.targets[path.Location.Dir] = true
+			}
+		}
+	}
+	f.Digests = map[p.CanonicalPath]string{}
+	f.Versions = map[p.Host]map[string]string{}
+	for _, s := range v.samples {
+		if !v.targets[s.Target.Dir] || s.Workspace != v.Report.Scope.Workspace || v.Report.Scope.Host != "" && s.Host != v.Report.Scope.Host || !slices.ContainsFunc(f.Profiles, func(profile p.Profile) bool { return profile.Host == s.Host }) {
+			continue
+		}
+		if _, ok := f.Digests[s.Target.Dir]; !ok {
+			f.Digests[s.Target.Dir], _ = discovery.TargetDigest(s.Target.Dir)
+		}
+		if f.Versions[s.Host] == nil {
+			f.Versions[s.Host] = map[string]string{}
+		}
+		if _, ok := f.Versions[s.Host][s.Runtime]; !ok {
+			f.Versions[s.Host][s.Runtime] = hostprofile.Version(a.locations.Home, s.Host, s.Runtime)
+		}
+	}
+	v.Report = readmodel.Surface(v.catalog, v.Report.Scope, f, v.samples)
 }
 
 // ObserveAntigravity 只读用户选定的请求库中最近的完整请求，不保存正文。请求绑定当前范围、所选运行形态和

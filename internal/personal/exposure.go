@@ -197,6 +197,9 @@ const (
 
 // SessionObservation 只记录证据位置，不含会话正文。每个维度须来自独立会话。
 type SessionObservation struct {
+	// TargetDigest 是采样时原件的目录指纹。ControlSession 指向同批独立成功的正对照。
+	TargetDigest                   string
+	ControlSession                 string
 	Platform, HostVersion, Runtime string
 	Host                           Host
 	Workspace                      CanonicalPath

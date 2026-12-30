@@ -17,6 +17,11 @@ import (
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
+// TargetDigest 按扫描原件的同一算法核对当前目录，包括正文与资源。
+func TargetDigest(dir personal.CanonicalPath) (string, error) {
+	return fingerprint(string(dir), string(dir))
+}
+
 func fingerprint(dir, boundary string) (string, error) {
 	var paths []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

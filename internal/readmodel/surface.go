@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ var _ p.Surface[SurfaceFacts, SurfaceReport] = Surface
 
 // SurfaceFacts 是一次只读核对取得的磁盘事实。Readbacks 按主张逐目标读回，Reach 按目录列出读者与候选。
 type SurfaceFacts struct {
+	Digests   map[p.CanonicalPath]string
+	Versions  map[p.Host]map[string]string
 	Records   p.Records
 	Profiles  []p.Profile
 	Blocked   []p.BlockedHost
@@ -168,12 +171,7 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Location.Dir, b.Location.Dir))
 	})
 	report.Collisions = nameCollisions(catalog.Installations, scope)
-	sessions := map[string]int{}
-	for _, s := range samples {
-		if s.Workspace == scope.Workspace && s.Session != "" {
-			sessions[s.Session]++
-		}
-	}
+	batch := reviewBatch(scope, report.Paths, facts, samples)
 	for i := range report.Paths {
 		path := &report.Paths[i]
 		for _, profile := range facts.Profiles {
@@ -195,7 +193,7 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 				}
 			}
 			for _, d := range dimensions {
-				host.Cells = append(host.Cells, cell(d, scope, *path, host, samples, sessions))
+				host.Cells = append(host.Cells, batch.cell(d, *path, host))
 			}
 			path.Hosts = append(path.Hosts, host)
 		}
@@ -271,43 +269,122 @@ func expected(records p.Records, scope p.SurfaceScope, path SurfacePath, host p.
 	return p.Unselected
 }
 
-// cell 只采用目标、宿主、档位与模式都与当前一致，证据位置、平台、版本、运行形态和时间齐全且会话独立的样本。
-func cell(d p.Dimension, scope p.SurfaceScope, path SurfacePath, host SurfaceHost, samples []p.SessionObservation, sessions map[string]int) SurfaceCell {
-	c := SurfaceCell{Dimension: d}
-	var stale, missing, duplicate bool
+// 同批已限定工作区和平台，每个宿主的运行形态只接受当前版本。
+type sessionKey struct {
+	host          p.Host
+	runtime, name string
+}
+
+// 先排除过期和缺证样本，再核对独立正对照，最后统计实际参与判定的会话。
+type sessionBatch struct {
+	samples []p.SessionObservation
+	used    map[sessionKey]int
+	reasons map[sessionCell]string
+}
+type sessionCell struct {
+	host      p.Host
+	dir       p.CanonicalPath
+	dimension p.Dimension
+}
+
+func reviewBatch(scope p.SurfaceScope, paths []SurfacePath, f SurfaceFacts, samples []p.SessionObservation) sessionBatch {
+	b := sessionBatch{used: map[sessionKey]int{}, reasons: map[sessionCell]string{}}
+	controls := map[sessionKey][]p.SessionObservation{}
+	var valid []p.SessionObservation
 	for _, s := range samples {
-		if s.Dimension != d || s.Host != host.Host || s.Workspace != scope.Workspace || !sameDir(s.Target.Dir, path.Location.Dir) {
+		if s.Workspace != scope.Workspace || scope.Host != "" && s.Host != scope.Host {
 			continue
 		}
+		key := sessionCell{s.Host, s.Target.Dir, s.Dimension}
+		i := slices.IndexFunc(paths, func(path SurfacePath) bool {
+			return path.Location.Dir == s.Target.Dir && path.Location.Workspace == scope.Workspace
+		})
+		if i < 0 || !slices.Contains(dimensions, s.Dimension) {
+			continue
+		}
+		version := f.Versions[s.Host][s.Runtime]
+		mode := cmp.Or(p.IndexMode(f.Records.IndexModes[s.Host]), p.StaticIndex)
+		for _, index := range f.Indexes {
+			if index.Host == s.Host && index.Actual != "" {
+				mode = index.Actual
+				break
+			}
+		}
 		switch {
-		case s.Deviation != "":
-			c.Counter = append(c.Counter, s)
-		case s.Level != host.Expected || (host.Host == p.Antigravity || host.Expected == p.Indexed) && s.Mode != host.Mode:
-			stale = true
-		case s.Evidence == "" || s.Session == "" || s.Platform == "" || s.HostVersion == "" || s.Runtime == "" || s.At.IsZero():
-			missing = true
-		case sessions[s.Session] > 1:
-			duplicate = true
-			c.Samples = append(c.Samples, s)
+		case s.Session == "" || s.Evidence == "" || s.Platform == "" || s.Runtime == "" || s.HostVersion == "" || s.At.IsZero() || s.At.After(f.At) || s.TargetDigest == "" || (s.Verdict != p.Yes && s.Verdict != p.No):
+			b.reasons[key] = "缺少有效的会话证据、时间或原件摘要。"
+		case version == "":
+			b.reasons[key] = "无法确认当前版本"
+		case s.Target.Workspace != scope.Workspace || s.Platform != runtime.GOOS || s.HostVersion != version || s.Mode != mode || s.Level != expected(f.Records, scope, paths[i], s.Host) || s.TargetDigest != f.Digests[s.Target.Dir]:
+			b.reasons[key] = "采样环境、目标内容、档位或索引模式已变化。请新开会话复核。"
+		case s.ControlSession == "":
+			id := sessionKey{s.Host, s.Runtime, s.Session}
+			controls[id] = append(controls[id], s)
+			b.reasons[key] = "缺少独立的成功正对照。"
 		default:
+			valid = append(valid, s)
+		}
+	}
+	referenced := map[sessionKey]bool{}
+	observed := map[sessionKey]bool{}
+	for _, s := range valid {
+		id := sessionKey{s.Host, s.Runtime, s.ControlSession}
+		c := controls[id]
+		if len(c) != 1 || c[0].Verdict != p.Yes || c[0].Deviation != "" || s.ControlSession == s.Session {
+			b.reasons[sessionCell{s.Host, s.Target.Dir, s.Dimension}] = "缺少同一环境下唯一、独立的成功正对照。"
+			continue
+		}
+		referenced[id] = true
+		b.samples = append(b.samples, s)
+		observed[sessionKey{s.Host, s.Runtime, s.Session}] = true
+	}
+	// 对照与观测共用会话时，两边都不能作证。缺少合格对照的样本不占用会话。
+	b.samples = slices.DeleteFunc(b.samples, func(s p.SessionObservation) bool {
+		id := sessionKey{s.Host, s.Runtime, s.Session}
+		if !referenced[id] && !observed[sessionKey{s.Host, s.Runtime, s.ControlSession}] {
+			b.used[id]++
+			return false
+		}
+		b.reasons[sessionCell{s.Host, s.Target.Dir, s.Dimension}] = "正对照与观测共用一个会话，证据不独立。请新开会话复核。"
+		return true
+	})
+	return b
+}
+
+func (b sessionBatch) cell(d p.Dimension, path SurfacePath, host SurfaceHost) SurfaceCell {
+	c := SurfaceCell{Dimension: d}
+	var duplicate, conflict bool
+	for _, s := range b.samples {
+		if s.Dimension != d || s.Host != host.Host || s.Target.Dir != path.Location.Dir {
+			continue
+		}
+		duplicate = duplicate || b.used[sessionKey{s.Host, s.Runtime, s.Session}] > 1
+		if s.Deviation != "" {
+			if d != p.Explicit {
+				c.Counter = append(c.Counter, s)
+				continue
+			}
+			s.Verdict = p.No
+			c.Counter = append(c.Counter, s)
+		} else {
 			c.Samples = append(c.Samples, s)
 		}
+		if c.Verdict != p.Unknown && c.Verdict != s.Verdict {
+			conflict = true
+		}
+		c.Verdict = s.Verdict
 	}
 	switch {
 	case duplicate:
+		c.Verdict = p.Unknown
 		c.Reason = "多个维度共用一个会话，证据不独立。请为每个维度新开会话。"
-	case len(c.Samples) > 0 && slices.ContainsFunc(c.Samples, func(s p.SessionObservation) bool { return s.Verdict != c.Samples[0].Verdict }):
+	case conflict:
+		c.Verdict = p.Unknown
 		c.Reason = "会话证据相互矛盾，双方均保留。请新开会话复核。"
-	case len(c.Samples) > 0 && c.Samples[0].Verdict != p.Unknown:
-		c.Verdict = c.Samples[0].Verdict
-	case len(c.Counter) > 0:
+	case len(c.Counter) > 0 && len(c.Samples) == 0:
 		c.Reason = "会话读取了其他目标，只计为反证。"
-	case stale:
-		c.Reason = "证据记录的档位或索引模式与当前不符，已过期。请按当前设置新开会话。"
-	case missing:
-		c.Reason = "缺少会话轨迹、平台、宿主版本、运行形态或时间，不判通过或失败。"
-	default:
-		c.Reason = "尚无独立新会话证据。"
+	case c.Verdict == p.Unknown:
+		c.Reason = cmp.Or(b.reasons[sessionCell{host.Host, path.Location.Dir, d}], "尚无独立新会话证据。")
 	}
 	return c
 }

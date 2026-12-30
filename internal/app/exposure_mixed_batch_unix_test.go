@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -39,6 +40,14 @@ func TestS6MixedBatchStopsAndChanges(t *testing.T) {
 			if !tc.sameSkill {
 				a, gamma, gammaOriginal = batch1InstallPersonal(t, l, "gamma", levels)
 			}
+			a = app.Open(l)
+			history := loadreport.NewHistory(l)
+			beforeUsage, err := history.Load()
+			if err != nil || len(beforeUsage) < 2 {
+				t.Fatalf("缺少停用和改档前的宿主用法：%+v %v", beforeUsage, err)
+			}
+			historyPath := filepath.Join(support(l), "load-history.json")
+			oldHistory := readFile(t, historyPath)
 			items := []p.Selection{
 				batch2Selection(t, a, alpha.ID, alphaOriginal.Path, tc.stopHost, p.Disabled),
 				batch2Selection(t, a, gamma.ID, gammaOriginal.Path, p.Codex, p.Indexed),
@@ -49,8 +58,9 @@ func TestS6MixedBatchStopsAndChanges(t *testing.T) {
 			}
 			raw := batch1RegistryBytes(t, l)
 			a.CancelPreview()
-			if err := a.ConfirmExposurePlan(plan.ID); err != nil || !bytes.Equal(raw, batch1RegistryBytes(t, l)) {
-				t.Fatalf("取消后确认改变了登记：%v", err)
+			if err := a.ConfirmExposurePlan(plan.ID); err != nil || !bytes.Equal(raw, batch1RegistryBytes(t, l)) ||
+				!bytes.Equal(oldHistory, readFile(t, historyPath)) {
+				t.Fatalf("取消后确认改变了登记或用法：%v", err)
 			}
 			plan = a.PreviewExposurePlan("S6", items)
 			if err := a.ConfirmExposurePlan(plan.ID); err != nil {
@@ -66,6 +76,27 @@ func TestS6MixedBatchStopsAndChanges(t *testing.T) {
 					return match(o.Target.Claim) && o.Err == nil
 				}) {
 					t.Fatalf("目标没有读回已确认的档位：%+v", item)
+				}
+			}
+			rows, err := history.Load()
+			added := 2
+			if tc.stopHost == p.Codex {
+				added = 1
+			}
+			if err != nil || len(rows) != len(beforeUsage)+added {
+				t.Fatalf("混合批应为每个变化的宿主新增一条用法：%+v %v", rows, err)
+			}
+			for i, item := range items {
+				name := "alpha"
+				if i == 1 && !tc.sameSkill {
+					name = "gamma"
+				}
+				if !slices.ContainsFunc(rows[len(beforeUsage):], func(row p.LoadSnapshot) bool {
+					return row.Host == item.Host && slices.ContainsFunc(row.Skills, func(u p.SkillUsage) bool {
+						return u.Name == name && u.Level == item.Level
+					})
+				}) {
+					t.Fatalf("混合用法没有计入宿主 %s 的 %s 档位：%+v", item.Host, item.Level, rows[len(beforeUsage):])
 				}
 			}
 			if _, err := os.Lstat(plan.Impact.Targets[0].Path); !os.IsNotExist(err) {

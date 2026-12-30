@@ -136,6 +136,11 @@ func (p *projection) Apply(change mcp.PersonalChange) (mcp.HostFact, error) {
 }
 
 func (p *projection) restoreSource(last receipt) (document, backup, mcp.HostFact, error) {
+	return p.checkedSource(last, false)
+}
+
+// 用户确认断开后允许无关字段变化。单槽、入口归属及替换前文件核对仍然生效。
+func (p *projection) checkedSource(last receipt, confirmedDisconnect bool) (document, backup, mcp.HostFact, error) {
 	var slot backup
 	if p.load("slot", &slot) != nil || slot.Operation != last.Request.Operation || sha256.Sum256(slot.encode()) != last.Original {
 		f := &mcp.Failure{Code: mcp.BackupFailed, Path: p.dir, Reason: "无法核对上次写入的原件。", Remedy: "保留现场，重新载入资源库。"}
@@ -145,7 +150,7 @@ func (p *projection) restoreSource(last receipt) (document, backup, mcp.HostFact
 	if err != nil {
 		return document{}, backup{}, mcp.HostFact{}, err
 	}
-	if !last.matches(current) {
+	if !confirmedDisconnect && !last.matches(current) {
 		return document{}, backup{}, mcp.HostFact{}, p.changed()
 	}
 	fact, err := p.profile.Inspect(current.raw, last.Result)

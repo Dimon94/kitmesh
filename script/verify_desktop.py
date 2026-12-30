@@ -83,9 +83,35 @@ def check_window(home, config, request, press, key, search, expect, capture):
     gate = home / "proceed"
     summary = "检查全部完成：成功 1 · 失败 0 · 不适用 1"
     row = "one　核对上游版本"
-    assert "检查更新" not in expect("检查中 0/1")
+    shown = expect("检查中 0/1")
+    toggle, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
+    assert toggle.get("role") == "button" and toggle.get("label") == "检查更新" and "检查更新" in shown, (toggle, shown)
+    assert {"busy", "disabled"} <= set(toggle.get("states", [])) and "offscreen" not in toggle.get("states", []), toggle
+    transfers = home / "transfers"
+    deadline = time.monotonic() + 10
+    while not transfers.exists() or not transfers.read_text().splitlines():
+        if time.monotonic() >= deadline:
+            raise AssertionError("首次检查未启动 Git 传输")
+        request("idle")
+    assert len(transfers.read_text().splitlines()) == 1
+    press("check")
+    request("idle")
+    assert len(transfers.read_text().splitlines()) == 1
     gate.touch()
     expect(summary, "检查更新", "全部更新")
+    deadline = time.monotonic() + 10
+    while True:
+        restored, = (n for n in request("tree")["nodes"] if n.get("key") == "check")
+        if restored["id"] != toggle["id"] or "busy" not in restored.get("states", []):
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("检查完成后检查更新仍处于忙碌状态", restored)
+        request("idle")
+    assert restored["id"] == toggle["id"], (toggle, restored)
+    assert restored.get("role") == "button" and restored.get("label") == "检查更新", restored
+    assert not {"busy", "disabled", "offscreen"} & set(restored.get("states", [])), restored
+    assert "press" in restored.get("actions", []), restored
+    assert len(transfers.read_text().splitlines()) == 1
     press("repo:example.invalid/Demo/one")
     search("release", 1, [row])
     gate.unlink()
@@ -146,7 +172,7 @@ def check_window(home, config, request, press, key, search, expect, capture):
         assert " fetch " in command and "example.invalid" in command, command
         print("S3 退出前 Git", git_pid, command.strip(), "传输", ssh_pid, flush=True)
         capture("check-quitting")
-    if os.name != "nt":
+    if sys.platform != "darwin" and os.name != "nt":
         key("CmdOrCtrl+W")
     return slots, pids
 
@@ -612,7 +638,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
         press("scope-picker")
         expect("管理项目文件夹…")
         choices = [n for n in request("tree")["nodes"] if n.get("key") in ("personal", "projects")
-                   or n.get("key", "").startswith("scope:")]
+                   or isinstance(n.get("key"), str) and n["key"].startswith("scope:")]
         assert [(n["key"], n["role"]) for n in choices[:2]] == [("personal", "button"), ("projects", "button")]
         assert [n["key"] for n in choices if "selected" in n.get("states", [])] == [name], choices
         key("Escape")
@@ -878,7 +904,7 @@ def run(binary, output, home, phase):
         try:
             with automation_stream(process, address) as stream:
                 result = exercise(stream, home, config, output, phase)
-            if phase in (4, 5) and sys.platform == "darwin":
+            if phase >= 3 and sys.platform == "darwin":
                 subprocess.run(["osascript", "-l", "JavaScript", "-e",
                                 f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate"],
                                check=True)
@@ -904,7 +930,7 @@ def run(binary, output, home, phase):
                         except ProcessLookupError:
                             continue
                         raise AssertionError(f"退出后 Git 传输仍存活 {pid}")
-                    print("S3 关窗实际退出，已回收 Git 和传输进程", pids, flush=True)
+                    print("S3 应用退出，已回收 Git 和传输进程", pids, flush=True)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -925,7 +951,7 @@ def run(binary, output, home, phase):
         registry = json.loads((config / "com.dimon.kitmesh/registry.json").read_text(encoding="utf-8"))
         assert registry["checkoutObservations"] == slots, registry
         assert not (first / "release.txt").exists()
-        action = "系统退出" if os.name == "nt" else "关窗退出"
+        action = "系统退出" if os.name == "nt" else "应用退出" if sys.platform == "darwin" else "关窗退出"
         print(f"S13 {action}，跟踪版本", tip, "原文、分支、索引和配置未变", after, flush=True)
     elif phase:
         after = protected_files(home, config, env)

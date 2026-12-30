@@ -13,10 +13,11 @@ import (
 )
 
 type editorInput struct {
-	read    func() definition.DraftInput
-	warning *ui.Signal[*mcp.Failure]
-	fields  map[string]ui.Element
-	raw     *ui.TextAreaElement
+	httpAuth func(*ui.Signal[string])
+	read     func() definition.DraftInput
+	warning  *ui.Signal[*mcp.Failure]
+	fields   map[string]ui.Element
+	raw      *ui.TextAreaElement
 }
 
 func (e *editorInput) target(f *mcp.Failure) string {
@@ -42,10 +43,6 @@ func (e *editorInput) report(f *mcp.Failure) {
 			at := utf8.RuneCountInString(text[:min(len(text), offset+f.Column-1)])
 			e.raw.SetTextSelection(at, at)
 		}
-	}
-	if target, ok := e.fields[e.target(f)]; ok {
-		target.Focus()
-		target.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
 }
 
@@ -119,6 +116,9 @@ func (e *editorInput) draw(input definition.DraftInput) {
 				ui.Text("保存时不保留命令和环境变量。").Style(muted)
 			}
 			short("url", "服务器地址", "https://example.invalid/mcp", url)
+			if i == 1 {
+				e.httpAuth(url)
+			}
 			area("headers", "请求头", "Authorization: Bearer ${DOCS_KEY}", headers)
 			ui.Text("每行一个请求头，用冒号分隔。认证头请引用环境变量。").Style(muted)
 		}

@@ -120,3 +120,15 @@ Library 与 Projection 分别依赖共享合同，可独立实现。面板只经
 2. `library/registry.go` 的 `NewWithRouter` 默认接系统钥匙串。`NewWithStore` 允许测试隔离存储。调用方经 `OAuthLibrary.OAuthSession` 按登记 ID、URL、Client ID 取得同一凭据和刷新锁，登录密钥只传给 Session。移除、改源、换客户端和关闭授权在登记替换后撤销并清除整条凭据。`library/route.go` 在分组交付成功后交接旧目标。`library/library.go` 的返回快照用 `OAuthCleanup` 报告结果。LocalCleared 为假时提示检查钥匙串，RemoteMayRemainValid 为真时提示到服务端撤销。清理失败不回滚登记。
 3. `router/router.go` 按服务器共享授权会话，重连复用，配置变更时替换。列举失败在原失败表给出登录或解锁指引，调用失败返回脱敏错误。`transport/remote.go` 的 OpenOAuth 只接受 Streamable HTTP，每次发送前取令牌，401 只用遭拒令牌刷新并重发一次。拒绝重定向。`transport/session.go` 禁止透传 OAuth 上游原始错误，`transport/failure.go` 区分登录失效和存储不可用。
 4. 临时 HOME 中运行 `go test -race -count=1 ./internal/mcp/transport ./internal/mcp/router ./internal/mcp/library -run TestOAuth`。三个目录的 `oauth_test.go` 分别验证单次重发与脱敏、双宿主共享登录与并发刷新、登记重开与清理结果。
+
+## #322 路由状态读回与复制
+
+- `projection.go` 的 `RouteInspector.InspectRoutes(RouteSettings)` 只读。由 `projection/route.go` 逐宿主核对分组请求、回执、原件、当前文件和登记名称及地址。缺证或不一致返回待核实。路由同名冲突通过 Failure.Field 标识宿主。`RouteConfig` 用相同编码在空文档生成复制片段。
+- `library/library.go` 把核对结果放入 `library.go` 的 `Snapshot.RouteHosts`，不写进登记。连接集合只表示意图。`router/router.go` 与核对逻辑共用 `RoutePrefix`。面板用 Controller 管理实际监听，读取和保存分别接入 `library.New` 与 `library.NewWithRouter`。
+- `library.go` 的 `Change.ConfirmedDisconnect` 只适用于用户确认断开的一个已连接宿主。`library/route.go` 仅为本次交付传递确认。`projection/route.go` 与 `projection/projection.go` 仍核对回执、原件和受管入口，以当前文件为替换基线，保留无关字段。普通写入、刷新与恢复原件仍要求整份文件匹配。
+- `router.NewWithContext` 由 Controller 持有取消权。退出先取消预加载和在途请求，排队交付仍能取得监听地址，最后由 Stop 释放端口。仅端口占用返回 `PortInUse`。
+
+## HTTP OAuth 退出
+
+- `library.go` 的 `Router.Logout(ctx, server)` 按服务器 ID、HTTP 地址和 Client ID 匹配授权目标。未挂载或已改源时只退出原授权。返回值 `LocalCleared` 表示本机凭据是否已清除，错误单独表示退出或连接清理失败。
+- `router/router.go` 与重载串行交接。匹配的上游在自身锁内退出、清空工具、停止空闲计时、关闭连接并检查 `Done`。重登后的请求重新建连，其他服务器及监听不变。`router/oauth_test.go` 的 `TestOAuthSharedRoute` 和 `TestLogoutHandoff` 验证退出、重载、重登交错与未确认释放。

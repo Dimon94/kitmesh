@@ -17,12 +17,13 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/mcp"
+	"github.com/Dimon94/kitmesh/internal/mcp/definition"
 	"github.com/Dimon94/kitmesh/internal/mcp/oauth"
 	"github.com/Dimon94/kitmesh/internal/mcp/transport"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
-const prefix = "/mcp/kitmesh/route/"
+const prefix = mcp.RoutePrefix
 
 var hosts = []mcp.AgentHost{personal.Claude, personal.Codex, personal.Pi, personal.Antigravity}
 var _ mcp.NewRouter = New
@@ -33,11 +34,13 @@ type client struct {
 }
 
 type router struct {
+	owner     context.Context
 	library   mcp.Library
 	open      transport.Opener
 	idle      time.Duration
 	lifecycle sync.Mutex
 	http      *http.Server
+	serveDone chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
 
@@ -54,7 +57,12 @@ type router struct {
 }
 
 func New(l mcp.Library, open transport.Opener) mcp.Router {
-	return &router{library: l, open: open, idle: 10 * time.Minute}
+	return NewWithContext(context.Background(), l, open)
+}
+
+// NewWithContext 允许退出时先取消预加载和上游请求，保留监听地址直到排队交付完成。
+func NewWithContext(owner context.Context, l mcp.Library, open transport.Opener) mcp.Router {
+	return &router{owner: owner, library: l, open: open, idle: 10 * time.Minute}
 }
 
 func (r *router) Start(settings mcp.RouteSettings) error {
@@ -74,7 +82,7 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	// Windows 的 bind 返回 Winsock 错误码，与 syscall.EADDRINUSE 不同。
 	const wsaAddrInUse = syscall.Errno(10048)
 	if errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse) {
-		return fmt.Errorf("共享入口不可用：端口 %d 已被占用，请释放后重试。", settings.Port)
+		return &mcp.Failure{Code: mcp.PortInUse, Reason: fmt.Sprintf("共享入口不可用：端口 %d 已被占用，请释放后重试。", settings.Port)}
 	}
 	if err != nil {
 		return fmt.Errorf("路由端口不可用，请释放端口后重试。%w", err)
@@ -88,7 +96,7 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	defer r.routes.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.ctx, r.cancel = context.WithCancel(r.owner)
 	r.addr = addr
 	r.pool = make(map[string]*upstream)
 	r.clients = make(map[string]*client)
@@ -98,7 +106,11 @@ func (r *router) Start(settings mcp.RouteSettings) error {
 	r.reload(snap)
 	owner := r.ctx
 	r.http = &http.Server{Handler: Guard(http.HandlerFunc(r.serve)), BaseContext: func(net.Listener) context.Context { return owner }}
-	go r.http.Serve(ln)
+	r.serveDone = make(chan struct{})
+	go func() {
+		defer close(r.serveDone)
+		r.http.Serve(ln)
+	}()
 	return nil
 }
 
@@ -119,6 +131,8 @@ func (r *router) Stop() error {
 	}
 	r.cancel()
 	err := r.http.Close()
+	// 立即退出时 Close 可能先于 Serve 登记监听器。等 Serve 交还端口后才完成停止。
+	<-r.serveDone
 	r.http = nil
 	r.routes.Lock()
 	defer r.routes.Unlock()
@@ -135,6 +149,46 @@ func (r *router) Stop() error {
 		u.mu.Unlock()
 	}
 	return err
+}
+
+// Logout 与重载串行交接目标。只锁当前服务器，凭据清除到旧连接释放之间不允许打开新连接。
+func (r *router) Logout(ctx context.Context, server mcp.LocalServer) (oauth.LogoutResult, error) {
+	lib, ok := r.library.(mcp.OAuthLibrary)
+	if !ok {
+		return oauth.LogoutResult{}, oauth.ErrStore
+	}
+	r.routes.Lock()
+	defer r.routes.Unlock()
+	r.mu.Lock()
+	u := r.pool[server.ID]
+	r.mu.Unlock()
+	session := lib.OAuthSession(server)
+	if session == nil {
+		return oauth.LogoutResult{}, oauth.ErrLogin
+	}
+	if u == nil || u.server.OAuth != server.OAuth || u.server.Link.(definition.HTTP).URL != server.Link.(definition.HTTP).URL {
+		return session.Logout(ctx)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	result, err := session.Logout(ctx)
+	if err != nil {
+		return result, err
+	}
+	r.mu.Lock()
+	u.tools = nil
+	r.notify()
+	r.mu.Unlock()
+	u.stopTimer()
+	if u.session != nil {
+		// Close 返回后同时核对会话终态。清理异常不得把旧连接留给下一次授权。
+		err = u.session.Close()
+		if err == nil && !u.exited() {
+			err = errors.New("无法确认上游连接已关闭")
+		}
+		u.session = nil
+	}
+	return result, err
 }
 
 func (r *router) Reload(s mcp.Snapshot) {
@@ -242,11 +296,15 @@ func released(err error) error {
 	return err
 }
 
-func (u *upstream) close() error {
+func (u *upstream) stopTimer() {
 	if u.timer != nil {
 		u.timer.Stop()
 		u.timer = nil
 	}
+}
+
+func (u *upstream) close() error {
+	u.stopTimer()
 	if u.session == nil {
 		return nil
 	}
@@ -256,10 +314,7 @@ func (u *upstream) close() error {
 }
 
 func (r *router) arm(u *upstream) {
-	if u.timer != nil {
-		u.timer.Stop()
-		u.timer = nil
-	}
+	u.stopTimer()
 	r.mu.Lock()
 	keep := u.server.KeepAlive
 	r.mu.Unlock()

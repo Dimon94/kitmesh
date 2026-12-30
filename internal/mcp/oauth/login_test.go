@@ -338,3 +338,56 @@ func TestCancelAfterRegistration(t *testing.T) {
 		t.Fatal("取消后残留动态客户端或令牌")
 	}
 }
+
+type statusStore struct {
+	MemoryStore
+	fail   bool
+	writes int
+}
+
+func (s *statusStore) Load(ctx context.Context) (Credentials, error) {
+	if s.fail {
+		return Credentials{}, errors.New("synthetic-private")
+	}
+	return s.MemoryStore.Load(ctx)
+}
+func (s *statusStore) Replace(ctx context.Context, c Credentials) error {
+	s.writes++
+	return s.MemoryStore.Replace(ctx, c)
+}
+
+func TestLocalStatus(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	store := &statusStore{}
+	session := New(srv.URL, filepath.Join(t.TempDir(), "lock"), store)
+	check := func(want LocalStatus) {
+		t.Helper()
+		before := store.writes
+		got, err := session.LocalStatus(t.Context())
+		if err != nil || got != want || store.writes != before || calls.Load() != 0 {
+			t.Fatal("本地状态错误或产生副作用")
+		}
+	}
+	check(SignedOut)
+	for _, dynamic := range []bool{false, true} {
+		store.data = Credentials{Dynamic: dynamic, Config: Config{ClientID: "id", ClientSecret: "synthetic-private"}, Metadata: Metadata{Token: srv.URL}, AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", ExpiresAt: time.Now().Add(-time.Minute)}
+		check(Expired)
+		store.data.ExpiresAt = time.Now().Add(time.Minute)
+		check(SignedIn)
+		if _, err := session.Logout(t.Context()); err != nil {
+			t.Fatal("退出失败")
+		}
+		if dynamic {
+			check(SignedOut)
+		} else {
+			check(ClientRetained)
+		}
+	}
+	store.fail = true
+	before := store.writes
+	if status, err := session.LocalStatus(t.Context()); status != 0 || err != ErrStore || store.writes != before || calls.Load() != 0 {
+		t.Fatal("读取失败未隔离")
+	}
+}

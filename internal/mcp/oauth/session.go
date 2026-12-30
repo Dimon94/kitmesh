@@ -250,3 +250,34 @@ func (s *Session) logout(ctx context.Context, clear bool) (LogoutResult, error) 
 func (s *Session) Clear(ctx context.Context) error {
 	return s.update(ctx, func(*Credentials) error { return s.save(ctx, Credentials{}) })
 }
+
+// LocalStatus 只描述本机凭据。零值表示无法读取，不能据此判断远端授权。
+type LocalStatus uint8
+
+const (
+	SignedOut LocalStatus = iota + 1
+	ClientRetained
+	SignedIn
+	Expired
+)
+
+// LocalStatus 只读一次原子记录，不触发续期或网络请求。
+func (s *Session) LocalStatus(ctx context.Context) (LocalStatus, error) {
+	if s.store == nil {
+		return 0, ErrStore
+	}
+	c, err := s.store.Load(ctx)
+	if err != nil {
+		return 0, ErrStore
+	}
+	if c.AccessToken == "" {
+		if !c.Dynamic && c.Config.ClientID != "" {
+			return ClientRetained, nil
+		}
+		return SignedOut, nil
+	}
+	if !c.ExpiresAt.IsZero() && !time.Now().Before(c.ExpiresAt) {
+		return Expired, nil
+	}
+	return SignedIn, nil
+}

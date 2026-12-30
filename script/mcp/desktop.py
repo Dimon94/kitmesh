@@ -51,6 +51,7 @@ class Desktop:
         self.process = None
         self.connections = ExitStack()
         self.number = 0
+        self.action_deadline = None
 
     def request(self, method, **params):
         self.stream.write((json.dumps(dict(id=1, method=method, params=params)) + "\n").encode())
@@ -60,6 +61,7 @@ class Desktop:
         return reply["result"]
 
     def start(self):
+        self.action_deadline = None
         if self.f:
             address, endpoint_name = endpoint(self.f.home, self.number)
             env = dict(self.f.env, MYGO_AUTOMATION=endpoint_name)
@@ -100,16 +102,36 @@ class Desktop:
         self.close()
         self.start()
 
-    def observe(self, path, labels):
-        deadline = time.monotonic() + 8
+    def observe(self, path, labels, wait_list=False, deadline=None, checked=None, invalid_key=None):
+        if deadline is None:
+            deadline = time.monotonic() + 8
         while True:
             self.request("idle")
             tree = self.request("tree")
             nodes = tree["nodes"]
             visible = [n for n in nodes if "offscreen" not in n.get("states", [])]
             shown = [n.get("label", "") for n in visible]
-            if all(label in shown for label in labels) or time.monotonic() >= deadline:
+            keys = {n.get("key") for n in visible}
+            ready = not wait_list or ("mcp-save" not in keys and {"mcp-reload", "mcp-create"} <= keys)
+            if checked is not None:
+                states = {n.get("key"): n.get("states", []) for n in visible}
+                ready = ready and all(key in states and ("checked" in states[key]) == expected
+                                      for key, expected in checked.items())
+            if invalid_key:
+                fields = {n["key"]: n for n in nodes if n.get("key")}
+                target = fields.get(invalid_key)
+                invalid = target is not None and "invalid" in target.get("states", [])
+                focused = target is not None and tree.get("focus") == target["id"]
+                error = bool(fields.get("mcp-error", {}).get("label"))
+                ready = ready and invalid and focused and error
+            if (ready and all(label in shown for label in labels)) or time.monotonic() >= deadline:
                 break
+        if invalid_key:
+            require(ready, f"{invalid_key} 校验未就绪，错误提示={error}，无效标记={invalid}，焦点={focused}")
+        if wait_list:
+            require(ready, "提交后未回到 MCP 列表")
+        if checked is not None:
+            require(ready, "勾选与分配不符")
         controls = {n["key"]: dict(label=n.get("label", ""), value=n.get("value", ""),
                                     visible="offscreen" not in n.get("states", []),
                                     checked="checked" in n.get("states", []), focused=tree.get("focus") == n["id"],
@@ -137,20 +159,64 @@ class Desktop:
         path.write_bytes(png)
         return dict(summary, image=digest(png))
 
-    def screen(self, title, *labels):
+    def screen(self, title, *labels, wait_list=False, deadline=None, checked=None, invalid_key=None):
+        if deadline is None:
+            deadline = self.action_deadline
+        self.action_deadline = None
         self.number += 1
         path = self.t.output / f"{self.t.scenario}-{self.number:02d}-{title}.png"
-        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels))
+        seen = self.t.take(["screen", path.name], lambda: self.observe(path, labels, wait_list, deadline, checked, invalid_key))
         png = path.read_bytes()
         require(png.startswith(b"\x89PNG\r\n\x1a\n") and digest(png) == seen["image"], f"{title} 截图不符")
         require(all(label in seen["labels"] for label in labels), f"{title} 缺少预期文案")
         require(not any("调用成功" in label or "已连接" in label for label in seen["labels"]), "窗口误报调用成功")
         return seen["controls"]
 
-    def press(self, key):
-        if self.f:
+    def wait_controls(self, ready, deadline, message):
+        while True:
             self.request("idle")
-            self.request("act", key=key, action="press")
+            states = {n["key"]: n.get("states", []) for n in self.request("tree")["nodes"] if n.get("key")}
+            if ready(states):
+                return states
+            require(time.monotonic() < deadline, message)
+
+    def press(self, key, *, expect_list=False):
+        if not self.f:
+            return
+        asynchronous = self.t.scenario.startswith(("M02-", "M03-"))
+        self.action_deadline = None
+        deadline = time.monotonic() + 8
+        if asynchronous and (key == "mcp-cancel" or key.startswith("mcp-assign-")):
+            before = self.wait_controls(lambda states: key in states and "disabled" not in states[key],
+                                        deadline, "目标控件尚不可操作")
+        else:
+            self.request("idle")
+        self.request("act", key=key, action="press")
+        if not asynchronous:
+            return
+        if key.startswith("mcp-assign-"):
+            def settled(states):
+                if any(k.startswith(("mcp-retry-", "mcp-keepHost-", "mcp-completeRegistration-")) for k in states):
+                    return True
+                if key not in states or "disabled" in states[key]:
+                    return False
+                return self.t.scenario.startswith("M02-") or ("checked" in states[key]) != ("checked" in before[key])
+            self.wait_controls(settled, deadline, "宿主分配未完成")
+        elif key in ("mcp-save", "mcp-confirm"):
+            def submitted(states):
+                if "mcp-confirm" in states:
+                    return False
+                if "mcp-save" in states:
+                    return not expect_list and "mcp-error" in states and "disabled" not in states["mcp-save"]
+                return ("mcp-reload" in states and "mcp-create" in states
+                        and "disabled" not in states.get("mcp-restore", []))
+            message = "保存后未返回 MCP 列表" if expect_list else "提交后未返回列表或显示编辑错误"
+            self.wait_controls(submitted, deadline, message)
+        elif key == "mcp-cancel" or key.startswith(("mcp-retry-", "mcp-keepHost-", "mcp-completeRegistration-")):
+            self.wait_controls(lambda states: key not in states, deadline, "宿主待办尚未处理完成")
+        else:
+            return
+        self.action_deadline = deadline
 
     def fill(self, **values):
         if self.f:
@@ -187,22 +253,36 @@ class Desktop:
     def toggle_enable(self, server_id, close_after=True):
         self.press("mcp-edit-" + server_id)
         controls = self.screen("详情")
-        require("mcp-enable-" + server_id in controls, "详情内缺少暂停/启用开关")
-        self.press("mcp-enable-" + server_id)
+        key = "mcp-enable-" + server_id
+        require(key in controls, "详情内缺少暂停/启用开关")
+        self.press(key)
+        if not self.f:
+            return
+        deadline = time.monotonic() + 8
         if close_after:
+            def toggled(states):
+                return (key in states and ("checked" in states[key]) != controls[key]["checked"]
+                        and "mcp-dismiss" in states and "disabled" not in states["mcp-dismiss"])
+            self.wait_controls(toggled, deadline, "启停后开关未更新或详情不能关闭")
             self.press("mcp-dismiss")
+            return deadline
+        if self.t.scenario.startswith("M02-"):
+            self.wait_controls(lambda states: key not in states and "mcp-reload" in states,
+                               deadline, "启停待办尚未返回列表")
+            self.action_deadline = deadline
 
     def submit(self, kind, **params):
+        deadline = None
         if kind in ("add", "edit"):
             before = self.t.disk()
             self.form(params["Draft"], kind == "edit")
             require(self.t.disk() == before, "提交前已启动或写入")
             self.press("mcp-save")
         elif kind in ("pause", "resume"):
-            self.toggle_enable(self.t.identity)
+            deadline = self.toggle_enable(self.t.identity)
         else:
             self.press("mcp-assign-" + self.t.identity + "-claude")
-        controls = self.screen("提交")
+        controls = self.screen("提交", wait_list=kind in ("add", "edit", "pause", "resume"), deadline=deadline)
         require("mcp-reload" in controls and "mcp-create" in controls, "提交后未回到 MCP 列表")
 
     def row(self, name, assigned, enabled):

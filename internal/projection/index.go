@@ -77,11 +77,12 @@ func indexEntry(mode string, previous bool) []byte {
 }
 
 type indexDisk struct {
-	exists bool
-	rows   map[string]indexRow
-	data   []byte
-	file   string
-	gaps   []artifact
+	exists    bool
+	ownerData []byte
+	rows      map[string]indexRow
+	data      []byte
+	file      string
+	gaps      []artifact
 }
 
 func dataFiles(mode string) (string, string) {
@@ -94,6 +95,30 @@ func dataFiles(mode string) (string, string) {
 func indexOwner(host p.Host) marker { return marker{SchemaVersion: 1, Kind: "skill-index", Host: host} }
 
 func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
+	out, err := readIndexFiles(t)
+	if err != nil {
+		return out, err
+	}
+	if t.IndexMode == cliMode && (out.exists || t.Claim.Level == p.Indexed) {
+		link := filepath.Join(t.IndexPath, "search")
+		helper := s.search
+		info, err := os.Stat(helper)
+		if !filepath.IsAbs(helper) || err != nil || !searchExecutable(info, helper) {
+			return out, blocked(link, "索引的查询工具不可执行。请恢复应用内工具后重新确认。")
+		}
+		a := artifact{path: link, link: helper}
+		missing, err := a.missing()
+		if err != nil {
+			return out, err
+		}
+		if missing {
+			out.gaps = append(out.gaps, a)
+		}
+	}
+	return out, nil
+}
+
+func readIndexFiles(t p.InstallTarget) (indexDisk, error) {
 	var out indexDisk
 	out.rows = make(map[string]indexRow)
 	if t.IndexMode != catalogMode && t.IndexMode != cliMode {
@@ -107,11 +132,12 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 	}
 	out.exists = exists
 	ownerFile := filepath.Join(t.IndexPath, markerName)
-	if exists {
-		got, err := readMarker(ownerFile)
+	if out.exists {
+		got, raw, err := readMarkerFile(ownerFile)
 		if err != nil || got != indexOwner(t.Claim.Host) {
 			return out, blocked(ownerFile, "无法核实该索引的宿主及归属。请保留现有内容，移走占位或恢复原标记。")
 		}
+		out.ownerData = raw
 		alternate := filepath.Join(t.IndexPath, alternateName)
 		if _, err := os.Lstat(alternate); !errors.Is(err, os.ErrNotExist) {
 			return out, blocked(alternate, "磁盘索引模式与已确认模式不一致。请核对后重新确认。")
@@ -141,22 +167,6 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return out, err
-	}
-	if t.IndexMode == cliMode && (out.exists || t.Claim.Level == p.Indexed) {
-		link := filepath.Join(t.IndexPath, "search")
-		helper := s.search
-		info, err := os.Stat(helper)
-		if !filepath.IsAbs(helper) || err != nil || !searchExecutable(info, helper) {
-			return out, blocked(link, "索引的查询工具不可执行。请恢复应用内工具后重新确认。")
-		}
-		a := artifact{path: link, link: helper}
-		missing, err := a.missing()
-		if err != nil {
-			return out, err
-		}
-		if missing {
-			out.gaps = append(out.gaps, a)
-		}
 	}
 	return out, nil
 }

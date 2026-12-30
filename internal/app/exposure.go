@@ -1,16 +1,43 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
+
+type fileSnapshot struct {
+	path    string
+	existed bool
+	data    []byte
+}
+
+func snapshotFile(path string) (*fileSnapshot, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &fileSnapshot{path: path}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return &fileSnapshot{path: path, existed: true, data: data}, nil
+}
 
 // ExposureReview 按技能保留预览时的旧主张，供撤回时核对。
 type ExposureReview struct {
@@ -19,6 +46,7 @@ type ExposureReview struct {
 	MigrationPath string
 	version       uint64
 	exits         []p.ExitScope
+	codexConfig   *fileSnapshot
 }
 
 // PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
@@ -36,6 +64,14 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 				return ExposureReview{}, fmt.Errorf("%s 无法在 %s 中设置此项目档位。%s请重新扫描后再选择。", loc.Dir, item.Host, support.Limit)
 			}
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
+		}
+		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
+			cfgPath := filepath.Join(a.locations.Home, ".codex", "config.toml")
+			snap, err := snapshotFile(cfgPath)
+			if err != nil {
+				return ExposureReview{}, fmt.Errorf("%s 无法读取：%w", cfgPath, err)
+			}
+			review.codexConfig = snap
 		}
 		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
 			review.MigrationPath = a.registry.MigrationPath(v)
@@ -122,7 +158,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 		}
 		if err == nil {
 			if review.Operation == p.ProjectLevel {
-				err = a.applyProject(review.Impact, records)
+				err = a.applyProject(review.Impact, records, review.codexConfig)
 			} else {
 				err = a.writeExposure(review)
 			}
@@ -188,7 +224,7 @@ func (a *App) applyExposure(review ExposureReview) error {
 }
 
 // ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。
-func (a *App) applyProject(impact p.Impact, records p.Records) error {
+func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *fileSnapshot) error {
 	projector := a.projector()
 	grouped := map[p.Host][]p.InstallTarget{}
 	for _, t := range impact.Targets {
@@ -197,6 +233,15 @@ func (a *App) applyProject(impact p.Impact, records p.Records) error {
 	}
 	var claims []p.ProjectClaim
 	for _, h := range slices.Sorted(maps.Keys(grouped)) {
+		if h == p.Codex && codexSnap != nil {
+			now, err := snapshotFile(codexSnap.path)
+			if err != nil {
+				return projectFailure(claims, err)
+			}
+			if now == nil || now.existed != codexSnap.existed || !bytes.Equal(now.data, codexSnap.data) {
+				return projectFailure(claims, fmt.Errorf("%s 在预览后已变化，未覆盖。请核对当前内容后重新确认。", codexSnap.path))
+			}
+		}
 		impact.Scope.Host, impact.Targets = h, grouped[h]
 		results := projector.ApplyProject(impact, records)
 		if err := exposureErrors(results); err != nil {

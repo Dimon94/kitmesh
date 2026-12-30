@@ -1,0 +1,462 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/egoist/mygo/ui"
+)
+
+func treeDigests(t *testing.T, roots ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, root := range roots {
+		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			out[path] = hex.EncodeToString(sum[:])
+			return nil
+		}); err != nil {
+			t.Fatal(root, err)
+		}
+	}
+	return out
+}
+
+func assertSameDigests(t *testing.T, label string, before, after map[string]string) {
+	t.Helper()
+	if len(before) != len(after) {
+		t.Fatalf("%s 文件数变化：before=%d after=%d", label, len(before), len(after))
+	}
+	for k, v := range before {
+		if after[k] != v {
+			t.Fatalf("%s 文件摘要变化：%s", label, k)
+		}
+	}
+}
+
+func clickAll(t *testing.T, v *ui.Tester, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		if err := v.Click(label); err != nil {
+			t.Fatalf("点击 %q 失败：%v texts=%v", label, err, v.Texts())
+		}
+		v.Advance(time.Second)
+	}
+}
+
+// S1 + S22：开窗、交集筛选、阅读、退出重开前后登记和 Git 同时不变。
+func TestBatch1S1WindowFilterReadReopenPreservesGitAndRegistry(t *testing.T) {
+	l := testkit.New(t)
+
+	repoDir := filepath.Join(l.Home, ".agents", "skills", "repo-kit")
+	gammaDir := filepath.Join(repoDir, "gamma")
+	deltaDir := filepath.Join(repoDir, "delta")
+	testkit.Write(t, filepath.Join(gammaDir, "SKILL.md"), "---\nname: gamma\ndescription: 第一技能\n---\n# Gamma\n")
+	testkit.Write(t, filepath.Join(deltaDir, "SKILL.md"), "---\nname: delta\ndescription: 第二技能\n---\n# Delta\n")
+	testkit.Repository(t, repoDir, "https://github.com/demo/repo-kit.git")
+	beforeHead := mustTip(t, repoDir)
+	beforeStatus := testkit.Git(t, repoDir, "status", "--porcelain")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "claude", "codex")
+	if err := os.Symlink(realGit, filepath.Join(l.Home, "bin", "git")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同时保留一条已接管个人登记，验证筛选、阅读与重开前后登记和 Git 均不变。
+	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Claude: p.Direct, p.Codex: p.Indexed})
+	beforeReg := registryBytes(t, l)
+	beforeFiles := treeDigests(t, repoDir, filepath.Join(l.Home, ".claude", "skills"), filepath.Join(l.Home, ".codex", "skills"))
+
+	a := app.Open(l)
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+
+	// 交集筛选（来源 + 宿主 + 状态）、搜索、阅读并关闭阅读器。
+	clickAll(t, v, "筛选", "来源", "alpha", "宿主", "Codex", "状态", "按需搜索")
+	v.Key(0, ui.KeyEscape)
+	v.Advance(time.Second)
+	if !v.HasExactText("筛选 3") {
+		t.Fatalf("未生效交集筛选：%v", v.Texts())
+	}
+	clickAll(t, v, "搜索 3 个技能")
+	v.Type("alpha")
+	v.Advance(time.Second)
+	if !strings.Contains(strings.Join(v.Texts(), " "), "alpha") || strings.Contains(strings.Join(v.Texts(), " "), "第二技能") {
+		t.Fatalf("搜索与筛选交集结果不符：%v", v.Texts())
+	}
+	if len(a.Model().Library.Groups) == 0 || len(a.Model().Library.Groups[0].Rows) == 0 {
+		t.Fatalf("筛选后无匹配行：%+v", a.Model().Library)
+	}
+	a.Read(a.Model().Library.Groups[0].Rows[0].RowID, "")
+	if a.Model().Reader == nil || !strings.Contains(a.Model().Reader.Text, "alpha") {
+		t.Fatalf("阅读器内容不符：%+v", a.Model().Reader)
+	}
+	a.CloseReader()
+	v.Key(0, ui.KeyEscape)
+	v.Advance(time.Second)
+	clickAll(t, v, "清除筛选")
+	v.Close()
+
+	// 退出并重开窗口。
+	reopened := app.Open(l)
+	v2 := ui.NewTester(func() { mainWindow(reopened, l, newWindowState(reopened)) }, 860, 640)
+	defer v2.Close()
+	if reopened.Model().Exposure != nil || reopened.Model().Library.Count != 3 {
+		t.Fatalf("重开状态异常：exposure=%+v count=%d", reopened.Model().Exposure, reopened.Model().Library.Count)
+	}
+	if !bytes.Equal(beforeReg, registryBytes(t, l)) {
+		t.Fatal("开窗、筛选、阅读或重开改写了登记")
+	}
+	if got := mustTip(t, repoDir); got != beforeHead {
+		t.Fatalf("Git HEAD 变化：%s -> %s", beforeHead, got)
+	}
+	if got := testkit.Git(t, repoDir, "status", "--porcelain"); got != beforeStatus {
+		t.Fatalf("Git 工作区状态变化：%q -> %q", beforeStatus, got)
+	}
+	assertSameDigests(t, "仓库与宿主目录", beforeFiles, treeDigests(t, repoDir, filepath.Join(l.Home, ".claude", "skills"), filepath.Join(l.Home, ".codex", "skills")))
+}
+
+// S2 + S22：不可写与悬空链接行在窗口内无法确认并给出位置原因，恢复后只读重扫恢复资格。
+func TestBatch1S2WindowUnqualifiedAndReadOnlyRecovery(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 忽略目录只读权限")
+	}
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "pi")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Pi: p.Direct})
+
+	// 空根：Antigravity 仅有空目录、无程序，不可确认。
+	if err := os.MkdirAll(filepath.Join(l.Home, ".gemini", "config", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 不可写：Codex 专属根只读。
+	codexRoot := filepath.Join(l.Home, ".codex", "skills")
+	if err := os.Chmod(codexRoot, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(codexRoot, 0o755)
+	// 失效：Pi 专属根为悬空链接。
+	piRoot := filepath.Join(l.Home, ".pi", "agent", "skills")
+	if err := os.RemoveAll(piRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(l.Home, "gone"), piRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeReg := registryBytes(t, l)
+	a.Rescan()
+	v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+	defer v.Close()
+
+	clickAll(t, v, "展开 alpha")
+	if _, ok := v.AccessNamed("alpha · Antigravity 档位 停用"); ok {
+		t.Fatal("仅有空目录的 Antigravity 不应出现改档入口")
+	}
+
+	// 不可写 Codex：无法确认，展示路径与原因。
+	clickAll(t, v, "alpha · Codex 档位 常驻自动", "仅手动")
+	if _, ok := v.AccessNamed("确认更改"); ok {
+		t.Fatalf("不可写 Codex 不应提供确认按钮：%v", v.Texts())
+	}
+	if !strings.Contains(strings.Join(v.Texts(), " "), codexRoot+"　此目录无法写入。") {
+		t.Fatalf("不可写 Codex 未给出位置与原因：%v", v.Texts())
+	}
+	clickAll(t, v, "取消")
+
+	// 失效 Pi：无法确认，展示路径与原因。
+	clickAll(t, v, "alpha · Pi 档位 常驻自动", "仅手动")
+	if _, ok := v.AccessNamed("确认更改"); ok {
+		t.Fatalf("坏链 Pi 不应提供确认按钮：%v", v.Texts())
+	}
+	if !strings.Contains(strings.Join(v.Texts(), " "), piRoot+"　此位置需要实际目录。") {
+		t.Fatalf("坏链 Pi 未给出位置与原因：%v", v.Texts())
+	}
+	clickAll(t, v, "取消")
+	if !bytes.Equal(beforeReg, registryBytes(t, l)) {
+		t.Fatal("拒绝改档后登记发生变化")
+	}
+
+	// 恢复目录后仅做只读重扫：登记不变、不建空目录，再次打开预览恢复确认资格。
+	if err := os.Chmod(codexRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(piRoot); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	v.Frame()
+	if !bytes.Equal(beforeReg, registryBytes(t, l)) {
+		t.Fatal("恢复后只读重扫改写了登记")
+	}
+	if _, err := os.Lstat(piRoot); !os.IsNotExist(err) {
+		t.Fatalf("只读重扫不应重建 Pi 目录：%v", err)
+	}
+	clickAll(t, v, "alpha · Codex 档位 常驻自动", "仅手动")
+	if _, ok := v.AccessNamed("确认更改"); !ok {
+		t.Fatalf("恢复后 Codex 未恢复确认资格：%v", v.Texts())
+	}
+	clickAll(t, v, "取消")
+}
+
+// S10 + S22：同一窗口内对项目 A 的 Pi 完成四档流转并重开切 B，对照个人、Codex、项目全文件与 Git 不变。
+func TestBatch1S10WindowPiFourLevelsReopenAndIsolation(t *testing.T) {
+	l := testkit.New(t)
+
+	// 两个独立 Git 项目 A 与 B。
+	projA := filepath.Join(l.Home, "proj-a")
+	projB := filepath.Join(l.Home, "proj-b")
+	skillA := filepath.Join(projA, ".agents", "skills", "lint")
+	skillB := filepath.Join(projB, ".agents", "skills", "lint")
+	testkit.Write(t, filepath.Join(skillA, "SKILL.md"), "---\nname: lint\ndescription: A 检查\n---\nA 内容\n")
+	testkit.Write(t, filepath.Join(skillB, "SKILL.md"), "---\nname: lint\ndescription: B 检查\n---\nB 内容\n")
+	testkit.Repository(t, projA, "")
+	testkit.Repository(t, projB, "")
+	beforeHeadA, beforeHeadB := mustTip(t, projA), mustTip(t, projB)
+	beforeStatusA, beforeStatusB := testkit.Git(t, projA, "status", "--porcelain"), testkit.Git(t, projB, "status", "--porcelain")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "pi", "codex")
+	if err := os.Symlink(realGit, filepath.Join(l.Home, "bin", "git")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 个人技能对照。
+	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Pi: p.Direct, p.Codex: p.Direct})
+
+	codexCfgPath := filepath.Join(l.Home, ".codex", "config.toml")
+	codexCfgOriginal := "# Codex 原样保留\nmodel = \"gpt-5\"\n"
+	testkit.Write(t, codexCfgPath, codexCfgOriginal)
+
+	a := app.Open(l)
+	if err := a.AddProject(projA); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddProject(projB); err != nil {
+		t.Fatal(err)
+	}
+
+	beforePersonal, err := registry.New(l).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeProjFiles := treeDigests(t, projA, projB)
+
+	a.SelectScope(app.Projects)
+	v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+
+	// 选项目 A，先验证取消零写。
+	clickAll(t, v, "范围：全部项目", "proj-a · 1 个技能", "展开 lint", "lint · Pi 档位 常驻自动", "按需搜索", "取消")
+	piCfgPath := filepath.Join(l.Home, ".pi", "agent", "kitmesh-project-skills.json")
+	if _, err := os.Stat(piCfgPath); !os.IsNotExist(err) {
+		t.Fatalf("取消不应写入 Pi 项目配置：%v", err)
+	}
+
+	// 四档依次流转：按需搜索 -> 仅手动 -> 停用 -> 常驻自动。
+	steps := []struct {
+		from, to   string
+		claimLevel p.ExposureLevel
+		expectJSON string
+	}{
+		{"常驻自动", "按需搜索", p.Indexed, `"indexed"`},
+		{"按需搜索", "仅手动", p.ManualOnly, `"manualOnly"`},
+		{"仅手动", "停用", p.Disabled, `"disabled"`},
+		{"停用", "常驻自动", p.Direct, ""},
+	}
+	for _, st := range steps {
+		clickAll(t, v, "lint · Pi 档位 "+st.from, st.to, "确认更改")
+		if res := a.Model().Exposure; res == nil || res.Err != nil {
+			t.Fatalf("Pi 切至 %s 失败：%+v", st.to, res)
+		}
+		joined := strings.Join(v.Texts(), " ")
+		if !strings.Contains(joined, "新会话调用尚未验证") {
+			t.Fatalf("Pi 切至 %s 缺少会话未验证提示：%v", st.to, v.Texts())
+		}
+		records, err := registry.New(l).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.claimLevel == p.Direct {
+			if len(records.ProjectClaims) != 0 {
+				t.Fatalf("恢复常驻后应清空项目例外：%+v", records.ProjectClaims)
+			}
+		} else {
+			if len(records.ProjectClaims) != 1 || records.ProjectClaims[0].Path != p.CanonicalPath(skillA) || records.ProjectClaims[0].Host != p.Pi || records.ProjectClaims[0].Level != st.claimLevel {
+				t.Fatalf("切至 %s 后项目例外不符：%+v", st.to, records.ProjectClaims)
+			}
+			cfgBytes, err := os.ReadFile(piCfgPath)
+			if err != nil || !strings.Contains(string(cfgBytes), st.expectJSON) {
+				t.Fatalf("切至 %s 后 Pi 项目配置不符：err=%v data=%q", st.to, err, string(cfgBytes))
+			}
+		}
+	}
+
+	// 再次切为按需搜索，检验“使用位置”只读入口并重开窗口核对 A 与 B。
+	clickAll(t, v, "lint · Pi 档位 常驻自动", "按需搜索", "确认更改", "使用位置　lint · Pi")
+	if insp := a.Model().Inspection; insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Pi, Workspace: p.CanonicalPath(projA)}) {
+		t.Fatalf("使用位置定位不符：%+v", insp)
+	}
+	clickAll(t, v, "关闭")
+	v.Close()
+
+	// 重开窗口：A 保持按需搜索，切到 B 仍为常驻自动。
+	reopened := app.Open(l)
+	reopened.SelectScope(app.Projects)
+	v2 := ui.NewTester(func() { mainWindow(reopened, l, newWindowState(reopened)) }, 860, 640)
+	defer v2.Close()
+
+	clickAll(t, v2, "范围：全部项目", "proj-a · 1 个技能", "展开 lint")
+	if _, ok := v2.AccessNamed("lint · Pi 档位 按需搜索"); !ok {
+		t.Fatalf("重开后项目 A 未保持按需搜索：%v", v2.Texts())
+	}
+	clickAll(t, v2, "范围：proj-a", "proj-b · 1 个技能", "展开 lint")
+	if _, ok := v2.AccessNamed("lint · Pi 档位 常驻自动"); !ok {
+		t.Fatalf("项目 B 应保持常驻自动：%v", v2.Texts())
+	}
+
+	// 对照个人主张、Codex 配置、项目全文件摘要与 Git 状态全部不变。
+	afterRecords, err := registry.New(l).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRecords.Claims) != len(beforePersonal.Claims) {
+		t.Fatalf("个人主张数量变化：before=%+v after=%+v", beforePersonal.Claims, afterRecords.Claims)
+	}
+	if got, err := os.ReadFile(codexCfgPath); err != nil || string(got) != codexCfgOriginal {
+		t.Fatalf("Codex 配置被改动：err=%v got=%q", err, string(got))
+	}
+	assertSameDigests(t, "项目 A 与 B 全文件", beforeProjFiles, treeDigests(t, projA, projB))
+	if mustTip(t, projA) != beforeHeadA || mustTip(t, projB) != beforeHeadB ||
+		testkit.Git(t, projA, "status", "--porcelain") != beforeStatusA ||
+		testkit.Git(t, projB, "status", "--porcelain") != beforeStatusB {
+		t.Fatal("项目 A 或 B 的 Git 状态发生变化")
+	}
+}
+
+// S11 + S22：窗口内 Codex 项目两档切换、拒绝不支持档位/宿主、配置漂移拒绝覆盖且重查后可确认。
+func TestBatch1S11WindowCodexTwoLevelsAndConfigDrift(t *testing.T) {
+	l := testkit.New(t)
+	root := filepath.Join(l.Home, "codex-proj")
+	lintDir := filepath.Join(root, ".agents", "skills", "lint")
+	deployDir := filepath.Join(root, ".claude", "skills", "deploy")
+	testkit.Write(t, filepath.Join(lintDir, "SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+	testkit.Write(t, filepath.Join(deployDir, "SKILL.md"), "---\nname: deploy\ndescription: 发布\n---\n")
+	testkit.Repository(t, root, "")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "codex", "claude", "antigravity")
+	if err := os.Symlink(realGit, filepath.Join(l.Home, "bin", "git")); err != nil {
+		t.Fatal(err)
+	}
+
+	configPath := filepath.Join(l.Home, ".codex", "config.toml")
+	initialConfig := "# 注释保留\nmodel = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs-mcp\"\n"
+	testkit.Write(t, configPath, initialConfig)
+
+	a := app.Open(l)
+	if err := a.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectScope(app.Projects)
+	v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+	defer v.Close()
+
+	// 另两宿主项目操作被禁用并说明原因。
+	for _, label := range []string{"deploy · Claude Code", "lint · Antigravity"} {
+		if item, ok := v.AccessNamed(label); !ok || !item.Disabled || item.Description == "" {
+			t.Fatalf("%s 应禁用并说明原因：ok=%v item=%+v", label, ok, item)
+		}
+	}
+
+	// Codex 项目不支持按需搜索和仅手动。
+	clickAll(t, v, "展开 lint", "lint · Codex 档位 常驻自动")
+	for _, bad := range []string{"按需搜索", "仅手动"} {
+		if item, ok := v.AccessNamed(bad); !ok || !item.Disabled || !strings.Contains(item.Description, "Codex") {
+			t.Fatalf("Codex 项目应禁用 %s：ok=%v item=%+v", bad, ok, item)
+		}
+	}
+
+	// 预览停用，在确认前制造 config.toml 漂移。
+	clickAll(t, v, "停用")
+	driftedConfig := initialConfig + "\n[mcp_servers.external]\ncommand = \"ext-mcp\"\n"
+	testkit.Write(t, configPath, driftedConfig)
+	clickAll(t, v, "确认更改", "关闭")
+
+	if res := a.Model().Exposure; res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), configPath) {
+		t.Fatalf("配置漂移后应失败并提示路径：%+v", res)
+	}
+	if !strings.Contains(strings.Join(v.Texts(), " "), configPath) {
+		t.Fatalf("窗口未展示配置漂移错误路径：%v", v.Texts())
+	}
+	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
+		t.Fatalf("漂移后不应覆盖配置：err=%v got=%q", err, string(got))
+	}
+	if len(a.Model().Records.ProjectClaims) != 0 {
+		t.Fatalf("漂移失败后不应写入项目例外：%+v", a.Model().Records.ProjectClaims)
+	}
+
+	// 从失败结果进入“使用位置”只读检查，不改配置。
+	clickAll(t, v, "使用位置　lint · Codex")
+	if insp := a.Model().Inspection; insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Codex, Workspace: p.CanonicalPath(root)}) {
+		t.Fatalf("漂移后使用位置定位不符：%+v", insp)
+	}
+	clickAll(t, v, "关闭")
+	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
+		t.Fatalf("只读检查不应改写配置：err=%v got=%q", err, string(got))
+	}
+
+	// 重新核对并确认停用，再恢复常驻自动。
+	clickAll(t, v, "lint · Codex 档位 常驻自动", "停用", "确认更改")
+	if res := a.Model().Exposure; res == nil || res.Err != nil {
+		t.Fatalf("重新核对后确认停用失败：%+v", res)
+	}
+	afterDisable, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := strconv.Quote(filepath.Join(lintDir, "SKILL.md"))
+	for _, want := range []string{"# 注释保留", `[mcp_servers.docs]`, `[mcp_servers.external]`, wantPath, `enabled = false`} {
+		if !strings.Contains(string(afterDisable), want) {
+			t.Fatalf("停用后缺少 %q：\n%s", want, string(afterDisable))
+		}
+	}
+	clickAll(t, v, "lint · Codex 档位 停用", "常驻自动", "确认更改")
+	if res := a.Model().Exposure; res == nil || res.Err != nil {
+		t.Fatalf("恢复常驻失败：%+v", res)
+	}
+	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
+		t.Fatalf("恢复后未还原漂移后原配置：err=%v got=%q", err, string(got))
+	}
+}

@@ -16,14 +16,14 @@ var githubName = regexp.MustCompile(`^[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?/[a-
 
 // History 只接收已知公开仓库的 owner/repo。失败不返回缓存中的旧树。
 func (g *Git) History(ctx context.Context, name string) (p.History, error) {
-	h, err := g.history(ctx, name)
+	h, err := g.history(ctx, name, nil)
 	if err != nil {
 		return p.History{Repository: name, Err: err}, err
 	}
 	return h, nil
 }
 
-func (g *Git) history(ctx context.Context, name string) (p.History, error) {
+func (g *Git) history(ctx context.Context, name string, use func(repository, p.History) error) (p.History, error) {
 	var h p.History
 	owner, repo, _ := strings.Cut(name, "/")
 	if !githubName.MatchString(name) || repo == "." || repo == ".." || !filepath.IsLocal(filepath.FromSlash(name)) {
@@ -120,6 +120,9 @@ func (g *Git) history(ctx context.Context, name string) (p.History, error) {
 		if !skillDirs[dir] {
 			delete(h.Current, dir)
 		}
+	}
+	if use != nil {
+		return h, use(r, h)
 	}
 	return h, nil
 }

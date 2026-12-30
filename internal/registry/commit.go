@@ -17,6 +17,7 @@ import (
 
 // Change 只携带一次操作。调用方不能用早先读到的 Records 覆盖其他提交。
 type Change struct {
+	replacement *copyChange
 	add         *personal.RegisteredRoot
 	remove      personal.CanonicalPath
 	observation *personal.Observation
@@ -162,6 +163,9 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	}
 	dir := filepath.Dir(r.path)
 	if r.known == nil {
+		if change.replacement != nil {
+			return empty, change.replacement.changed()
+		}
 		if change.mapping != nil && change.mapping.remove {
 			return empty, r.noChange()
 		}
@@ -180,6 +184,9 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		return empty, err
 	}
 	var migrateFrom int
+	if change.replacement != nil {
+		return r.commitCopy(doc, support, *change.replacement)
+	}
 	if change.originals != nil {
 		changed, version, err := doc.register(*change.originals, support)
 		if err != nil {

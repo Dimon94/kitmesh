@@ -14,7 +14,9 @@ import (
 )
 
 func addSourceButton(a *app.App, title, key string) {
-	pill(title, false).Key(key).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.EditSource("") })
+	pill(title, false).Key(key).Disabled(func() bool {
+		return a.Model().Updates.Busy() || a.Model().Loading || len(a.Model().PendingExposure) > 0
+	}).OnClick(func() { a.EditSource("") })
 }
 
 func retainedRows(a *app.App, row readmodel.Entry) {
@@ -22,7 +24,9 @@ func retainedRows(a *app.App, row readmodel.Entry) {
 	for _, o := range readmodel.Retained(m.Catalog, m.Records.Originals, row.RowID) {
 		ui.Row().Style(line, s.Padding(0, 16, 12, 44)).Children(func() {
 			ui.Text(string(o.Path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || len(a.Model().PendingExposure) > 0 }).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
+			ui.Button("安装…").Key("retained:" + string(o.Path)).Label("预览安装　" + string(o.Path)).Style(disabledButton()).Disabled(func() bool {
+				return a.Model().Updates.Busy() || a.Model().Loading || len(a.Model().PendingExposure) > 0
+			}).OnClick(func() { a.PreviewRetained(row.RowID, o.Path) })
 		})
 	}
 }

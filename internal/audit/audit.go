@@ -37,10 +37,17 @@ type mappingTarget struct {
 }
 
 type record struct {
+	Noop         bool          `json:"updateRunNoop,omitzero"`
+	RunID        string        `json:"updateRunID,omitzero"`
+	Phase        string        `json:"updateRunPhase,omitzero"`
+	UpdateTarget *updateTarget `json:"updateRunTarget,omitzero"`
+	Plan         *updatePlan   `json:"updateRunPlan,omitzero"`
+	Failure      string        `json:"updateFailureReason,omitzero"`
+
 	ID         string                 `json:"id"`
 	RecordedAt time.Time              `json:"recordedAt"`
 	Action     string                 `json:"action"`
-	Outcome    string                 `json:"outcome"`
+	Outcome    string                 `json:"outcome,omitzero"`
 	Scope      *checkRunScope         `json:"checkRunScope,omitzero"`
 	Path       personal.CanonicalPath `json:"installationCanonicalPath,omitzero"`
 	Target     *mappingTarget         `json:"target,omitzero"`

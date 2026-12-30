@@ -304,3 +304,17 @@ func cancelTransfer(t *testing.T, pidPath string, transfer func(context.Context)
 	}
 	t.Logf("传输 PID %d 在取消后 %s 退出", pid, time.Since(started))
 }
+
+func TestFastForwardCancel(t *testing.T) {
+	x := testkit.NewCheckouts(t)
+	t.Setenv("HOME", x.Home)
+	g := git.New(x.Locations)
+	localTransport(t, "https://example.invalid/Demo/Repo.git", x.Remote)
+	plan := planFor(t, g, x.First)
+	pid := filepath.Join(x.Home, "pid")
+	intercept(t, `case " $* " in *" merge "*) echo $$ > "`+pid+`"; exec sleep 60;; esac`)
+	cancelTransfer(t, pid, func(ctx context.Context) error { _, err := g.FastForward(ctx, plan); return err })
+	if f := inspect(t, g, x.First); f.Head != plan.Candidate.Head || f.Dirty {
+		t.Fatal(f)
+	}
+}

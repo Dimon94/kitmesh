@@ -142,6 +142,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 			}
 			if review.version > a.publishedExposure {
 				a.publishedExposure = review.version
+				current.retainUpdates(scan, view)
 				current.Scan, current.CheckView = scan, view
 			}
 			current.Exposure = &ExposureResult{Origin: review.Origin, Err: err}

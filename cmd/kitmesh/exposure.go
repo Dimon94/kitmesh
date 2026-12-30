@@ -24,7 +24,7 @@ type exposureUI struct {
 
 func (e *exposureUI) disabled(rows []member) bool {
 	m := e.a.Model()
-	if m.Loading {
+	if m.Loading || m.Updates.Busy() {
 		return true
 	}
 	for _, pending := range m.PendingExposure {

@@ -62,7 +62,7 @@ func AutomaticProjects(catalog p.Catalog) []Group {
 	return groups
 }
 
-func repository(skill p.Skill) (owner, label string) {
+func Repository(skill p.Skill) (owner, label string) {
 	source := string(skill.ID.Source)
 	if skill.Upstream != nil {
 		source = "github.com/" + skill.Upstream.Repository
@@ -113,7 +113,7 @@ func Browse(catalog p.Catalog, query string, expanded []p.GroupID) Library {
 			}
 			return
 		}
-		owner, label := repository(skill)
+		owner, label := Repository(skill)
 		if accounts[owner] == nil {
 			accounts[owner] = map[string][]Entry{}
 		}

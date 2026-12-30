@@ -189,3 +189,23 @@
 - 运行 `go test -count=1 ./internal/app -run Surface`。repo://internal/app/surface_test.go 核对 S17、S18 判定、S2、S15 读回零写、S23、S26 快照与受限、损坏历史。S18、S19 真实宿主新会话、S20 真实 Antigravity 库与 S22 三端正式窗口仍需前台实测。
 
 - repo://cmd/kitmesh/sourcelist.go 的「使用位置」打开 repo://cmd/kitmesh/surface.go。个人行默认仅个人，项目行默认所属工作区。repo://internal/app/surface.go 的 `InspectSkill(row, scope)` 在后台重读目录和登记。临时只读登记不改变会话内用于提交的登记基线。结果只替换当前请求的 `Inspection`，换范围和关闭不接收迟到结果。repo://internal/readmodel/surface_detail.go 的 `DescribeSurface` 按工作区、物理目录与行归属入口，单个同名入口只列线索，不继承原目标或调用命令。只有当前宿主在当前工作区有对应的同名目标对时才报告同范围歧义。repo://cmd/kitmesh/surface_facts.go 分列会话证据与所选请求。技术详情按实际目录、原见路径和工作区匹配 `SurfacePath.Routes`。逐宿主区分共享读者、独立入口与项目候选，分列程序安装、支持档位和个人安装限制。未检测到程序时安装状态未知，写入限制不取消读者身份，项目候选不证明实际读取。个人详情单列指向同一目录或与所选入口同名且有共同宿主的项目候选，按工作区和原见路径去重，不计入当前入口。Claude Code 遮蔽只展示与所选实际目录及工作区匹配的路径对，可与同范围歧义并列。运行 `go test ./cmd/kitmesh ./internal/app -run 'SurfaceMenu|SurfaceFilteredRoutesS4|SurfaceRelatedPathsS4|SurfaceScopeAmbiguityS4|InspectionLateResults|InspectionUnknownRuntime'` 验证重查、焦点、隔离和迟到结果。
+
+## M08 按实际检出和受管原件核对更新范围
+
+repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSelection` 分列根和原件。Runner 的 `Review`、`Apply`、`Cancel` 分别对应 `ReviewUpdates`、`ApplyUpdates`、`CancelUpdates` 函数类型。只有核对接收路径。两类计划用 `Impact` 保留入口和排除项，`Readers` 列出读者。副本另带登记关联和目录锚点。历史用每项目标的 `RunID`，不能用 `ReviewID` 重放。
+
+运行 `go test -v ./internal/personal ./internal/testkit -run Update`。repo://internal/personal/update_test.go 核对签名和零值。repo://internal/testkit/update_test.go 从 `NewUpdate(t)` 装载双根、别名、接管登记、两版目录与旧历史，经 Projection 写出两种索引并运行 `./search probe`。`NewTransport(x.Remote).Pause(root)` 在本地取回前暂停。`NewWriteGate().Pause(path)` 与同一实例的 `BeforeWrite(ctx, path)` 配对，收到开始信号后放行或取消。
+
+- repo://cmd/kitmesh/sourcelist.go 与 repo://cmd/kitmesh/update.go 共用筛选结果。repo://internal/readmodel/update.go 按可见行的实际目录判定筛选外根，同源聚合不替其他检出作证。列表只传可见行身份，repo://internal/app/update.go 的 `ReviewListUpdates` 从当前候选或勾选构造范围。重扫后只保留所见身份与绑定仍一致的选择。
+- repo://internal/updaterun/ 负责逐项核对与执行。单项已披露计划与新核对一致才能直接执行。取消销毁确认，退出丢弃迟到回调。App 在执行返回后完整重扫一次，包括全部失败。部分失败先重新检查，再单独核对与确认。repo://internal/app/activity.go 从真实历史定位，不用旧计划执行。
+- 下表列出 #260 的定向入口。用临时 HOME 和本地 Git，按场景核对实物。无窗结果不能代替正式窗口验收。
+
+| 场景 | 入口与读回 | 定向命令 |
+| --- | --- | --- |
+| S1–S3、S15 | 搜索、选择、替换身份、取消与互斥 | `go test -v ./internal/app -run 'TestUpdates(Selection|Retain|Changed)'` |
+| S4–S7 | 快进、引用、锁、工作树与逐项结果 | `go test -v ./internal/git ./internal/updaterun -run 'TestFastForward|TestS[15]'` |
+| S8–S11 | 两版完整目录、锚点与失败后原件 | `go test -v ./internal/git ./internal/registry ./internal/updaterun -run 'TestStageCopy|TestReplaceCopy|TestS2S9|TestS11'` |
+| S12、S14 | 刷新入口与索引，运行索引搜索 | `go test -v ./internal/updaterun ./internal/projection -run 'TestS12MixedRefresh|TestS5S12S14'` |
+| S13、S17 | 两轮实际操作、历史与定位 | `go test -v ./internal/audit ./internal/app -run 'TestRecordUpdate|TestUpdatesS13'` |
+| S15、S16 | 进程退出、重开、单次重扫 | `go test -v ./internal/app ./internal/updaterun -run 'TestUpdatesTerminate|TestUpdatesSelection|TestCancelGit'` |
+| S18 | 无窗检查行内、勾选、全部、共享、部分失败和检查进度。三端实窗另验 | `go test -v ./cmd/kitmesh -run 'TestUpdate(Window|Filter|Busy)'` |

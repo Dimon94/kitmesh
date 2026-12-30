@@ -39,7 +39,7 @@ func Reader(catalog p.Catalog, row p.RowID, file string) (Reading, error) {
 	if r.Dir == "" {
 		return r, errors.New("找不到所选技能。请关闭阅读器，重新扫描后再打开。")
 	}
-	_, r.Repository = repository(r.Skill)
+	_, r.Repository = Repository(r.Skill)
 	for _, install := range catalog.Installations {
 		if install.RowID == row {
 			r.Installations = append(r.Installations, install)

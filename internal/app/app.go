@@ -17,6 +17,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/updaterun"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -32,6 +33,7 @@ const (
 )
 
 type Scan struct {
+	entries        []p.Entry
 	InstalledHosts []p.Host
 	Residue        Residue
 	Located        *readmodel.Location
@@ -47,7 +49,10 @@ type Scan struct {
 }
 
 type SkillReadModel struct {
-	Preview *SourcePreview
+	invalidUpdates  map[p.CanonicalPath]p.Observation
+	Updates         UpdateView
+	SelectedUpdates p.UpdateSelection
+	Preview         *SourcePreview
 	Scan
 	CheckView
 	Activity        *Activity
@@ -83,6 +88,8 @@ type Selection struct {
 }
 
 type App struct {
+	rejectingDisclosure                bool
+	updates                            *updaterun.Runner
 	locations                          p.Locations
 	registry                           *registry.Registry
 	model                              ui.Signal[SkillReadModel]
@@ -119,6 +126,7 @@ func OpenWithPost(locations p.Locations, post func(func())) *App {
 		locations: locations, registry: registry.New(locations),
 		git: g, audit: audit.New(locations), inspectCheckout: g.Inspect, fetch: g.Fetch, history: g.History, now: time.Now,
 	}
+	a.updates = updaterun.New(locations, a.registry, g, a.projector(), a.recordUpdate)
 	a.post = post
 	a.readFile, a.writeExposure = readmodel.Reader, a.applyExposure
 	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
@@ -146,13 +154,13 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 		}
 	}
 	hosts := hostprofile.Installed(locations)
-	return Scan{InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
+	return Scan{entries: result.Entries, InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
 func (a *App) Rescan() {
 	m := a.model.Peek()
-	if m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil {
+	if m.Updates.Busy() || m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil {
 		return
 	}
 	if m.Preview != nil && m.Preview.Result == nil {
@@ -161,7 +169,12 @@ func (a *App) Rescan() {
 	}
 	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
 	a.model.Set(m)
-	a.refresh(a.registry.Load, nil)
+	a.refresh(a.registry.Load, func(next *Scan, view *CheckView) {
+		if len(m.SelectedUpdates.Originals) > 0 && view.CheckBlocked == "" {
+			view.copyHistory = m.copyHistory
+			view.Copies = copyBatch{history: m.copyHistory}.compare(*next)
+		}
+	})
 }
 
 func (a *App) AddProject(path string) error {
@@ -178,7 +191,7 @@ func (a *App) RemoveProject(path p.CanonicalPath) error {
 
 func (a *App) commitProject(change registry.Change) error {
 	m := a.model.Peek()
-	if m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil || m.Blocked != nil {
+	if m.Updates.Busy() || m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil || m.Blocked != nil {
 		return errors.New("当前无法修改项目。请返回技能列表后重试。")
 	}
 	records, err := a.registry.Commit(change)
@@ -208,6 +221,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			a.inFlight.rescanned = true
 			view.resumeCheck(next, m)
 		}
+		m.retainUpdates(next, view)
 		m.Loading, m.Loaded, m.Scan = false, true, next
 		if next.Blocked != nil {
 			m.Inspection = nil

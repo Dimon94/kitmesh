@@ -31,6 +31,33 @@ type Inspection struct {
 	samples            []p.SessionObservation
 }
 
+// SelectedResidue 用本轮全部宿主的入口定位唯一原件，只返回当前范围的残留。
+// 入口标记缺失或归属有歧义时，不能从该入口反推原件。
+func (v *Inspection) SelectedResidue() *readmodel.SurfacePath {
+	if v.Report.Scope.Workspace != "" || v.Row.Workspace != "" || v.Row.Dir == "" {
+		return nil
+	}
+	var original p.CanonicalPath
+	for dir, hosts := range v.facts.Residue {
+		if dir != v.Row.Dir && !slices.ContainsFunc(hosts, func(h projection.HostResidue) bool {
+			return h.Entry == string(v.Row.Dir) && !slices.ContainsFunc(h.Gaps, func(g p.Issue) bool { return filepath.Dir(g.Path) == h.Entry })
+		}) {
+			continue
+		}
+		if original != "" {
+			return nil
+		}
+		original = dir
+	}
+	for i := range v.Report.Paths {
+		path := &v.Report.Paths[i]
+		if path.Location.Dir == original && len(path.Residue) > 0 {
+			return path
+		}
+	}
+	return nil
+}
+
 // LoadView 是启动时刷新的用法报表。Err 非空时 Report 为零值，不沿用旧合计。
 type LoadView struct {
 	Report loadreport.Report
@@ -66,20 +93,36 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 		}
 		facts := readmodel.SurfaceFacts{
 			Records: m.Records, Profiles: routes, Blocked: blocked, At: a.now(),
-			Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]p.Reach{},
+			Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]readmodel.SurfaceRoute{},
 			Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
 		}
 		for _, profile := range routes {
 			facts.Support[profile.Host] = hostprofile.Support(profile, scope)
 			facts.Indexes = append(facts.Indexes, proj.InspectIndex(profile.Host, indexMode(m.Records, profile.Host)))
+			route := readmodel.SurfaceRoute{Installed: slices.Contains(m.InstalledHosts, profile.Host)}
+			for i := range blocked {
+				if blocked[i].Host == profile.Host {
+					route.Blocked = &blocked[i]
+					break
+				}
+			}
 			for _, entry := range m.Catalog.Installations {
 				// 个人核对也列项目入口，Readers 将其标为候选；项目核对只列本项目。
 				if scope.Workspace == "" || entry.Workspace == scope.Workspace {
-					facts.Reach[entry.Dir] = append(facts.Reach[entry.Dir], hostprofile.Readers(profile, entry)...)
+					for _, reach := range hostprofile.Readers(profile, entry) {
+						route.Reach, route.Workspace = reach, entry.Workspace
+						route.Support = hostprofile.Support(profile, p.SurfaceScope{Workspace: entry.Workspace, Host: profile.Host})
+						facts.Reach[entry.Dir] = append(facts.Reach[entry.Dir], route)
+					}
 				}
 			}
 		}
 		if scope.Workspace == "" {
+			facts.Residue = map[p.CanonicalPath][]projection.HostResidue{}
+			for _, managed := range m.Records.Managed {
+				dir := p.CanonicalPath(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(managed.ID.RelativeDir)))
+				facts.Residue[dir] = proj.InspectResidue(m.Records, managed)
+			}
 			targets, issues := proj.ClaimTargets(m.Records)
 			facts.Issues = append(facts.Issues, issues...)
 			for _, t := range targets {

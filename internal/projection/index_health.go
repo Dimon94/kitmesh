@@ -97,13 +97,7 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	if got, err := readMarker(ownerFile); err != nil || got != indexOwner(host) {
 		return failed(ownerFile, blocked(ownerFile, "无法核实该索引的宿主及归属。请保留现有内容，移走占位或恢复原标记。"))
 	}
-	var present []p.IndexMode
-	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
-		file, _ := dataFiles(string(mode))
-		if _, err := os.Lstat(filepath.Join(t.IndexPath, file)); !errors.Is(err, os.ErrNotExist) {
-			present = append(present, mode)
-		}
-	}
+	present := presentModes(t.IndexPath)
 	switch len(present) {
 	case 0:
 		file, _ := dataFiles(string(selected))
@@ -197,4 +191,15 @@ func longestFive(rows map[string]indexRow) string {
 	paths := slices.Collect(maps.Keys(rows))
 	slices.SortFunc(paths, func(a, b string) int { return cmp.Compare(len([]rune(b)), len([]rune(a))) })
 	return strings.Join(paths[:min(5, len(paths))], "\n")
+}
+
+func presentModes(dir string) []p.IndexMode {
+	var present []p.IndexMode
+	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
+		file, _ := dataFiles(string(mode))
+		if _, err := os.Lstat(filepath.Join(dir, file)); !errors.Is(err, os.ErrNotExist) {
+			present = append(present, mode)
+		}
+	}
+	return present
 }

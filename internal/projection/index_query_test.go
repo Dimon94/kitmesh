@@ -1,0 +1,299 @@
+package projection_test
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/testkit"
+)
+
+func claudeIndex(f *fixture) string {
+	return filepath.Join(f.locations.Home, ".claude", "skills", "kitmesh-skill-index")
+}
+
+func commitCLI(f *fixture, count int) string {
+	f.t.Helper()
+	f.commit(registry.SetIndexMode(p.Claude, p.CLIIndex))
+	healthy(f.t, f.projector.SyncIndex(p.Claude, f.records), p.CLIIndex, count)
+	return claudeIndex(f)
+}
+
+func queryResult(t *testing.T, r p.IndexQueryResult, want p.Verification, path string, reason string) {
+	t.Helper()
+	if r.Outcome != want || r.Issue.Path != path || !strings.Contains(r.Issue.Reason, reason) ||
+		(want != p.Verified && (r.Next == "" || r.Issue.Reason == "" || !filepath.IsAbs(r.Issue.Path))) {
+		t.Fatalf("查询结果 %+v，预期 %q、位置 %q、原因含 %q", r, want, path, reason)
+	}
+}
+
+func TestIndexQueryRealChineseTopFive(t *testing.T) {
+	l := testkit.New(t)
+	f := newFixture(t, l, testkit.SkillSearch(t, filepath.Join(l.Home, "app")), "claude", "codex")
+	var items []p.Registration
+	for i := range 7 {
+		items = append(items, f.local(fmt.Sprintf("src/match-%d", i),
+			"---\nname: 中文查询\ndescription: 合成描述\n---\n# 原件正文\n",
+			map[p.Host]p.ExposureLevel{p.Claude: p.Indexed, p.Codex: p.Indexed}))
+	}
+	for _, r := range f.finish(f.preview(items...), items...) {
+		verified(t, r)
+	}
+	index := commitCLI(f, 7)
+	first := filepath.Join(filepath.Dir(index), "match-0", "SKILL.md")
+	out, code := search(t, index, "中文查询")
+	if code != 0 || strings.Count(out, "\n") != 5 || !strings.HasPrefix(out, first+"\n") {
+		t.Fatalf("实际 ./search 输出 %q，退出码 %d", out, code)
+	}
+	other := filepath.Join(l.Home, ".codex", "skills", "kitmesh-skill-index")
+	otherBefore, before := snapshot(t, other), snapshot(t, index)
+	registryBefore := read(t, registryPath(l))
+
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Verified, "", "")
+	if !maps.Equal(before, snapshot(t, index)) || !maps.Equal(otherBefore, snapshot(t, other)) {
+		t.Fatal("查询改写了索引")
+	}
+	equal(t, registryPath(l), registryBefore)
+
+	// 投影和标记保持原样，原件变化仍能证明正文已过期。
+	source := filepath.Join(string(items[0].Original.Path), "SKILL.md")
+	testkit.Write(t, source, strings.Replace(read(t, source), "# 原件正文", "# 新正文", 1))
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.IndexQueryMismatch, first, "正文")
+}
+
+func TestIndexQuerySelectsUsableName(t *testing.T) {
+	l := testkit.New(t)
+	f := newFixture(t, l, testkit.SkillSearch(t, filepath.Join(l.Home, "app")), "claude")
+	f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha", "beta", "gamma")
+	index := commitCLI(f, 3)
+	data := filepath.Join(index, "index.json")
+	body := read(t, data)
+	dirty := strings.ReplaceAll(body, `"name":"alpha"`, `"name":" "`)
+	dirty = strings.ReplaceAll(dirty, `"name":"beta"`, `"name":"\u200bgamma "`)
+	testkit.Write(t, data, dirty)
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Verified, "", "")
+	testkit.Write(t, data, strings.ReplaceAll(dirty, `"name":"gamma"`, `"name":""`))
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, data, "查询词")
+	testkit.Write(t, data, "{坏")
+	if _, code := search(t, index, "gamma"); code != 1 {
+		t.Fatalf("真实查询应拒绝坏 JSON，退出码 %d", code)
+	}
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, data, "无效")
+}
+
+func scriptProbe(t *testing.T, path, body string) {
+	t.Helper()
+	testkit.Write(t, path, "#!/bin/sh\n"+body+"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIndexQueryExecutionGuards(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 POSIX 进程替身验证零执行")
+	}
+	for _, name := range []string{"缺入口", "错指", "普通文件", "应用工具是外链", "外来索引", "模式不符", "缺索引", "登记损坏"} {
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			helper := filepath.Join(l.Home, "app", "skill-search")
+			marker := filepath.Join(l.Home, "launched")
+			scriptProbe(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
+			f := newFixture(t, l, helper, "claude")
+			f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
+			f.commit(registry.SetIndexMode(p.Claude, p.CLIIndex))
+			index := claudeIndex(f)
+			if name != "模式不符" {
+				healthy(t, f.projector.SyncIndex(p.Claude, f.records), p.CLIIndex, 1)
+			}
+
+			link := filepath.Join(index, "search")
+			path := link
+			switch name {
+			case "缺入口":
+				remove(t, link)
+			case "错指":
+				remove(t, link)
+				foreign := filepath.Join(l.Home, "foreign")
+				scriptProbe(t, foreign, fmt.Sprintf("printf foreign > '%s'", marker))
+				symlink(t, foreign, link)
+			case "普通文件":
+				remove(t, link)
+				scriptProbe(t, link, fmt.Sprintf("printf foreign > '%s'", marker))
+			case "应用工具是外链":
+				foreign := filepath.Join(l.Home, "foreign")
+				if err := os.Rename(helper, foreign); err != nil {
+					t.Fatal(err)
+				}
+				symlink(t, foreign, helper)
+				path = helper
+			case "外来索引":
+				path = filepath.Join(index, ".kitmesh-managed.json")
+				testkit.Write(t, path, `{"kind":"other"}`)
+			case "模式不符":
+				path = filepath.Join(index, "catalog.tsv")
+			case "缺索引":
+				if err := os.RemoveAll(index); err != nil {
+					t.Fatal(err)
+				}
+				path = index
+			case "登记损坏":
+				path = registryPath(l)
+				testkit.Write(t, path, "{坏")
+			}
+			queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, path, "")
+			absent(t, marker)
+		})
+	}
+}
+
+func TestIndexQueryStaticZeroAndBackgroundPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 POSIX 进程替身验证零执行")
+	}
+	l := testkit.New(t)
+	helper := filepath.Join(l.Home, "app", "skill-search")
+	marker := filepath.Join(l.Home, "launched")
+	scriptProbe(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
+	f := newFixture(t, l, helper, "claude")
+	ids := f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
+	index := claudeIndex(f)
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.NotApplicable, index, "静态")
+	commitCLI(f, 1)
+	healthy(t, f.projector.InspectIndex(p.Claude, p.CLIIndex), p.CLIIndex, 1)
+	impact, err := f.projector.PreviewExposure(p.SelectionSet{
+		Scope: p.SurfaceScope{Host: p.Claude}, Operation: p.RepairIndex,
+	}, f.catalog(), f.records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.projector.Reconcile(impact, f.records)
+	healthy(t, f.projector.InspectIndex(p.Claude, p.CLIIndex), p.CLIIndex, 1)
+	absent(t, marker)
+
+	f.commit(registry.SetExposure([]p.Claim{{ID: ids[0], Host: p.Claude, Level: p.Direct}}))
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, index, "残留")
+	if h := f.projector.SyncIndex(p.Claude, f.records); h.State != p.IndexNotGenerated {
+		t.Fatalf("应撤下索引：%+v", h)
+	}
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.NotApplicable, index, "零条")
+	absent(t, index, marker)
+}
+
+func TestIndexQueryProcessFailures(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 POSIX 进程替身验证查询故障")
+	}
+	l := testkit.New(t)
+	helper := filepath.Join(l.Home, "app", "skill-search")
+	scriptProbe(t, helper, "exit 0")
+	f := newFixture(t, l, helper, "claude")
+	f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha", "beta")
+	index := commitCLI(f, 2)
+	alpha := filepath.Join(filepath.Dir(index), "alpha", "SKILL.md")
+	beta := filepath.Join(filepath.Dir(index), "beta", "SKILL.md")
+	t.Setenv("KITMESH_QUERY_SENTINEL", "不要传给查询")
+	for _, tt := range []struct {
+		name, script, path, reason string
+		outcome                    p.Verification
+		code                       int
+	}{
+		{"参数和环境", fmt.Sprintf(`[ "$0" = '%s' ] && [ "$#" -eq 1 ] && [ "$1" = alpha ] && [ "$(pwd -P)" = '%s' ] && [ -z "$KITMESH_QUERY_SENTINEL" ] || exit 9; printf '%%s\n' '%s'`, helper, index, alpha), "", "", p.Verified, 0},
+		{"非零退出", "printf '替身查询失败' >&2; exit 7", index, "替身查询失败", p.IndexQueryExit, 7},
+		{"零命中", "exit 0", alpha, "首行", p.IndexQueryMismatch, 0},
+		{"错误首行", fmt.Sprintf("printf '%%s\n' '%s' '%s'", beta, alpha), alpha, "首行", p.IndexQueryMismatch, 0},
+		{"索引外路径", fmt.Sprintf("printf '%%s\n' '%s' '%s'", alpha, filepath.Join(l.Home, "outside")), index, "索引外", p.IndexQueryMismatch, 0},
+		{"标准输出超量", "exec /usr/bin/yes", index, "超过", p.IndexQueryMismatch, 0},
+		{"标准错误超量", "exec /usr/bin/yes >&2", index, "超过", p.IndexQueryMismatch, 0},
+		{"正文不符", fmt.Sprintf("printf '%%s\n' '%s'", alpha), alpha, "正文", p.IndexQueryMismatch, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scriptProbe(t, helper, tt.script)
+			if tt.name == "正文不符" {
+				testkit.Write(t, alpha, strings.Replace(read(t, alpha), "正文。", "内容被换。", 1))
+			}
+			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
+			queryResult(t, r, tt.outcome, tt.path, tt.reason)
+			if r.ExitCode != tt.code || len(r.Issue.Reason) > 2048 {
+				t.Fatalf("退出码或诊断上限不符：%+v", r)
+			}
+		})
+	}
+	testkit.Write(t, helper, "无法执行的普通文件")
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, helper, "启动")
+}
+
+func TestIndexQueryTimeoutAndCancelReap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 POSIX PID 验证子进程已回收")
+	}
+	l := testkit.New(t)
+	helper := filepath.Join(l.Home, "app", "skill-search")
+	pidFile := filepath.Join(l.Home, "pid")
+	scriptProbe(t, helper, fmt.Sprintf("printf '%%s\n' \"$$\" > '%s'; exec /bin/sleep 30", pidFile))
+	f := newFixture(t, l, helper, "claude")
+	f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
+	index := commitCLI(f, 1)
+
+	canceled, cancelBefore := context.WithCancel(t.Context())
+	cancelBefore()
+	queryResult(t, f.projector.VerifyIndexQuery(canceled, p.Claude), p.IndexQueryCanceled, index, "取消")
+	absent(t, pidFile)
+
+	assertReaped := func(t *testing.T) {
+		t.Helper()
+		pid, err := strconv.Atoi(strings.TrimSpace(read(t, pidFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc, err := os.FindProcess(pid)
+		if err == nil {
+			defer proc.Release()
+			err = proc.Signal(syscall.Signal(0))
+		}
+		if err == nil {
+			t.Fatalf("子进程 %d 未回收", pid)
+		}
+	}
+	t.Run("默认超时", func(t *testing.T) {
+		start := time.Now()
+		queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.IndexQueryTimeout, index, "超时")
+		assertReaped(t)
+		if time.Since(start) > 8*time.Second {
+			t.Fatal("查询等待超过预期上限")
+		}
+		remove(t, pidFile)
+	})
+	t.Run("启动后取消", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan p.IndexQueryResult, 1)
+		go func() { done <- f.projector.VerifyIndexQuery(ctx, p.Claude) }()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case r := <-done:
+				t.Fatalf("查询在取消前已结束：%+v", r)
+			case <-ticker.C:
+				data, err := os.ReadFile(pidFile)
+				if err == nil && strings.HasSuffix(string(data), "\n") {
+					cancel()
+					queryResult(t, <-done, p.IndexQueryCanceled, index, "取消")
+					assertReaped(t)
+					return
+				}
+			}
+		}
+	})
+}

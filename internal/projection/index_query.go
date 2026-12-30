@@ -1,0 +1,229 @@
+package projection
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Dimon94/kitmesh/internal/discovery"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
+)
+
+var _ p.VerifyIndexQuery = (*Projection)(nil).VerifyIndexQuery
+
+const (
+	indexQueryTimeout  = 2 * time.Second
+	indexQueryWait     = 250 * time.Millisecond
+	indexQueryStdout   = 1 << 20
+	indexQueryStderr   = 1024
+	repairIndexQuery   = "请修复该宿主的索引后重新核对。"
+	retryIndexQuery    = "请重新核对该宿主的索引。"
+	reinstallIndexTool = "请重新安装 KitMesh 后重新核对。"
+)
+
+var errIndexQueryOutputLimit = errors.New("查询输出超过上限")
+
+// VerifyIndexQuery 只供用户确认且索引写入完成后显式调用。健康检查只核对盘面。
+func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQueryResult {
+	t, err := s.indexTarget(host, p.CLIIndex)
+	if err != nil {
+		return indexQueryResult(p.Unchecked, s.locations.Home, err.Error(), "请选择受支持的宿主。")
+	}
+	if err := ctx.Err(); err != nil {
+		return interruptedIndexQuery(t.IndexPath, err)
+	}
+	records, err := registry.New(s.locations).Load()
+	if err != nil {
+		var load *registry.LoadError
+		path := s.locations.ConfigDir
+		if errors.As(err, &load) {
+			path = load.Path
+		}
+		return indexQueryResult(p.Unchecked, path, err.Error(), "请恢复登记并重新读取后再核对。")
+	}
+	if len(indexed(records, host)) == 0 {
+		exists, err := directory(t.IndexPath)
+		switch {
+		case err != nil:
+			return indexQueryResult(p.Unchecked, t.IndexPath, "无法确认零条按需技能的索引已撤下。"+err.Error(), repairIndexQuery)
+		case exists:
+			return indexQueryResult(p.Unchecked, t.IndexPath, "零条按需技能仍有索引残留。", repairIndexQuery)
+		default:
+			return indexQueryResult(p.NotApplicable, t.IndexPath, "零条按需技能，索引已撤下。", "添加按需技能后可重新核对。")
+		}
+	}
+	if records.IndexModes[host] != cliMode {
+		return indexQueryResult(p.NotApplicable, t.IndexPath, "当前登记选择静态索引。", "如需验证查询，请先确认切换到 CLI 索引。")
+	}
+
+	disk, err := s.readIndex(t)
+	if err != nil {
+		problem := issue(t.IndexPath, err)
+		return indexQueryResult(p.Unchecked, problem.Path, problem.Reason, repairIndexQuery)
+	}
+	if !disk.exists {
+		return indexQueryResult(p.Unchecked, t.IndexPath, "已登记按需技能，但索引目录缺失。", repairIndexQuery)
+	}
+	if len(disk.gaps) != 0 {
+		return indexQueryResult(p.Unchecked, disk.gaps[0].path, "索引产物缺失。", repairIndexQuery)
+	}
+	if len(disk.rows) == 0 {
+		return indexQueryResult(p.Unchecked, disk.file, "CLI 索引缺少可查询的行。", repairIndexQuery)
+	}
+	var probe indexRow
+	var owner marker
+	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {
+		row := disk.rows[path]
+		m, err := indexRowMarker(row, t)
+		if err == nil {
+			err = verifyRecordedRow(row.Path, m, records)
+		}
+		if err != nil {
+			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Reason, repairIndexQuery)
+		}
+		// 查询裁掉边缘空白及零宽空格，再做大小写折叠。折叠不会删掉这些字符。
+		// 排除会被裁剪或不能传入进程的名称后，最小路径在完全匹配组排第一。
+		if probe.Path == "" && row.Name != "" && !strings.ContainsRune(row.Name, 0) &&
+			row.Name == strings.TrimFunc(row.Name, indexQuerySpace) {
+			probe, owner = row, m
+		}
+	}
+	if probe.Path == "" {
+		return indexQueryResult(p.Unchecked, disk.file, "索引没有可用作完全匹配查询词的名称。", "请修正技能名称并修复索引。")
+	}
+
+	out, result := s.runIndexQuery(ctx, t.IndexPath, probe.Name)
+	if result.Outcome != p.Verified {
+		return result
+	}
+	body, framed := strings.CutSuffix(out, "\n")
+	paths := strings.Split(body, "\n")
+	if !framed || paths[0] != probe.Path {
+		return indexQueryResult(p.IndexQueryMismatch, probe.Path, "查询首行与预期路径不符。", repairIndexQuery)
+	}
+	if len(paths) > 5 {
+		return indexQueryResult(p.IndexQueryMismatch, t.IndexPath, "查询返回超过五条路径。", reinstallIndexTool)
+	}
+	for _, path := range paths {
+		if _, indexed := disk.rows[path]; !indexed {
+			return indexQueryResult(p.IndexQueryMismatch, t.IndexPath, "查询返回索引外的路径。", repairIndexQuery)
+		}
+	}
+	err = verifyIndexQueryBody(ctx, probe.Path, owner, records)
+	if ctx.Err() != nil {
+		return interruptedIndexQuery(t.IndexPath, ctx.Err())
+	}
+	if err != nil {
+		problem := issue(probe.Path, err)
+		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason,
+			"请恢复原件，或刷新该技能的受管入口后重新核对。")
+	}
+	return p.IndexQueryResult{Outcome: p.Verified}
+}
+
+func indexQuerySpace(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' }
+
+func verifyIndexQueryBody(ctx context.Context, path string, owner marker, records p.Records) error {
+	m, _ := managed(records, p.SkillID{Source: owner.Source, RelativeDir: *owner.Relative})
+	o, ok := originalIn(records, m)
+	if !ok {
+		return blocked(path, "查询命中的正文缺少登记原件。")
+	}
+	scan := discovery.ScanContext(ctx, nil, []p.Original{o})
+	if scan.Outcome != p.Complete {
+		return issueError(scan.Issues[0])
+	}
+	entry := scan.Entries[0]
+	doc, err := discovery.ReadScannedText(entry.Dir, entry.DirectoryID, "SKILL.md")
+	if err != nil {
+		return err
+	}
+	want, err := render(doc.Text, entry.Description, p.Indexed)
+	if err != nil {
+		return blocked(doc.Path, err.Error())
+	}
+	actual, err := readRegular(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(actual, want) || (owner.BodyHash != "" && owner.BodyHash != bodyHash(actual)) {
+		return blocked(path, "查询命中的正文与登记原件生成的受管正文不符。")
+	}
+	return nil
+}
+
+func (s *Projection) runIndexQuery(ctx context.Context, dir, keyword string) (string, p.IndexQueryResult) {
+	if info, err := os.Lstat(s.search); err != nil || !searchExecutable(info, s.search) {
+		return "", indexQueryResult(p.Unchecked, s.search, "应用内查询工具缺失或不是可直接执行的普通文件。", reinstallIndexTool)
+	}
+	timed, stop := context.WithTimeout(ctx, indexQueryTimeout)
+	defer stop()
+	run, cancel := context.WithCancelCause(timed)
+	defer cancel(nil)
+	stdout := indexQueryCapture{limit: indexQueryStdout, cancel: cancel}
+	stderr := indexQueryCapture{limit: indexQueryStderr, cancel: cancel}
+	// 只启动应用提供的绝对路径。索引中的 search 链接只用来核对宿主入口。
+	cmd := exec.CommandContext(run, s.search, keyword)
+	cmd.Dir, cmd.Env = dir, []string{}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// 进程退出后，有界等待管道关闭。
+	cmd.WaitDelay = indexQueryWait
+	err := cmd.Run()
+	switch {
+	case errors.Is(context.Cause(run), errIndexQueryOutputLimit):
+		return "", indexQueryResult(p.IndexQueryMismatch, dir, "查询输出超过上限。", reinstallIndexTool)
+	case timed.Err() != nil:
+		return "", interruptedIndexQuery(dir, timed.Err())
+	}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		reason := "查询程序非零退出。"
+		if detail := strings.TrimSpace(stderr.buffer.String()); detail != "" {
+			reason += strings.ToValidUTF8(detail, "�")
+		}
+		result := indexQueryResult(p.IndexQueryExit, dir, reason, repairIndexQuery)
+		result.ExitCode = exit.ExitCode()
+		return "", result
+	case errors.Is(err, exec.ErrWaitDelay):
+		return "", indexQueryResult(p.IndexQueryMismatch, dir, "查询进程退出后，输出管道未关闭。", reinstallIndexTool)
+	case err != nil:
+		return "", indexQueryResult(p.Unchecked, s.search, "无法启动查询程序。"+err.Error(), reinstallIndexTool)
+	default:
+		return stdout.buffer.String(), p.IndexQueryResult{Outcome: p.Verified}
+	}
+}
+
+type indexQueryCapture struct {
+	buffer bytes.Buffer
+	limit  int
+	cancel context.CancelCauseFunc
+}
+
+func (c *indexQueryCapture) Write(data []byte) (int, error) {
+	room := c.limit - c.buffer.Len()
+	if len(data) > room {
+		c.cancel(errIndexQueryOutputLimit)
+		return 0, errIndexQueryOutputLimit
+	}
+	return c.buffer.Write(data)
+}
+
+func interruptedIndexQuery(path string, err error) p.IndexQueryResult {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return indexQueryResult(p.IndexQueryTimeout, path, "查询超时。", retryIndexQuery)
+	}
+	return indexQueryResult(p.IndexQueryCanceled, path, "查询已取消。", retryIndexQuery)
+}
+
+func indexQueryResult(outcome p.Verification, path, reason, next string) p.IndexQueryResult {
+	return p.IndexQueryResult{Outcome: outcome, Issue: p.Issue{Path: path, Reason: reason}, Next: next}
+}

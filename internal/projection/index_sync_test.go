@@ -364,3 +364,46 @@ func TestS12AntigravityRuleLinkedIsKept(t *testing.T) {
 		t.Fatalf("外链规则不应改动")
 	}
 }
+
+func TestS13BadIndexPathKeepsLegalRows(t *testing.T) {
+	f := newFixture(t, testkit.New(t), "", "codex", "claude")
+	f.installIndexed(map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Claude: p.Indexed}, "alpha", "beta")
+	root := filepath.Join(f.locations.Home, ".codex", "skills")
+	index := filepath.Join(root, "kitmesh-skill-index")
+	other := filepath.Join(f.locations.Home, ".claude", "skills", "kitmesh-skill-index")
+	before := snapshot(t, other)
+
+	if h := f.projector.SyncIndex(p.Codex, withLevel(f.records, p.Codex, p.Direct)); h.State != p.IndexNotGenerated {
+		t.Fatalf("样本应先撤下索引：%+v", h)
+	}
+	good, bad := filepath.Join(root, "beta"), filepath.Join(root, "beta\tbad")
+	if err := os.Rename(good, bad); err != nil {
+		t.Fatal(err)
+	}
+	drifted := f.records
+	drifted.Managed = slices.Clone(drifted.Managed)
+	for i := range drifted.Managed {
+		if drifted.Managed[i].DirectorySlug == "beta" {
+			drifted.Managed[i].DirectorySlug = filepath.Base(bad)
+		}
+	}
+	h := f.projector.SyncIndex(p.Codex, drifted)
+	if h.State != p.IndexFailed || h.Rows != (p.Count{Value: 1, Known: true}) ||
+		!slices.ContainsFunc(h.Issues, func(i p.Issue) bool {
+			return i.Path == filepath.Join(bad, "SKILL.md") && strings.Contains(i.Reason, "路径无法写入索引")
+		}) {
+		t.Fatalf("仅应报告坏路径，合法行仍在：%+v", h)
+	}
+	heading := "name\tdescription\tskill_md_path\n"
+	alpha := "alpha\t查找 alpha 资料\t" + filepath.Join(root, "alpha", "SKILL.md") + "\n"
+	table := filepath.Join(index, "catalog.tsv")
+	equal(t, table, heading+alpha)
+	if err := os.Rename(bad, good); err != nil {
+		t.Fatal(err)
+	}
+	healthy(t, f.projector.SyncIndex(p.Codex, f.records), p.StaticIndex, 2)
+	equal(t, table, heading+alpha+"beta\t查找 beta 资料\t"+filepath.Join(good, "SKILL.md")+"\n")
+	if !maps.Equal(before, snapshot(t, other)) {
+		t.Fatal("Claude Code 索引发生变化")
+	}
+}

@@ -9,6 +9,15 @@ import (
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
+// DirectoryID 返回规范目录的物理身份。
+func DirectoryID(path string) (personal.FileID, error) {
+	dir, id, err := directoryIdentity(path, nil)
+	if err == nil && dir != path {
+		err = errors.New("目录已改指。请重新核对实际位置。")
+	}
+	return id, err
+}
+
 func directoryIdentity(path string, anchor *personal.DirectoryAnchor) (string, personal.FileID, error) {
 	file, err := openDirectory(path)
 	if err != nil {

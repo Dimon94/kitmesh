@@ -325,10 +325,10 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 func exitPreviewCard(a *app.App, edit editExposure) {
 	ui.Show(func() bool {
 		c := a.Model().ExposurePreview
-		return c != nil && c.Exit != nil
+		return c != nil && c.Exit != nil && !isBatchPreview(c)
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
-			if c == nil || c.Exit == nil {
+			if c == nil || c.Exit == nil || isBatchPreview(c) {
 				return
 			}
 			renderExitPreview(a, edit, c)

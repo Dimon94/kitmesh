@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -139,6 +138,17 @@ func (s *Projection) syncIndex(t p.InstallTarget, records p.Records) error {
 		if rowErr != nil {
 			return rowErr
 		}
+		var artifacts []string
+		if exists {
+			owned := t
+			if mode, _ := entryMode(files[filepath.Join(t.IndexPath, "SKILL.md")]); mode != "" {
+				owned.IndexMode = string(mode)
+			}
+			artifacts, err = s.indexWithdrawalPaths(owned)
+			if err != nil {
+				return err
+			}
+		}
 		if t.RulePath != "" {
 			if err := removeRule(t.RulePath, t.Guidance); err != nil {
 				return err
@@ -147,7 +157,7 @@ func (s *Projection) syncIndex(t p.InstallTarget, records p.Records) error {
 		if !exists {
 			return nil
 		}
-		return withdrawIndex(t.IndexPath)
+		return withdrawIndex(t.IndexPath, artifacts)
 	}
 	link := filepath.Join(t.IndexPath, "search")
 	if t.IndexMode == cliMode {
@@ -221,20 +231,36 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-// withdrawIndex 只删受管文件和空目录。目录里另有内容时不改任何文件。
-func withdrawIndex(dir string) error {
-	owned := []string{"search", "SKILL.md", "catalog.tsv", "index.json", markerName}
-	names, err := os.ReadDir(dir)
+// indexWithdrawalPaths 在目录和内容核对后筛出待撤产物。查询名必须是 CLI 模式的已知工具链接。
+func (s *Projection) indexWithdrawalPaths(t p.InstallTarget) ([]string, error) {
+	name, _ := dataFiles(t.IndexMode)
+	entries, err := os.ReadDir(t.IndexPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, e := range names {
-		if !slices.Contains(owned, e.Name()) {
-			return blocked(filepath.Join(dir, e.Name()), "索引目录还有非 KitMesh 内容，整目录保留。请移走后重新撤回。")
+	var paths []string
+	for _, e := range entries {
+		path := filepath.Join(t.IndexPath, e.Name())
+		switch e.Name() {
+		case name, "SKILL.md", markerName:
+			if e.Type().IsRegular() {
+				paths = append(paths, path)
+				continue
+			}
+		case "search":
+			if link, err := os.Readlink(path); t.IndexMode == cliMode && err == nil && link == s.search {
+				paths = append(paths, path)
+				continue
+			}
 		}
+		return nil, blocked(path, "索引目录还有非 KitMesh 内容，整目录保留。请移走后重新撤回。")
 	}
-	for _, name := range owned {
-		if err := removeIfExists(filepath.Join(dir, name)); err != nil {
+	return paths, nil
+}
+
+func withdrawIndex(dir string, paths []string) error {
+	for _, path := range paths {
+		if err := removeIfExists(path); err != nil {
 			return err
 		}
 	}

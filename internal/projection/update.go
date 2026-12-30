@@ -59,36 +59,47 @@ func (x *exposureRun) updateTarget(item p.Selection, catalog p.Catalog, records 
 
 // 只绑定宿主文件和链接本身。原件内容会随快进或副本换入而变化。
 func existingDigest(t p.InstallTarget) (string, error) {
-	var disk entryPlan
-	if ok, err := directory(t.Path); err != nil || !ok {
-		return "", blocked(t.Path, "入口缺失或已改指，保留原状。")
+	disk, err := existingEntry(t)
+	return disk.digest(), err
+}
+
+func existingEntry(t p.InstallTarget) (entryPlan, error) {
+	disk, err := entryDirectories(t.Path)
+	if err != nil {
+		return disk, err
 	}
-	if _, err := directory(filepath.Join(t.Path, "agents")); err != nil {
-		return "", err
+	if disk.directory == "" {
+		return disk, blocked(t.Path, "入口缺失或已改指，保留原状。")
 	}
 	for _, path := range t.Work.EntryFiles {
 		a := artifact{path: path}
 		var err error
 		if info, e := os.Lstat(path); e != nil {
-			return "", e
+			return disk, e
 		} else if info.Mode()&os.ModeSymlink != 0 {
 			a.link, err = os.Readlink(path)
 		} else {
 			a.data, err = readRegular(path)
 		}
 		if err != nil {
-			return "", err
+			return disk, err
 		}
 		disk.write = append(disk.write, a)
 	}
-	return disk.digest(), nil
+	return disk, nil
 }
 
 func updatePlan(t p.InstallTarget, files entryFiles) (entryPlan, error) {
-	var plan entryPlan
-	digest, err := existingDigest(t)
-	if err != nil || digest != t.Work.EntryDigest {
+	disk, err := existingEntry(t)
+	plan := entryPlan{directory: disk.directory, agents: disk.agents, before: make(map[string]artifact)}
+	if err != nil || disk.digest() != t.Work.EntryDigest {
 		return plan, blocked(t.Path, "入口在确认后已变化。请保留修改并重新核对。")
+	}
+	if err := inspectEntryNames(t.Path, expectedPaths(disk.write), false); err != nil {
+		return plan, err
+	}
+	for _, a := range disk.write {
+		plan.before[a.path] = a
 	}
 	old, err := readMarker(filepath.Join(t.Path, markerName))
 	if err != nil || !old.matches(t) {

@@ -120,6 +120,9 @@ type ExposureTargetOutcome struct {
 	RegistryPath      string
 	MigrationPath     string
 	Unverified        bool
+	// ClaimSaved 只在非停用目标的档位已核实登记时为真。停用看 ExitReport.Stage。
+	// 提交未知或未能核实登记时为假，由 Err 说明。改入按需也可在登记成功后出现实物错误。
+	ClaimSaved bool
 }
 
 type ExposureOutcomeReport struct {
@@ -257,6 +260,11 @@ func collectExitGuidance(impact p.Impact) []p.InstallTarget {
 	var targets []p.InstallTarget
 	for _, t := range impact.Targets {
 		if t.Claim.Level == p.Disabled && t.Work.AppendRule {
+			targets = append(targets, t)
+		} else if t.Work.RemoveRulePath != "" {
+			t.RulePath = t.Work.RemoveRulePath
+			t.Guidance = t.Work.RemoveRuleText
+			t.Undo = "保留个人正文，只撤回 KitMesh 受管段。"
 			targets = append(targets, t)
 		}
 	}
@@ -845,84 +853,38 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。请核对最新列表后重新确认。"
 		return nil, &stale
 	}
-	if !sameImpactTargets(plan.Impact.Targets, nowImpact.Targets) {
+	if !sameImpactTargets(plan.Impact.Targets, nowImpact.Targets) ||
+		!slices.Equal(plan.Impact.Skipped, nowImpact.Skipped) ||
+		!slices.Equal(plan.Impact.PreservedIndexRows, nowImpact.PreservedIndexRows) {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.Impact = nowImpact
 		stale.ExitGuidance = collectExitGuidance(nowImpact)
 		stale.StaleReason = "入口或原件在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
+		for _, previous := range plan.Impact.Targets {
+			if previous.Work.IndexExit == nil {
+				continue
+			}
+			i := slices.IndexFunc(nowImpact.Targets, func(t p.InstallTarget) bool { return t.Path == previous.Path })
+			if i >= 0 && (!reflect.DeepEqual(previous.Work.IndexExit, nowImpact.Targets[i].Work.IndexExit) ||
+				!equalIndexDigest(previous.Work.IndexDigest, nowImpact.Targets[i].Work.IndexDigest)) {
+				stale.StaleReason = previous.IndexPath + " 在确认后已变化。旧确认已失效，未改动文件。请重新检查后再确认。"
+				break
+			}
+		}
 		return nil, &stale
 	}
 
 	report := &ExposureOutcomeReport{Origin: plan.Origin, Kind: ExposureChangeConfirm}
-	if len(plan.exits) > 0 {
-		projector := a.projector()
-		var errs []error
-		batch := projection.NewExitBatch(fresh.Records, plan.exits)
-		for _, exit := range plan.exits {
-			w, commitErr := a.commitNextExit(projector, exit, &batch)
-			if commitErr != nil {
-				errs = append(errs, commitErr)
-			}
-			for _, t := range exit.Targets {
-				tErr := commitErr
-				if len(w.Failed) > 0 {
-					for _, f := range w.Failed {
-						if f.Path == t.Path {
-							tErr = fmt.Errorf("%s　%s", f.Path, f.Reason)
-							break
-						}
-					}
-				}
-				report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
-					Target:         t,
-					Dir:            t.Original.Path,
-					ID:             t.Claim.ID,
-					Name:           cmp.Or(skillNameForLocation(fresh.Catalog, t.Claim.ID, t.Original.Path, ""), plan.SkillName),
-					Host:           t.Claim.Host,
-					Level:          p.Disabled,
-					Err:            tErr,
-					SharedReadable: targetHasSharedReader(t),
-					Unverified:     tErr != nil,
-				})
-			}
-		}
-		report.Err = errors.Join(errs...)
-		return report, nil
-	}
-
-	claims := make([]p.Claim, len(plan.Impact.Targets))
-	for i, t := range plan.Impact.Targets {
-		claims[i] = t.Claim
-	}
-	committed, err := a.registry.Commit(registry.SetExposure(claims))
-	if err != nil {
-		report.Err = err
-		for _, t := range plan.Impact.Targets {
-			report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
-				Target:        t,
-				Dir:           t.Original.Path,
-				ID:            t.Claim.ID,
-				Name:          cmp.Or(skillNameForLocation(fresh.Catalog, t.Claim.ID, t.Original.Path, ""), plan.SkillName),
-				Host:          t.Claim.Host,
-				Level:         t.Claim.Level,
-				Err:           err,
-				MigrationPath: plan.MigrationPath,
-				RegistryPath:  registryFilePath(a.locations),
-				Unverified:    true,
-			})
-		}
-		return report, nil
-	}
-	readbacks := a.projector().ReconcileContext(ctx, plan.Impact, committed)
+	readbacks, commitErr := a.applyPersonalTargets(ctx, plan.Impact, plan.exits, fresh.Records)
 	var errs []error
-	for _, r := range readbacks {
-		t := r.Target
+	for i, r := range readbacks {
+		t := plan.Impact.Targets[i]
 		oErr := readbackError(r)
 		if oErr != nil {
 			errs = append(errs, oErr)
 		}
-		report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
+		o := ExposureTargetOutcome{
 			Target:         t,
 			Dir:            t.Original.Path,
 			ID:             t.Claim.ID,
@@ -930,12 +892,17 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 			Host:           t.Claim.Host,
 			Level:          t.Claim.Level,
 			Readback:       r,
+			ClaimSaved:     r.ClaimSaved,
 			Err:            oErr,
 			SharedReadable: targetHasSharedReader(t),
-			RuleApplied:    t.RulePath != "" && t.Work.AppendRule && r.Rule == p.Verified,
+			RuleApplied:    t.Claim.Level != p.Disabled && t.RulePath != "" && t.Work.AppendRule && r.Rule == p.Verified,
 			MigrationPath:  plan.MigrationPath,
 			Unverified:     oErr != nil,
-		})
+		}
+		if commitErr != nil && t.Claim.Level != p.Disabled {
+			o.RegistryPath = registryFilePath(a.locations)
+		}
+		report.Outcomes = append(report.Outcomes, o)
 	}
 	report.Err = errors.Join(errs...)
 	return report, nil
@@ -1280,12 +1247,23 @@ func sameImpactTargets(a, b []p.InstallTarget) bool {
 		x, y := a[i], b[i]
 		if x.Claim != y.Claim || x.Path != y.Path || x.IndexPath != y.IndexPath || x.IndexMode != y.IndexMode ||
 			x.RulePath != y.RulePath || x.Guidance != y.Guidance || x.Undo != y.Undo ||
+			!equalIndexDigest(x.Work.IndexDigest, y.Work.IndexDigest) ||
+			!reflect.DeepEqual(x.Work.IndexExit, y.Work.IndexExit) ||
+			!reflect.DeepEqual(x.Work.ExitIssue, y.Work.ExitIssue) ||
+			x.Work.OriginalDigest != y.Work.OriginalDigest || x.Work.RemoveRulePath != y.Work.RemoveRulePath ||
+			x.Work.RemoveRuleText != y.Work.RemoveRuleText || x.Work.RemoveRuleDigest != y.Work.RemoveRuleDigest ||
 			x.Work.EntryDigest != y.Work.EntryDigest || x.Work.ExitDigest != y.Work.ExitDigest || !slices.Equal(x.Work.EntryFiles, y.Work.EntryFiles) ||
+			x.Work.IndexDigest != nil && (!slices.Equal(x.Work.IndexFiles, y.Work.IndexFiles) ||
+				!reflect.DeepEqual(x.Work.IndexIssue, y.Work.IndexIssue) || !reflect.DeepEqual(x.Work.RuleIssue, y.Work.RuleIssue)) ||
 			x.Work.AddIndexRow != y.Work.AddIndexRow || x.Work.AppendRule != y.Work.AppendRule || x.Work.KeepExitRule != y.Work.KeepExitRule {
 			return false
 		}
 	}
 	return true
+}
+
+func equalIndexDigest(a, b *string) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func targetHasSharedReader(t p.InstallTarget) bool {

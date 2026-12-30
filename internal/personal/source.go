@@ -46,10 +46,19 @@ type BlockedHost struct {
 
 // Scope 与 Operation 由 M06 档位预览填写，Skipped 列出披露时已排除且不可写入的项。
 type Impact struct {
-	Scope     SurfaceScope
-	Operation Operation
-	Targets   []InstallTarget
-	Skipped   []Skip
+	Scope              SurfaceScope
+	Operation          Operation
+	Targets            []InstallTarget
+	Skipped            []Skip
+	PreservedIndexRows []PreservedIndexRow
+}
+
+// PreservedIndexRow 是批次保留的现有索引行，位置包含宿主、索引表和该行指向的正文。
+type PreservedIndexRow struct {
+	Host      Host
+	TablePath string
+	SkillPath string
+	Name      string
 }
 
 // 每个目标只对应一个宿主主张。Preserved 中的入口不授予写入权。
@@ -70,16 +79,35 @@ type InstallWork struct {
 	IndexIssue, RuleIssue   *Issue
 	// EntryDigest 是预览时入口待写内容的摘要，确认时重算比对，随 Impact 传递。
 	EntryDigest string
+	// OriginalDigest 绑定停用确认时的原件正文。
+	OriginalDigest string
+	// IndexDigest 核对按行改档的索引表原字节。
+	IndexDigest *string
+	IndexExit   *IndexWithdrawal
+	// RemoveRulePath、RemoveRuleText 和 RemoveRuleDigest 冻结末位改档需要撤回的指引。
+	RemoveRulePath, RemoveRuleText, RemoveRuleDigest string
 	// ExitDigest 绑定待撤索引行和指引段的实际字节。
 	ExitDigest string
+	ExitIssue  *Issue
 	// KeepExitRule 表示批量退出中此目标不负责撤回共用的指引段。
 	KeepExitRule bool
+}
+
+// IndexWithdrawal 冻结从按需改档时可撤回的目录身份与实物。
+type IndexWithdrawal struct {
+	Directory FileID
+	Artifacts []string
+	Digest    string
+	Retire    bool
 }
 
 type Readback struct {
 	Target             InstallTarget
 	Entry, Index, Rule Verification
+	ClaimSaved         bool
 	Issues             []Issue
+	// EntryCompleted 和 EntryPending 记录前向发布已核对的完成路径与尚未执行的路径。
+	EntryCompleted, EntryPending []string
 }
 
 // 零值表示尚未核实。只有适用项全部通过才能报告磁盘安装完成。

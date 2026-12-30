@@ -421,10 +421,17 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
 			exitPreviewCard(a, edit)
 			exitReportCard(a)
+			batchOutcomeBanner(a, window)
 			renderUnverifiedReportBanner(a)
-			// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
-			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
-				sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
+			ui.Show(func() bool {
+				return window.batch != nil && window.batch.active.Get() || isBatchPreview(a.Model().ExposurePreview)
+			}, func() {
+				batchPanel(a, window, edit)
+			}, func() {
+				// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
+				ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
+					sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
+				})
 			})
 		})
 	})

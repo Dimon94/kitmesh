@@ -33,6 +33,8 @@ var (
 
 var personalScope = p.SurfaceScope{}
 
+var errStopUnregisteredHost = errors.New("该宿主尚未启用此技能，无需停用。")
+
 type exposureRun struct {
 	s           *Projection
 	profiles    map[p.Host]p.Profile
@@ -89,7 +91,7 @@ func (s *Projection) PreviewExposureContext(ctx context.Context, selection p.Sel
 			} else if files, err := filesFor(t, entry); err != nil {
 				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
 				continue
-			} else if plan, err := planEntry(t, files, entry); err != nil {
+			} else if plan, err := planEntry(t, files, entry, false); err != nil {
 				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
 				continue
 			} else {
@@ -107,23 +109,76 @@ func (s *Projection) PreviewExposureContext(ctx context.Context, selection p.Sel
 		return impact, nil
 	}
 	seen := make(map[string]bool)
+	var rows []indexRow
+	departing := make(map[indexBatchScope]map[string]indexRow)
+	batch := len(selection.Items) > 1
 	for _, item := range selection.Items {
 		if item.Level == p.Unselected {
 			continue
 		}
-		t, err := x.levelTarget(item, catalog, records)
+		t, row, err := x.levelTarget(item, catalog, records)
 		if err == nil && seen[strings.ToLower(t.Path)] {
 			err = blocked(t.Path, "本批多项选中同一目标。请只保留一项后重新确认。")
 		}
 		if err != nil {
-			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: item.Host, Issue: issue(string(item.Location.Dir), err)})
+			path := string(item.Location.Dir)
+			skip := p.Skip{Location: item.Location, Host: item.Host}
+			if errors.Is(err, errStopUnregisteredHost) {
+				skip.Unchanged = true
+				skip.Issue = p.Issue{Path: path, Reason: errStopUnregisteredHost.Error()}
+			} else {
+				skip.Issue = issue(path, err)
+			}
+			impact.Skipped = append(impact.Skipped, skip)
 			continue
 		}
 		seen[strings.ToLower(t.Path)] = true
 		impact.Targets = append(impact.Targets, t)
+		rows = append(rows, row)
+		if leavesIndexed(records, t.Claim) {
+			scope := indexScopeOf(t)
+			if departing[scope] == nil {
+				departing[scope] = make(map[string]indexRow)
+			}
+			departing[scope][row.Path] = row
+		}
+	}
+	for i := range impact.Targets {
+		t := &impact.Targets[i]
+		if t.Claim.Level != p.Disabled {
+			x.s.previewLevelIndex(t, rows[i], records, departing[indexScopeOf(*t)])
+		}
 	}
 	s.previewExitBatch(impact.Targets, records)
+	if batch {
+		if slices.ContainsFunc(selection.Items, func(item p.Selection) bool {
+			return item.Level != p.Unselected && item.Level != p.Disabled
+		}) {
+			omitSatisfiedTargets(&impact, selection.Items, records)
+		}
+	}
+	s.discloseBatchIndex(&impact)
 	return impact, nil
+}
+
+func omitSatisfiedTargets(impact *p.Impact, items []p.Selection, records p.Records) {
+	impact.Targets = slices.DeleteFunc(impact.Targets, func(t p.InstallTarget) bool {
+		old, found := claimFor(records, t.Claim.ID, t.Claim.Host)
+		w := t.Work
+		if !found || old.Level != t.Claim.Level || len(w.EntryFiles) != 0 || len(w.IndexFiles) != 0 ||
+			w.AddIndexRow || w.AppendRule || w.RemoveRulePath != "" || w.IndexIssue != nil || w.RuleIssue != nil || w.ExitIssue != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.ID == t.Claim.ID && item.Host == t.Claim.Host && item.Level == t.Claim.Level {
+				impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: item.Host, Unchanged: true, Issue: p.Issue{
+					Path: t.Path, Reason: "登记和入口已符合所选档位，无需再次执行。",
+				}})
+				break
+			}
+		}
+		return true
+	})
 }
 
 func originalIn(records p.Records, m p.ManagedSkill) (p.Original, bool) {
@@ -138,71 +193,90 @@ func originalIn(records p.Records, m p.ManagedSkill) (p.Original, bool) {
 
 // levelTarget 核对所选行仍是该身份在受管检出里的原件，档位受该宿主个人范围支持，
 // 并只读核对目标入口能否按新档位写入或撤回。
-func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p.Records) (p.InstallTarget, error) {
+func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p.Records) (p.InstallTarget, indexRow, error) {
 	if slices.ContainsFunc(catalog.Unattributed, func(r p.Row) bool { return r.RowID == item.Location.RowID }) {
-		return p.InstallTarget{}, blocked(string(item.Location.Dir), "该行未归因到受管技能，不写入。请先接管后再调整。")
+		return p.InstallTarget{}, indexRow{}, blocked(string(item.Location.Dir), "该行未归因到受管技能，不写入。请先接管后再调整。")
 	}
 	i := slices.IndexFunc(catalog.Skills, func(k p.Skill) bool { return k.RowID == item.Location.RowID })
 	if i < 0 || catalog.Skills[i].ID != item.ID || catalog.Skills[i].Dir != item.Location.Dir || catalog.Skills[i].DirectoryID != item.Location.DirectoryID {
-		return p.InstallTarget{}, blocked(string(item.Location.Dir), "所选行与当前目录不符。请重新扫描后选择。")
+		return p.InstallTarget{}, indexRow{}, blocked(string(item.Location.Dir), "所选行与当前目录不符。请重新扫描后选择。")
 	}
 	m, owned := managed(records, item.ID)
 	if !owned || !pathmatch.Directory(string(item.Location.Dir), string(item.Original.Path)) ||
 		!slices.ContainsFunc(records.Originals, func(o p.Original) bool { return sameOriginal(o, item.Original) }) {
-		return p.InstallTarget{}, blocked(string(item.Location.Dir), "所选原件不是已接管的登记原件。请选择受管原件。")
+		return p.InstallTarget{}, indexRow{}, blocked(string(item.Location.Dir), "所选原件不是已接管的登记原件。请选择受管原件。")
 	}
 	profile, ok := x.profiles[item.Host]
 	if !ok {
 		for _, host := range x.unavailable {
 			if host.Host == item.Host {
-				return p.InstallTarget{}, blocked(host.Path, host.Reason)
+				return p.InstallTarget{}, indexRow{}, blocked(host.Path, host.Reason)
 			}
 		}
 	}
 	if !ok || !slices.Contains(hostprofile.Support(profile, personalScope).Levels, item.Level) {
-		return p.InstallTarget{}, blocked(x.s.hostRoot(item.Host), "宿主不可用或不支持该档位。请重选宿主和档位。")
+		return p.InstallTarget{}, indexRow{}, blocked(x.s.hostRoot(item.Host), "宿主不可用或不支持该档位。请重选宿主和档位。")
 	}
 	claim, has := claimFor(records, item.ID, item.Host)
 	if !has && item.Level == p.Disabled {
-		return p.InstallTarget{}, blocked(string(item.Location.Dir), "该宿主尚未启用此技能，无需停用。")
+		return p.InstallTarget{}, indexRow{}, errStopUnregisteredHost
 	}
 	claim.ID, claim.Host, claim.Level = item.ID, item.Host, item.Level
 	entry, err := x.origins.entry(item.Original, m.CheckoutRoot, item.ID)
 	if err != nil {
-		return p.InstallTarget{}, err
+		return p.InstallTarget{}, indexRow{}, err
 	}
 	t := choice(claim, item.Original, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[item.Host])
 	if err := outsideSources(t, records, catalog); err != nil {
-		return t, err
+		return t, indexRow{}, err
 	}
 	if t.Preserved, err = entrances(t, entry.Name, profile, x.scan, catalog, true); err != nil {
-		return t, err
+		return t, indexRow{}, err
 	}
 	if t.Claim.Level == p.Disabled {
 		for _, kept := range t.Preserved {
 			if kept.Workspace == "" && kept.AsFound != t.Path && slices.Contains(kept.Hosts, t.Claim.Host) {
-				return t, blocked(kept.AsFound, "共享入口仍供该宿主读取，停用不能切断它。请先处理共享入口。")
+				return t, indexRow{}, blocked(kept.AsFound, "共享入口仍供该宿主读取，停用不能切断它。请先处理共享入口。")
 			}
 		}
-		t.Work.EntryFiles, err = removeEntry(t, false)
-		if err != nil {
-			return t, err
+		if t.Work.OriginalDigest, err = exitOriginalDigest(t.Original.Path); err != nil {
+			return t, indexRow{}, err
 		}
-		return t, nil
+		t.Work.EntryFiles, err = previewExitEntry(t)
+		if err != nil {
+			return t, indexRow{}, err
+		}
+		return t, indexRow{}, nil
 	}
 	files, err := filesFor(t, entry)
 	if err != nil {
-		return t, err
+		return t, indexRow{}, err
 	}
-	plan, err := planEntry(t, files, entry)
+	plan, err := planEntry(t, files, entry, true)
 	if err != nil {
-		return t, err
+		return t, indexRow{}, err
 	}
 	t.Work.EntryFiles = plan.paths()
 	t.Work.EntryDigest = plan.digest()
-	if t.Claim.Level == p.Indexed {
-		x.s.previewIndex(&t, rowFor(t, entry), records)
+	return t, rowFor(t, entry), nil
+}
+
+func leavesIndexed(records p.Records, next p.Claim) bool {
+	old, ok := claimFor(records, next.ID, next.Host)
+	return ok && old.Level == p.Indexed && next.Level != p.Indexed && next.Level != p.Disabled
+}
+
+func (s *Projection) previewLevelIndex(t *p.InstallTarget, row indexRow, records p.Records, departing map[string]indexRow) {
+	disk, _, indexErr := s.readBatchIndex(*t, records, departing)
+	t.Work.IndexDigest = new(exitFileDigest(disk.data))
+	if _, withdrawing := departing[row.Path]; withdrawing {
+		withdrawal, err := s.indexWithdrawal(*t, disk)
+		t.Work.IndexExit = &withdrawal
+		if indexErr == nil {
+			indexErr = err
+		}
 	}
+	previewIndexWork(t, row, disk, indexErr)
 	if t.RulePath != "" {
 		if _, found, err := ruleRead(t.RulePath, t.Guidance); err != nil {
 			t.Work.RuleIssue = new(issue(t.RulePath, err))
@@ -210,7 +284,6 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 			t.Work.AppendRule = !found
 		}
 	}
-	return t, nil
 }
 
 // previewRelease 按每条现有主张列出仍需撤回的入口、索引行与规则。原件失联时不读原件，
@@ -218,7 +291,7 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 func (x *exposureRun) previewRelease(impact *p.Impact, item p.Selection, records p.Records) {
 	m, owned := managed(records, item.ID)
 	if !owned {
-		impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Issue: p.Issue{Path: string(item.Location.Dir), Reason: "该技能未接管，无需解除。"}})
+		impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Unchanged: true, Issue: p.Issue{Path: string(item.Location.Dir), Reason: "该技能未接管，无需解除。"}})
 		return
 	}
 	o, found := originalIn(records, m)
@@ -234,7 +307,7 @@ func (x *exposureRun) previewRelease(impact *p.Impact, item p.Selection, records
 		case err != nil:
 			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: *err})
 		case !residue:
-			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Issue: p.Issue{Path: t.Path, Reason: "入口、索引行与规则均已确认缺失，无需撤回。"}})
+			impact.Skipped = append(impact.Skipped, p.Skip{Location: item.Location, Host: c.Host, Unchanged: true, Issue: p.Issue{Path: t.Path, Reason: "入口、索引行与规则均已确认缺失，无需撤回。"}})
 		default:
 			impact.Targets = append(impact.Targets, t)
 		}
@@ -251,8 +324,12 @@ func (s *Projection) releaseTarget(c p.Claim, o p.Original, m p.ManagedSkill, re
 }
 
 type entryPlan struct {
-	write  []artifact
-	remove []string
+	write     []artifact
+	remove    []string
+	completed []string
+	before    map[string]artifact
+	directory p.FileID
+	agents    p.FileID
 }
 
 func (e entryPlan) paths() []string {
@@ -265,50 +342,68 @@ func (e entryPlan) paths() []string {
 	return out
 }
 
-// planEntry 返回把入口改到目标档位所需的写入。入口缺失或只缺产物时补齐；
-// 入口完整属于另一档位时只改正文、标记和策略文件。其余差异原样报告，不改写。
-func planEntry(t p.InstallTarget, files entryFiles, entry p.Entry) (entryPlan, error) {
-	missing, err := files.inspect(t, true)
-	if err == nil {
-		return entryPlan{write: missing}, nil
+// planEntry 预览和发布复核共用同一入口计划。恢复只接纳能核实归属的旧档、新档与两者的合法中间产物。
+func planEntry(t p.InstallTarget, files entryFiles, entry p.Entry, changingLevel bool) (entryPlan, error) {
+	plan, err := entryDirectories(t.Path)
+	if err != nil {
+		return plan, err
 	}
-	for _, level := range []p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly} {
-		if level == t.Claim.Level {
-			continue
-		}
-		old := t
-		old.Claim.Level = level
-		before, e := filesFor(old, entry)
-		if e != nil {
-			continue
-		}
-		if gaps, e := before.inspect(old, true); e != nil || len(gaps) != 0 {
-			continue
-		}
-		var plan entryPlan
-		for _, a := range files.files {
-			i := slices.IndexFunc(before.files, func(b artifact) bool { return b.path == a.path })
-			if i < 0 || !bytes.Equal(before.files[i].data, a.data) || before.files[i].link != a.link {
-				plan.write = append(plan.write, a)
-			}
-		}
-		for _, b := range before.files {
-			if !slices.ContainsFunc(files.files, func(a artifact) bool { return a.path == b.path }) {
-				plan.remove = append(plan.remove, b.path)
-			}
-		}
-		// 标记最后写，中途失败时旧标记仍描述磁盘上的旧档位以外的产物，复核会拒绝继续。
-		slices.SortStableFunc(plan.write, func(a, b artifact) int {
-			return cmp.Compare(boolInt(filepath.Base(a.path) == markerName), boolInt(filepath.Base(b.path) == markerName))
-		})
+	if plan.directory == "" {
+		plan.write = files.files
 		return plan, nil
 	}
-	return entryPlan{}, err
+	var recovery string
+	if changingLevel {
+		recovery = entryRecovery(t.Path)
+	}
+	markerPath := filepath.Join(t.Path, markerName)
+	markerIssue := func(reason, ordinary string) error {
+		if recovery == "" {
+			return blocked(markerPath, ordinary)
+		}
+		return blocked(markerPath, reason+recovery)
+	}
+	owner, err := readMarker(markerPath)
+	if err != nil || !owner.matches(t) {
+		return plan, markerIssue("无法核实入口归属或标记的正文摘要。",
+			"无法核实该入口的宿主、原件或所有权。请保留现有内容并改选，或恢复原标记。")
+	}
+	if owner.BodyHash == "" {
+		return plan, markerIssue("无法核实入口归属或标记的正文摘要。",
+			"标记缺少正文摘要，无法核实受管入口。请核对标记后重试索引操作。")
+	}
+	if owner.BodyHash == files.owner.BodyHash {
+		missing, err := files.inspectOwned(t, owner, recovery)
+		if err != nil {
+			return plan, err
+		}
+		if err := inspectEntryNames(t.Path, expectedPaths(files.files), true); err != nil {
+			return plan, err
+		}
+		plan.write = missing
+		return plan, nil
+	}
+	old := t
+	old.Claim.Level = p.Direct
+	if t.Claim.Level == p.Direct {
+		old.Claim.Level = p.ManualOnly
+	}
+	before, err := filesFor(old, entry)
+	if err != nil {
+		return plan, err
+	}
+	if owner.BodyHash != before.owner.BodyHash {
+		return plan, markerIssue("标记的正文摘要与受管旧档或新档均不符。",
+			"标记的正文摘要与原件不符。请核对原标记及正文后重新确认。")
+	}
+	err = planTransition(t.Path, before, files, &plan, recovery)
+	return plan, err
 }
 
-// digest 覆盖入口会写出的全部内容：生成文件的字节、待删项、每个链接的指向及其原件项的类型、可执行位、字节或链接目标。
+// digest 绑定物理目录、已核实的待替换字节和每项待写产物。
 func (e entryPlan) digest() string {
 	var b bytes.Buffer
+	b.WriteString(string(e.directory) + "\x00" + string(e.agents) + "\x00")
 	for _, a := range e.write {
 		b.WriteString(a.path + "\x00" + a.link + "\x00" + a.source + "\x00")
 		b.Write(a.data)
@@ -317,62 +412,13 @@ func (e entryPlan) digest() string {
 	for _, r := range e.remove {
 		b.WriteString(r + "\x00")
 	}
+	for _, path := range slices.Sorted(maps.Keys(e.before)) {
+		a := e.before[path]
+		b.WriteString(path + "\x00" + a.link + "\x00")
+		b.Write(a.data)
+		b.WriteByte(0)
+	}
 	return bodyHash(b.Bytes())
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-func applyPlan(ctx context.Context, t p.InstallTarget, plan entryPlan) error {
-	exists, err := directory(t.Path)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		if len(plan.write) == 0 {
-			return nil
-		}
-		return installEntry(t.Path, plan.write)
-	}
-	for _, a := range plan.write {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := replaceArtifact(a); err != nil {
-			return err
-		}
-	}
-	for _, path := range plan.remove {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := removeIfExists(path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func replaceArtifact(a artifact) error {
-	if _, err := os.Lstat(a.path); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(a.path), 0o755); err != nil {
-			return err
-		}
-		return writeArtifact(a)
-	}
-	temp := a.path + ".kitmesh-new"
-	if err := writeArtifact(artifact{path: temp, data: a.data, link: a.link}); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, a.path); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
 }
 
 // removeEntry 核对入口只含本身份的受管产物：标记、摘要一致的正文、指向原件的资源链接、
@@ -465,15 +511,15 @@ func (s *Projection) stable(committed p.Records) error {
 	return nil
 }
 
-func (x *exposureRun) committedTarget(t p.InstallTarget, committed p.Records) (p.Profile, error) {
+func (x *exposureRun) committedTarget(t p.InstallTarget, committed p.Records, level p.ExposureLevel) (p.Profile, error) {
 	profile, ok := x.profiles[t.Claim.Host]
 	if !ok {
 		return profile, blocked(x.s.hostRoot(t.Claim.Host), "宿主已不可用。请重新检测并选择宿主。")
 	}
 	m, owned := managed(committed, t.Claim.ID)
 	c, has := claimFor(committed, t.Claim.ID, t.Claim.Host)
-	if !owned || !has || c.Level != t.Claim.Level || !pathmatch.Directory(string(m.CheckoutRoot), string(t.Root)) ||
-		!slices.Contains(hostprofile.Support(profile, personalScope).Levels, c.Level) ||
+	if !owned || !has || c.Level != level || !pathmatch.Directory(string(m.CheckoutRoot), string(t.Root)) ||
+		!slices.Contains(hostprofile.Support(profile, personalScope).Levels, t.Claim.Level) ||
 		!slices.ContainsFunc(committed.Originals, func(o p.Original) bool { return sameOriginal(o, t.Original) }) {
 		return profile, blocked(t.Path, "已确认目标与已提交登记不一致。请重新读取登记并确认。")
 	}
@@ -506,14 +552,25 @@ func hostNames(hosts []p.Host) []string {
 	return out
 }
 
-// Reconcile 只消费已确认影响与成功提交的 Records。按需目标先写入口，再按宿主交 SyncIndex；
-// 其他档位须等该宿主的索引行撤回后才去掉隔离或删除入口，索引失败时入口保持原样。实物一致时零写。
+// Reconcile 只消费已确认影响与成功提交的 Records。已受管个人技能离开按需时须先经 WithdrawIndexChange 撤回旧索引，
+// 再提交新档位并由此入口发布。改入按需在提交后写入口与索引。实物一致时零写。
 // 项目范围不经此入口，非空 Scope.Workspace 整批拒绝且零写入。
 func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readback {
 	return s.ReconcileContext(context.Background(), approved, committed)
 }
 
 func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, committed p.Records) []p.Readback {
+	batch := NewExitBatch(committed, nil)
+	batch.WatchIndex(approved.Targets)
+	return s.reconcile(ctx, approved, committed, &batch)
+}
+
+// ReconcileBatch 核对已提交档位，只改确认的索引行，并承接本批已提交撤回写出的表字节。
+func (s *Projection) ReconcileBatch(ctx context.Context, approved p.Impact, committed p.Records, batch *ExitBatch) []p.Readback {
+	return s.reconcile(ctx, approved, committed, batch)
+}
+
+func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed p.Records, batch *ExitBatch) []p.Readback {
 	if approved.Scope.Workspace != "" {
 		return rejectAll(approved.Targets, fmt.Sprintf("%s 是项目范围，不经个人调和。请从项目设置调整。", approved.Scope.Workspace))
 	}
@@ -521,7 +578,7 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 	updating := approved.Operation == UpdateExisting
 	results := make([]p.Readback, len(approved.Targets))
 	rows := make([]indexRow, len(results))
-	pending := make([]func() error, len(results))
+	pending := make([]func(*p.Readback) error, len(results))
 	var hosts []p.Host
 	if (approved.Operation == p.SelectIndexMode || approved.Operation == p.RepairIndex) && approved.Scope.Host != "" {
 		hosts = append(hosts, approved.Scope.Host)
@@ -529,15 +586,35 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 	unstable := s.stable(committed)
 	for i, t := range approved.Targets {
 		r := readback(t)
+		c, saved := claimFor(committed, t.Claim.ID, t.Claim.Host)
+		r.ClaimSaved = unstable == nil && saved && c.Level == t.Claim.Level && c.Level != p.Disabled
 		if !slices.Contains(hosts, t.Claim.Host) {
 			hosts = append(hosts, t.Claim.Host)
 		}
-		row, apply, err := x.reconcileEntry(t, committed, unstable, updating)
+		if unstable != nil {
+			fail(&r, &r.Entry, t.Path, fmt.Errorf("登记状态未知。请重新读取后核对。%w", unstable))
+			results[i] = r
+			continue
+		}
+		if batch != nil && t.Work.IndexDigest != nil && t.Work.IndexIssue != nil {
+			r.Entry = p.VerificationFailed
+			r.Issues = append(r.Issues, *t.Work.IndexIssue)
+			results[i] = r
+			continue
+		}
+		row, apply, err := x.reconcileEntry(t, committed, updating, t.Claim.Level)
 		if ctx.Err() != nil {
 			return results
 		}
-		if err == nil && (updating || t.Claim.Level == p.Indexed) {
-			err, apply = apply(), nil
+		if err == nil && t.Work.IndexDigest != nil && t.Claim.Level != p.Indexed {
+			disk, readErr := s.readIndex(t)
+			err = readErr
+			if _, found := disk.rows[row.Path]; err == nil && found {
+				err = blocked(disk.file, "旧索引行未撤回。请保留原行并核对归属。")
+			}
+		}
+		if err == nil && (updating || t.Claim.Level == p.Indexed || t.Work.IndexDigest != nil) {
+			err, apply = apply(&r), nil
 		}
 		if err != nil {
 			fail(&r, &r.Entry, t.Path, err)
@@ -579,8 +656,15 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 		if ctx.Err() != nil {
 			return results
 		}
+		scoped := batch != nil && slices.ContainsFunc(approved.Targets, func(t p.InstallTarget) bool {
+			return t.Claim.Host == host && t.Work.IndexDigest != nil
+		})
 		if unstable == nil {
-			health = s.SyncIndex(host, synced)
+			if !scoped {
+				health = s.SyncIndex(host, synced)
+			} else {
+				health = s.syncBatchIndex(host, rows, results, batch)
+			}
 		}
 		for i := range results {
 			r := &results[i]
@@ -589,6 +673,11 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 				continue
 			}
 			if r.Entry == p.VerificationFailed {
+				if scoped && t.Claim.Level != p.Indexed {
+					disk, err := s.readIndex(t)
+					checkIndex(r, indexRow{Path: filepath.Join(t.Path, "SKILL.md")}, disk, err)
+					continue
+				}
 				fail(r, &r.Index, t.IndexPath, blocked(t.Path, "入口未完成，未核对索引。请处理入口后重新确认。"))
 				if t.RulePath != "" {
 					checkRule(r, nil)
@@ -597,6 +686,9 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 			}
 			disk, err := s.readIndex(t)
 			checkIndex(r, rows[i], disk, err)
+			if scoped && t.Claim.Level == p.Indexed && health.State == p.IndexFailed {
+				r.Index = p.VerificationFailed
+			}
 			if r.Index == p.Verified && t.IndexMode == cliMode && health.Command != p.Verified {
 				fail(r, &r.Index, filepath.Join(t.IndexPath, "search"), blocked(filepath.Join(t.IndexPath, "search"), "索引行已就位，但查询入口不可用。请修复索引后再确认。"))
 			}
@@ -613,10 +705,10 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 				if r.Index != p.VerificationFailed {
 					r.Issues = append(r.Issues, health.Issues...)
 				}
-				fail(r, &r.Entry, t.Path, blocked(t.Path, "索引同步失败，无法确认旧行已撤回，入口保持原档位。请修复索引后重新确认。"))
+				fail(r, &r.Entry, t.Path, blocked(t.Path, "索引同步失败，磁盘入口尚未写入。请修复索引后重新确认。"))
 			} else if r.Index != p.NotApplicable {
-				fail(r, &r.Entry, t.Path, blocked(t.Path, "索引行未撤回，入口保持原档位。请修复索引后重新确认。"))
-			} else if err := pending[i](); err != nil {
+				fail(r, &r.Entry, t.Path, blocked(t.Path, "索引行未撤回，磁盘入口尚未写入。请核对索引后重新确认。"))
+			} else if err := pending[i](r); err != nil {
 				fail(r, &r.Entry, t.Path, err)
 			} else {
 				r.Entry = p.Verified
@@ -627,11 +719,8 @@ func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, co
 }
 
 // reconcileEntry 复核目标并返回待执行的入口写入；复核失败时不返回写入。
-func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, unstable error, updating bool) (indexRow, func() error, error) {
-	if unstable != nil {
-		return indexRow{}, nil, unstable
-	}
-	profile, err := x.committedTarget(t, committed)
+func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, updating bool, level p.ExposureLevel) (indexRow, func(*p.Readback) error, error) {
+	profile, err := x.committedTarget(t, committed, level)
 	if err != nil {
 		return indexRow{}, nil, err
 	}
@@ -659,7 +748,7 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 		if err == nil && !slices.Equal(files, t.Work.EntryFiles) {
 			err = blocked(t.Path, "入口在确认后已变化。请重新预览后确认。")
 		}
-		return indexRow{Path: filepath.Join(t.Path, "SKILL.md")}, func() error { _, err := removeEntry(t, true); return err }, err
+		return indexRow{Path: filepath.Join(t.Path, "SKILL.md")}, func(*p.Readback) error { _, err := removeEntry(t, true); return err }, err
 	}
 	files, err := filesFor(t, entry)
 	if err != nil {
@@ -669,7 +758,7 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 	if updating {
 		plan, err = updatePlan(t, files)
 	} else {
-		plan, err = planEntry(t, files, entry)
+		plan, err = planEntry(t, files, entry, t.Work.IndexDigest != nil)
 		if err == nil && (t.Work.EntryDigest != plan.digest() || !slices.Equal(plan.paths(), t.Work.EntryFiles)) {
 			err = blocked(t.Path, "入口或原件在确认后已变化。请重新预览后确认。")
 		}
@@ -677,11 +766,13 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 	if err != nil {
 		return row, nil, err
 	}
-	return row, func() error {
-		if err := applyPlan(x.origins.ctx, t, plan); err != nil {
-			return err
+	return row, func(r *p.Readback) error {
+		err := publishEntry(x.origins.ctx, t, plan, r, func() error { return entryReadback(t, files) })
+		if err != nil {
+			problem := issue(t.Path, err)
+			return issueError(p.Issue{Path: problem.Path, Reason: problem.Reason + "宿主实际读取档位未确认。"})
 		}
-		return entryReadback(t, files)
+		return nil
 	}, nil
 }
 
@@ -745,11 +836,24 @@ func (s *Projection) withdraw(approved p.ExitScope, reviewed, recordOnly bool, b
 	}
 	patches := make([]exitTargetPatch, len(approved.Targets))
 	for i, t := range approved.Targets {
+		if t.Work.ExitIssue != nil {
+			w.Failed = append(w.Failed, *t.Work.ExitIssue)
+			continue
+		}
 		rule := exitRuleCurrent
 		if t.Work.KeepExitRule {
 			rule = exitRuleKeep
 		}
 		now, patch, err := s.prepareExitTarget(t.Claim, t.Original, m, records, rule)
+		if err == nil && t.Work.OriginalDigest != "" {
+			digest, readErr := exitOriginalDigest(t.Original.Path)
+			if readErr != nil {
+				err = readErr
+			} else if digest != t.Work.OriginalDigest {
+				source := filepath.Join(string(t.Original.Path), "SKILL.md")
+				err = blocked(source, "原件正文在确认后已变化。请重新预览后确认。")
+			}
+		}
 		if err == nil && (t.Path != now.Path || t.Work.ExitDigest != "" &&
 			(t.Work.ExitDigest != now.Work.ExitDigest || !slices.Equal(t.Work.EntryFiles, now.Work.EntryFiles))) {
 			err = blocked(t.Path, "待撤索引行、指引或入口已变化。请重新预览后确认。")

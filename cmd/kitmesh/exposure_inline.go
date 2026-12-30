@@ -46,7 +46,7 @@ func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
 }
 
 func isInlineSharedPreview(c *app.ExposureConfirm) bool {
-	return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && c.HasSharedReadable
+	return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isBatchPreview(c) && c.HasSharedReadable
 }
 
 func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
@@ -82,8 +82,8 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 						ui.Text("共享入口仍可读 · 不会彻底停用").Style(muted)
 					}
 				})
-				if c.Err != nil {
-					readable(c.Err.Error())
+				for _, line := range confirmErrLines(c) {
+					readable(line)
 				}
 				if c.Stale {
 					staleBanner(c)
@@ -91,7 +91,7 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 				ui.ScrollView().Style(s.MaxHeight(300), s.Gap(6)).Children(func() {
 					renderExposureDetails(c)
 					for _, skip := range c.Impact.Skipped {
-						readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))
+						readable(skipSummaryLine(skip))
 					}
 				})
 				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
@@ -99,7 +99,7 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 					if c.Stale {
 						ui.Button("重新检查").Key("recheck-shared-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 					}
-					if c.Err == nil && !c.Stale && c.ID != 0 && len(c.Impact.Targets) > 0 {
+					if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
 						ui.PrimaryButton("确认（仅改专属）").Key("confirm-shared-exposure").Style(disabledButton()).Disabled(func() bool {
 							return a.Model().Loading || a.Model().Progress != nil || c.Saving
 						}).OnClick(func() {
@@ -110,6 +110,124 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 			})
 		})
 	})
+}
+
+type targetConflictKind int
+
+const (
+	targetExecutable targetConflictKind = iota
+	targetBlockedBeforeCommit
+	targetSavesClaimUnverified
+)
+
+func isPreservedRuleNotice(t p.InstallTarget) bool {
+	return t.Claim.Level == p.Disabled &&
+		t.Work.RuleIssue != nil &&
+		!t.Work.AppendRule &&
+		t.Work.RemoveRulePath == "" &&
+		t.Work.ExitIssue == nil
+}
+
+func classifyTargetConflict(t p.InstallTarget) targetConflictKind {
+	if t.Work.IndexExit != nil {
+		if t.Work.IndexIssue != nil || (t.Work.IndexExit.Retire && t.Work.RuleIssue != nil) {
+			return targetBlockedBeforeCommit
+		}
+	}
+	if t.Claim.Level == p.Disabled {
+		if t.Work.ExitIssue != nil || t.Work.IndexIssue != nil || (t.Work.RuleIssue != nil && !isPreservedRuleNotice(t)) {
+			return targetBlockedBeforeCommit
+		}
+		return targetExecutable
+	}
+	if t.Work.IndexIssue != nil || t.Work.RuleIssue != nil {
+		return targetSavesClaimUnverified
+	}
+	return targetExecutable
+}
+
+func hasExecutableTargets(c *app.ExposureConfirm) bool {
+	if c == nil {
+		return false
+	}
+	for _, t := range c.Impact.Targets {
+		if classifyTargetConflict(t) != targetBlockedBeforeCommit {
+			return true
+		}
+	}
+	return false
+}
+
+func renderTargetIssues(t p.InstallTarget) {
+	kind := classifyTargetConflict(t)
+	seen := map[string]bool{}
+	renderAlert := func(iss *p.Issue) {
+		if iss == nil {
+			return
+		}
+		text := strings.Join(nonEmpty(iss.Path, iss.Reason), "：")
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		ui.Text(text).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+	}
+	renderAlert(t.Work.ExitIssue)
+	renderAlert(t.Work.IndexIssue)
+	if iss := t.Work.RuleIssue; iss != nil {
+		if isPreservedRuleNotice(t) {
+			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Reason), "：")).Style(muted, s.BreakAll(true)).Selectable()
+		} else {
+			renderAlert(iss)
+		}
+	}
+	if kind == targetSavesClaimUnverified {
+		ui.Text("确认后会保存登记，但处理冲突前不会生效。").Style(muted, s.BreakAll(true)).Selectable()
+	}
+}
+
+func confirmErrLines(c *app.ExposureConfirm) []string {
+	if c == nil || c.Err == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(c.Err.Error(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			continue
+		}
+		dup := false
+		for _, sk := range c.Impact.Skipped {
+			if sk.Reason != "" && strings.Contains(line, sk.Reason) && (sk.Path == "" || strings.Contains(line, sk.Path)) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			seen[line] = true
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func skipSummaryLine(skip p.Skip) string {
+	reason := skip.Reason
+	if reason == "" && skip.Unchanged {
+		reason = "无需变化"
+	}
+	parts := make([]string, 0, 3)
+	if skip.Host != "" {
+		parts = append(parts, hostNames([]p.Host{skip.Host}))
+	}
+	if skip.Path != "" {
+		parts = append(parts, skip.Path)
+	}
+	if reason != "" {
+		parts = append(parts, reason)
+	}
+	return strings.Join(parts, "　")
 }
 
 func inlineTakeoverCard(a *app.App, r member) {
@@ -310,6 +428,7 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 		}
 	}
 	renderExitGuidance(c.ExitGuidance)
+	renderPreservedIndexRows(c.Impact.PreservedIndexRows)
 	if c.MigrationPath != "" {
 		ui.Text("需要同步升级本机记录格式（只提交一次）").Style(s.FontWeight(s.Semibold))
 		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。旧版记录文件只保留一份原备份，不会重复升级。", c.Version))
@@ -324,6 +443,10 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 		if t.Claim.Level == p.Indexed {
 			readable("按需索引　" + indexFile(t))
 		}
+		if classifyTargetConflict(t) == targetBlockedBeforeCommit {
+			ui.Text("需先处理以下冲突（不会保存登记，处理前不执行）：").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+		}
+		renderTargetIssues(t)
 	}
 	if c.HasSharedReadable {
 		ui.Text("因为共享入口仍存在，完成后只会提示已更新专属入口，不会提示已彻底停用。").Style(muted)
@@ -335,6 +458,30 @@ func renderExitGuidance(targets []p.InstallTarget) {
 		ui.Text("将移除 " + hostNames([]p.Host{t.Claim.Host}) + " 的按需搜索 · 个人指引").Style(s.FontWeight(s.Semibold))
 		readable("文件路径　" + t.RulePath)
 		ui.Text("只移除 KitMesh 写入的那一段，文件其他内容保留。").Style(muted)
+	}
+}
+
+func renderPreservedIndexRows(rows []p.PreservedIndexRow) {
+	if len(rows) == 0 {
+		return
+	}
+	type tableKey struct {
+		host  p.Host
+		table string
+	}
+	var order []tableKey
+	namesByTable := map[tableKey][]string{}
+	for _, row := range rows {
+		k := tableKey{row.Host, row.TablePath}
+		if _, exists := namesByTable[k]; !exists {
+			order = append(order, k)
+		}
+		if row.Name != "" && !slices.Contains(namesByTable[k], row.Name) {
+			namesByTable[k] = append(namesByTable[k], row.Name)
+		}
+	}
+	for _, k := range order {
+		readable(hostNames([]p.Host{k.host}) + " · " + k.table + "：保留 " + strings.Join(namesByTable[k], "、"))
 	}
 }
 

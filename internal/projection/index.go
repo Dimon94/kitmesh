@@ -2,7 +2,6 @@ package projection
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -222,9 +221,7 @@ func encodeRows(rows map[string]indexRow, mode string) ([]byte, error) {
 	for _, row := range rows {
 		ordered = append(ordered, row)
 	}
-	slices.SortFunc(ordered, func(a, b indexRow) int {
-		return cmp.Or(cmp.Compare(filepath.Base(filepath.Dir(a.Path)), filepath.Base(filepath.Dir(b.Path))), cmp.Compare(a.Path, b.Path))
-	})
+	slices.SortFunc(ordered, compareIndexRows)
 	if mode == cliMode {
 		return json.Marshal(ordered)
 	}
@@ -236,7 +233,7 @@ func encodeRows(rows map[string]indexRow, mode string) ([]byte, error) {
 	return []byte(table.String()), nil
 }
 
-func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
+func indexRowMarker(row indexRow, t p.InstallTarget) (marker, error) {
 	entry := filepath.Dir(row.Path)
 	invalid := blocked(row.Path, "无法核实该索引行指向本宿主的按需入口。请核对旧行归属后重新确认。")
 	if filepath.Dir(entry) != filepath.Dir(t.IndexPath) || filepath.Base(row.Path) != "SKILL.md" || !safeSlug(filepath.Base(entry)) {
@@ -250,6 +247,16 @@ func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
 		m.Source == "" || m.Relative == nil || !filepath.IsAbs(string(m.Root)) {
 		return marker{}, invalid
 	}
+	return m, nil
+}
+
+func indexRowOwner(row indexRow, t p.InstallTarget) (marker, error) {
+	m, err := indexRowMarker(row, t)
+	if err != nil {
+		return marker{}, err
+	}
+	entry := filepath.Dir(row.Path)
+	invalid := blocked(row.Path, "无法核实该索引行指向本宿主的按需入口。请核对旧行归属后重新确认。")
 	body, err := readRegular(row.Path)
 	if err != nil || (m.BodyHash != "" && bodyHash(body) != m.BodyHash) {
 		return marker{}, invalid
@@ -273,15 +280,22 @@ func verifyRows(disk indexDisk, t p.InstallTarget, records *p.Records) error {
 			return err
 		}
 		if records != nil {
-			id := p.SkillID{Source: m.Source, RelativeDir: *m.Relative}
-			c, hasClaim := claimFor(*records, id, m.Host)
-			record, hasRecord := managed(*records, id)
-			if !hasClaim || !hasRecord || c.Level != p.Indexed ||
-				!m.matches(p.InstallTarget{Claim: c, Root: record.CheckoutRoot}) ||
-				record.DirectorySlug != filepath.Base(filepath.Dir(path)) {
-				return blocked(path, "旧索引行与已提交的按需主张不符。请核对旧行归属后重新确认。")
+			if err := verifyRecordedRow(path, m, *records); err != nil {
+				return err
 			}
 		}
+	}
+	return nil
+}
+
+func verifyRecordedRow(path string, owner marker, records p.Records) error {
+	id := p.SkillID{Source: owner.Source, RelativeDir: *owner.Relative}
+	c, hasClaim := claimFor(records, id, owner.Host)
+	record, hasRecord := managed(records, id)
+	if !hasClaim || !hasRecord || c.Level != p.Indexed ||
+		!owner.matches(p.InstallTarget{Claim: c, Root: record.CheckoutRoot}) ||
+		record.DirectorySlug != filepath.Base(filepath.Dir(path)) {
+		return blocked(path, "旧索引行与已提交的按需主张不符。请核对旧行归属后重新确认。")
 	}
 	return nil
 }
@@ -296,11 +310,20 @@ func (s *Projection) checkedIndex(t p.InstallTarget, records p.Records) (indexDi
 
 func (s *Projection) previewIndex(t *p.InstallTarget, row indexRow, records p.Records) {
 	disk, err := s.checkedIndex(*t, records)
+	previewIndexWork(t, row, disk, err)
+}
+
+func previewIndexWork(t *p.InstallTarget, row indexRow, disk indexDisk, err error) {
 	if err != nil {
 		t.Work.IndexIssue = new(issue(t.IndexPath, err))
 		return
 	}
 	if t.Claim.Level != p.Indexed {
+		if t.Work.IndexDigest != nil {
+			if _, found := disk.rows[row.Path]; found {
+				t.Work.IndexFiles = append(t.Work.IndexFiles, disk.file)
+			}
+		}
 		return
 	}
 	switch old, found := disk.rows[row.Path]; {

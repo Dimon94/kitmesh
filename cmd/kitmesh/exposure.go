@@ -30,7 +30,10 @@ type skillKey struct {
 
 type targetOutcome struct {
 	exposureTarget
+	origin            string
 	err               string
+	claimSaved        bool
+	compact           bool
 	releaseSummary    string
 	sharedReadable    bool
 	ruleApplied       bool
@@ -39,6 +42,102 @@ type targetOutcome struct {
 	registryPending   bool
 	projectConfigPath string
 	registryPath      string
+}
+
+func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
+	var details []string
+	seen := map[string]bool{}
+	add := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		details = append(details, text)
+	}
+	for _, iss := range o.Readback.Issues {
+		add(strings.Join(nonEmpty(iss.Path, iss.Reason), "："))
+	}
+	if o.Err != nil {
+		for _, line := range strings.Split(o.Err.Error(), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			dup := false
+			for _, iss := range o.Readback.Issues {
+				if iss.Reason != "" && strings.Contains(line, iss.Reason) && (iss.Path == "" || strings.Contains(line, iss.Path)) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				add(line)
+			}
+		}
+	}
+	if len(details) == 0 {
+		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {
+			add("入口位置：" + o.Target.Path)
+		}
+		if o.Readback.Index == p.VerificationFailed && o.Target.IndexPath != "" {
+			add("索引位置：" + o.Target.IndexPath)
+		}
+		if o.Readback.Rule == p.VerificationFailed && o.Target.RulePath != "" {
+			add("规则位置：" + o.Target.RulePath)
+		}
+	}
+	return details
+}
+
+func uniqueNonEmpty(items []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+func claimSavedFailureDetail(o app.ExposureTargetOutcome) string {
+	status := "入口 " + verificationText(o.Readback.Entry) +
+		" · 索引 " + verificationText(o.Readback.Index) +
+		" · 规则 " + verificationText(o.Readback.Rule)
+	details := outcomeErrorDetails(o)
+	head := "已登记、未生效（登记档位：" + levelNames[o.Level] + "；宿主实际读取：未确认；" + status + "）"
+	completed := uniqueNonEmpty(o.Readback.EntryCompleted)
+	pending := uniqueNonEmpty(o.Readback.EntryPending)
+	completedLine := ""
+	if len(completed) > 0 {
+		completedLine = "已完成：" + strings.Join(completed, "、")
+	}
+	pendingLine := ""
+	if len(pending) > 0 {
+		pendingLine = "未执行：" + strings.Join(pending, "、")
+	}
+	var sections []string
+	seen := map[string]bool{}
+	addSection := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		sections = append(sections, s)
+	}
+	for _, d := range details {
+		addSection(d)
+	}
+	addSection(completedLine)
+	addSection(pendingLine)
+	if len(sections) == 0 {
+		return head
+	}
+	return head + "：" + strings.Join(sections, "；")
 }
 
 func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
@@ -70,6 +169,7 @@ func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
 type editExposure = *exposureUI
 type exposureUI struct {
 	a        *app.App
+	batch    *batchState
 	open     func(string, []p.Selection)
 	openExit func(string, p.SkillID, app.ExitAction, p.Host)
 	confirm  func(*app.ExposureConfirm) error
@@ -102,8 +202,12 @@ func (e *exposureUI) indicator(key string) *ui.Signal[bool] {
 func (e *exposureUI) rowOutcomes(workspace, dir p.CanonicalPath) {
 	items := ui.NewMemoFunc(func() []targetOutcome {
 		var out []targetOutcome
+		rep := e.a.Model().ExposureReport
 		for _, o := range e.outcomes.Get() {
 			if o.workspace == workspace && o.dir == dir {
+				if o.err != "" && e.batch != nil && e.batch.showingReportFor(rep, o.origin) {
+					o.compact = true
+				}
 				out = append(out, o)
 			}
 		}
@@ -118,9 +222,13 @@ func (e *exposureUI) orphanedOutcomes(visible func() map[skillKey]bool, scope wi
 	items := ui.NewMemoFunc(func() []targetOutcome {
 		shown := visible()
 		var out []targetOutcome
+		rep := e.a.Model().ExposureReport
 		for _, o := range e.outcomes.Get() {
 			if shown[skillKey{o.workspace, o.dir}] {
 				continue
+			}
+			if o.err != "" && e.batch != nil && e.batch.showingReportFor(rep, o.origin) {
+				o.compact = true
 			}
 			if query == "" {
 				if scope.Kind == app.Personal && o.workspace != "" {
@@ -174,12 +282,25 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			continue
 		}
 		if o.err != "" {
+			if o.compact {
+				status := o.name + " · " + hostNames([]p.Host{o.host})
+				if o.claimSaved {
+					status += " 已登记、未生效"
+				} else {
+					status += " 未完成"
+				}
+				ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+					ui.Text(status).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.Basis(0), s.BreakAll(true))
+					ui.Text("详情见上方批量结果栏").Style(muted)
+				})
+				continue
+			}
 			message := o.err
 			if o.workspace != "" {
 				message = "上次操作 · " + message
 			}
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(message).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true))
+				ui.Text(message).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
 			})
 			continue
@@ -582,8 +703,14 @@ func exposureDialog(a *app.App) editExposure {
 		entries := make([]targetOutcome, 0, len(report.Outcomes))
 		for _, o := range report.Outcomes {
 			errMsg := ""
-			if o.Err != nil {
-				errMsg = "未能更改档位。" + o.Err.Error() + " 请核对宿主入口后重试。"
+			claimSavedErr := false
+			if o.Err != nil || len(o.Readback.Issues) > 0 {
+				if report.Exit == nil && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
+					claimSavedErr = true
+					errMsg = o.Name + " · " + hostNames([]p.Host{o.Host}) + "：" + claimSavedFailureDetail(o)
+				} else {
+					errMsg = "未能更改档位。" + strings.Join(outcomeErrorDetails(o), "；") + " 请核对宿主入口后重试。"
+				}
 			}
 			entries = append(entries, targetOutcome{
 				exposureTarget: exposureTarget{
@@ -594,7 +721,9 @@ func exposureDialog(a *app.App) editExposure {
 					level:     o.Level,
 					name:      o.Name,
 				},
+				origin:            report.Origin,
 				err:               errMsg,
+				claimSaved:        claimSavedErr,
 				sharedReadable:    o.SharedReadable,
 				ruleApplied:       o.RuleApplied,
 				unverified:        o.Unverified,
@@ -658,24 +787,24 @@ func exposureDialog(a *app.App) editExposure {
 			done()
 			delete(finishes, c.Origin)
 		}
-		if c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) {
+		if c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
 			open.Set(true)
 		}
 	})
 	ui.Watch(open.Get, func(on, _ bool) {
 		if !on {
-			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !c.Saving && !isInlineSharedPreview(c) {
+			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !c.Saving && !isInlineSharedPreview(c) && !isBatchPreview(c) {
 				a.CancelPreview()
 			}
 		}
 	})
-	mappingPanel(a, open, "更改档位", 560, func(finish func(error)) {
+	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
-			if c == nil || c.Kind != app.ExposureChangeConfirm || c.Exit != nil || isInlineSharedPreview(c) {
+			if c == nil || c.Kind != app.ExposureChangeConfirm || c.Exit != nil || isInlineSharedPreview(c) || isBatchPreview(c) {
 				return
 			}
-			if c.Err != nil {
-				readable(c.Err.Error())
+			for _, line := range confirmErrLines(c) {
+				readable(line)
 			}
 			if c.Stale {
 				staleBanner(c)
@@ -685,10 +814,11 @@ func exposureDialog(a *app.App) editExposure {
 					renderProjectExposure(c)
 				} else if len(c.Impact.Targets) > 0 {
 					renderExitGuidance(c.ExitGuidance)
+					renderPreservedIndexRows(c.Impact.PreservedIndexRows)
 					installImpact(&app.InstallReview{Impact: c.Impact, Version: c.Version, MigrationPath: c.MigrationPath})
 				}
 				for _, skip := range c.Impact.Skipped {
-					readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))
+					readable(skipSummaryLine(skip))
 				}
 			})
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
@@ -696,7 +826,7 @@ func exposureDialog(a *app.App) editExposure {
 				if c.Stale {
 					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 				}
-				if c.Err == nil && !c.Stale && c.ID != 0 && len(c.Impact.Targets) > 0 {
+				if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
 					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
 						err := e.confirm(c)
 						if err != nil {
@@ -712,7 +842,7 @@ func exposureDialog(a *app.App) editExposure {
 	})
 	e.open = func(key string, items []p.Selection) {
 		c := a.PreviewExposurePlan(key, items)
-		if c.Exit == nil && !isInlineSharedPreview(c) {
+		if c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
 			open.Set(true)
 		}
 	}

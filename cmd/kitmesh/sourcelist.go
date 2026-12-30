@@ -42,7 +42,7 @@ type listRow struct {
 	levels                           []levelChoice
 	agents                           []agentButton
 	update                           func()
-	project                          bool
+	project, skillRow                bool
 	read                             func()
 	open                             *ui.Signal[bool]
 }
@@ -214,13 +214,8 @@ func renderRow(v listRow) {
 			})
 		}
 	})
-	if v.edit != nil {
-		v.edit.failure(v.key)
-		for _, agent := range v.agents {
-			if agent.edit != nil {
-				v.edit.failure(agent.key)
-			}
-		}
+	if v.edit != nil && v.skillRow && len(v.rows) == 1 {
+		v.edit.rowOutcomes(v.rows[0].Workspace, v.rows[0].Dir)
 	}
 }
 
@@ -405,6 +400,23 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 		return result
 	}, nil)
 
+	query := ui.Untrack(a.Model).Query
+	searching := query != ""
+	filtering := ui.Untrack(window.skills.count) > 0
+	tempOpen := map[string]*ui.Signal[bool]{}
+	cardOpen := func(g *group) *ui.Signal[bool] {
+		if g.local {
+			return nil
+		}
+		if (searching && g.project) || ((searching || filtering) && len(g.all) > 1) {
+			if tempOpen[g.key] == nil {
+				tempOpen[g.key] = ui.NewSignal(true)
+			}
+			return tempOpen[g.key]
+		}
+		return window.disclosure(g.key, g.project)
+	}
+
 	ui.Show(func() bool { return len(data.Get().keys) == 0 }, func() { ui.Dynamic(func() { emptySources(a, window, updates) }) })
 	ui.For(func() []string { return data.Get().keys }, func(key string) string { return "card:" + key }, func(key string) {
 		row := ui.NewMemoFunc(func() sourceEntry { return data.Get().rows[key] }, func(a, b sourceEntry) bool { return reflect.DeepEqual(a, b) })
@@ -421,9 +433,32 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 				})
 				return
 			}
-			sourceCard(a, window, edit, row.Get)
+			sourceCard(a, window, edit, row.Get, cardOpen)
 		})
 	})
+	if edit != nil {
+		visible := func() map[skillKey]bool {
+			rows := data.Get()
+			shown := map[skillKey]bool{}
+			for _, key := range rows.keys {
+				g := rows.rows[key].g
+				if g == nil || strings.HasPrefix(key, "account:") {
+					continue
+				}
+				single := len(g.all) == 1 && !g.local && !g.project
+				if !single && !g.local {
+					if open := cardOpen(g); open != nil && !open.Get() {
+						continue
+					}
+				}
+				for _, r := range g.visible {
+					shown[skillKey{r.Workspace, r.Dir}] = true
+				}
+			}
+			return shown
+		}
+		edit.orphanedOutcomes(visible, scope, query)
+	}
 }
 
 func emptySources(a *app.App, window *windowState, updates bool) {
@@ -450,22 +485,15 @@ func emptySources(a *app.App, window *windowState, updates bool) {
 	}
 }
 
-func sourceCard(a *app.App, window *windowState, edit editExposure, current func() sourceEntry) {
+func sourceCard(a *app.App, window *windowState, edit editExposure, current func() sourceEntry, cardOpen func(*group) *ui.Signal[bool]) {
 	initial := ui.Untrack(current)
 	g := initial.g
-	searching := ui.Untrack(a.Model).Query != ""
 	ui.DynamicOn(func() string { return current().heading }, func(heading string) {
 		if heading != "" {
 			ui.Text(heading).Style(muted, s.When(!g.project, s.TextColor(canvasMuted())), s.Height(13), s.Translate(0, -1))
 		}
 	})
-	var open *ui.Signal[bool]
-	if !g.local {
-		open = window.disclosure(g.key, g.project)
-		if (searching && g.project) || ((searching || ui.Untrack(window.skills.count) > 0) && len(g.all) > 1) {
-			open = ui.NewSignal(true)
-		}
-	}
+	open := cardOpen(g)
 	ui.Column().Style(card).Children(func() {
 		ui.Dynamic(func() {
 			item := current()
@@ -489,6 +517,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					header.avatar = window.avatars.badge(g.all)
 				}
 				if single {
+					header.skillRow = true
 					header.detail = g.all[0].Description
 					header.actions(a, g.all[0])
 				}
@@ -542,7 +571,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 						return
 					}
 					hairline()
-					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description}
+					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description, skillRow: true}
 					v.actions(a, r)
 					v.bindControls([]member{r}, c.hosts, edit, false)
 					if g.local {

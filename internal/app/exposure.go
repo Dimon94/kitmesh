@@ -68,6 +68,7 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 
 type ExposureResult struct {
 	Origin string
+	Impact p.Impact
 	Err    error
 }
 
@@ -145,7 +146,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 				current.retainUpdates(scan, view)
 				current.Scan, current.CheckView = scan, view
 			}
-			current.Exposure = &ExposureResult{Origin: review.Origin, Err: err}
+			current.Exposure = &ExposureResult{Origin: review.Origin, Impact: review.Impact, Err: err}
 			a.publish(current)
 			a.checkOnOpen()
 		}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 	"strings"
 
@@ -14,12 +13,57 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type exposureTarget struct {
+	id        p.SkillID
+	dir       p.CanonicalPath
+	workspace p.CanonicalPath
+	host      p.Host
+	level     p.ExposureLevel
+	name      string
+}
+
+type skillKey struct {
+	workspace p.CanonicalPath
+	dir       p.CanonicalPath
+}
+
+type targetOutcome struct {
+	exposureTarget
+	err string
+}
+
+func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
+	workspace := p.CanonicalPath("")
+	if impact.Operation == p.ProjectLevel {
+		workspace = impact.Scope.Workspace
+	}
+	targets := make([]exposureTarget, 0, len(impact.Targets))
+	for _, t := range impact.Targets {
+		dir := t.Original.Path
+		id := t.Claim.ID
+		if workspace != "" {
+			dir = p.CanonicalPath(t.Path)
+			id = p.SkillID{}
+		}
+		row, _ := resolveInspectTarget(m, id, dir, workspace, t.Claim.Host, "")
+		targets = append(targets, exposureTarget{
+			id:        id,
+			dir:       dir,
+			workspace: workspace,
+			host:      t.Claim.Host,
+			level:     t.Claim.Level,
+			name:      row.Name,
+		})
+	}
+	return targets
+}
+
 type editExposure = *exposureUI
 type exposureUI struct {
 	a        *app.App
 	open     func(string, []p.Selection)
 	busy     map[string]*ui.Signal[bool]
-	failures *ui.Signal[map[string]string]
+	outcomes *ui.Signal[[]targetOutcome]
 }
 
 func (e *exposureUI) disabled(rows []member) bool {
@@ -44,11 +88,79 @@ func (e *exposureUI) indicator(key string) *ui.Signal[bool] {
 	return e.busy[key]
 }
 
-func (e *exposureUI) failure(key string) {
-	msg := func() string { return e.failures.Get()[key] }
-	ui.Show(func() bool { return msg() != "" }, func() {
-		ui.Text(msg).Role(ui.RoleAlert).Style(s.Padding(6, 9), s.TextColor(s.Palette.Danger), s.BreakAll(true))
+func (e *exposureUI) rowOutcomes(workspace, dir p.CanonicalPath) {
+	items := ui.NewMemoFunc(func() []targetOutcome {
+		var out []targetOutcome
+		for _, o := range e.outcomes.Get() {
+			if o.workspace == workspace && o.dir == dir {
+				out = append(out, o)
+			}
+		}
+		return out
+	}, slices.Equal)
+	ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
+		ui.Dynamic(func() { renderOutcomeList(e.a, items.Get(), false) })
 	})
+}
+
+func (e *exposureUI) orphanedOutcomes(visible func() map[skillKey]bool, scope windowScope, query string) {
+	items := ui.NewMemoFunc(func() []targetOutcome {
+		shown := visible()
+		var out []targetOutcome
+		for _, o := range e.outcomes.Get() {
+			if shown[skillKey{o.workspace, o.dir}] {
+				continue
+			}
+			if query == "" {
+				if scope.Kind == app.Personal && o.workspace != "" {
+					continue
+				}
+				if scope.Kind == app.Projects && (o.workspace == "" || scope.Project != "" && scope.Project != o.workspace) {
+					continue
+				}
+			}
+			out = append(out, o)
+		}
+		return out
+	}, slices.Equal)
+	ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
+		ui.Column().Style(card).Children(func() {
+			ui.Dynamic(func() { renderOutcomeList(e.a, items.Get(), true) })
+		})
+	})
+}
+
+func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
+	left := float32(47)
+	if standalone {
+		left = 14
+	}
+	for i, o := range items {
+		if !standalone || i > 0 {
+			hairline()
+		}
+		key := "inspect-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
+		if o.err != "" {
+			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+				ui.Text(o.err).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true))
+				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+			})
+			continue
+		}
+		summary := o.name + " · " + hostNames([]p.Host{o.host})
+		if o.level == p.Disabled {
+			summary += " 已停用。"
+		} else {
+			summary += " 已改为" + levelNames[o.level] + "。"
+		}
+		ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+			ui.Row().Style(line, s.Gap(8), s.Wrap(true), s.Grow(1), s.Basis(0)).Children(func() {
+				ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
+				ui.Text("新会话调用尚未验证").Style(muted)
+			})
+			inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+		})
+	}
 }
 
 func (r *member) bind(records p.Records) {
@@ -327,7 +439,6 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 				row.bindControls([]member{r}, []p.Host{h}, edit, true)
 				levelButton(row)
 			})
-			edit.failure(string(r.RowID) + "/" + string(h))
 		}
 	})
 	retainedRows(a, r.Entry)
@@ -336,7 +447,7 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	e := &exposureUI{a: a, busy: map[string]*ui.Signal[bool]{}, failures: ui.NewSignalFunc(map[string]string{}, maps.Equal)}
+	e := &exposureUI{a: a, busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
 	ctx := ui.Current()
 	timers := map[string]*uimotion.Waiter{}
 	finishes := map[string]func(){}
@@ -345,8 +456,9 @@ func exposureDialog(a *app.App) editExposure {
 			w.Close()
 		}
 	})
+	initial := ui.Untrack(a.Model).Exposure
 	ui.Watch(func() *app.ExposureResult { return a.Model().Exposure }, func(result, _ *app.ExposureResult) {
-		if result == nil {
+		if result == nil || result == initial {
 			return
 		}
 		key := result.Origin
@@ -354,11 +466,23 @@ func exposureDialog(a *app.App) editExposure {
 			done()
 			delete(finishes, key)
 		}
+		targets := exposureTargets(ui.Untrack(a.Model), result.Impact)
+		errMsg := ""
 		if result.Err != nil {
-			errors := maps.Clone(e.failures.Peek())
-			errors[key] = "未能更改档位。" + result.Err.Error() + " 请核对宿主入口后重试。"
-			e.failures.Set(errors)
+			errMsg = "未能更改档位。" + result.Err.Error() + " 请核对宿主入口后重试。"
 		}
+		next := slices.Clone(e.outcomes.Peek())
+		for _, t := range targets {
+			entry := targetOutcome{exposureTarget: t, err: errMsg}
+			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
+				return old.workspace == t.workspace && old.dir == t.dir && old.host == t.host
+			}); i >= 0 {
+				next[i] = entry
+			} else {
+				next = append(next, entry)
+			}
+		}
+		e.outcomes.Set(next)
 	})
 	var impact app.ExposureReview
 	var problem error
@@ -386,9 +510,6 @@ func exposureDialog(a *app.App) editExposure {
 						timers[key] = uimotion.NewWaiterWithClock(func(fn func()) { fn() }, e.indicator(key).Set, ctx.After)
 					}
 					finishes[key] = timers[key].Begin()
-					errors := maps.Clone(e.failures.Peek())
-					delete(errors, key)
-					e.failures.Set(errors)
 					err := a.ConfirmExposure(impact)
 					if err != nil {
 						if done := finishes[key]; done != nil {

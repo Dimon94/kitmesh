@@ -458,3 +458,431 @@ func TestCheckTimeoutMessage(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestExposureResultInspectPersonalAndProject(t *testing.T) {
+	t.Run("个人改档保留搜索并按身份定位", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "pi")
+		dirA := filepath.Join(l.Home, "repo-a/notes")
+		dirB := filepath.Join(l.Home, "repo-b/notes-other")
+		testkit.Write(t, filepath.Join(dirA, "SKILL.md"), "---\nname: notes\ndescription: 来源A\n---\n")
+		testkit.Write(t, filepath.Join(dirB, "SKILL.md"), "---\nname: notes\ndescription: 来源B\n---\n")
+		a := app.Open(l)
+		for _, item := range []struct {
+			dir  string
+			host p.Host
+		}{{dirA, p.Codex}, {dirB, p.Pi}} {
+			a.PreviewSource(item.dir)
+			a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{item.host: p.Direct})
+			if a.Model().Preview.Review == nil {
+				t.Fatal(a.Model().Preview.Err)
+			}
+			a.ConfirmInstall(a.Model().Preview.Review.ID)
+			a.CancelPreview()
+		}
+		state := newWindowState(a)
+		a.Search("来源A")
+		state.query.Set("来源A")
+		view := ui.NewTester(func() { setTheme(); library(a, state, exposureDialog(a)) }, 860, 640)
+		defer view.Close()
+		click := func(label string) {
+			t.Helper()
+			if err := view.Click(label); err != nil {
+				t.Fatal(err, view.Texts())
+			}
+			view.Frame()
+		}
+		has := func(text string) bool { return strings.Contains(strings.Join(view.Texts(), " "), text) }
+
+		click("notes 档位 常驻自动")
+		click("按需搜索")
+		click("确认更改")
+		if !has("notes · Codex 已改为按需搜索。") || !has("新会话调用尚未验证") {
+			t.Fatal("缺少改档结果或会话未验证提示", view.Texts())
+		}
+		beforeReg := registryBytes(t, l)
+		inspectBtn := "使用位置　notes · Codex"
+		click(inspectBtn)
+		insp := a.Model().Inspection
+		if insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Codex}) || insp.Detail.Original != p.CanonicalPath(dirA) {
+			t.Fatalf("个人改档检查定位错误：%+v", insp)
+		}
+		if !has("使用检查") || !has("仅个人范围") {
+			t.Fatal(view.Texts())
+		}
+		click("关闭")
+		if a.Model().Inspection != nil || a.Model().Query != "来源A" || !view.Focused(inspectBtn) {
+			t.Fatal("关闭后未保留搜索词或焦点", a.Model().Query, view.Texts())
+		}
+		if !bytes.Equal(beforeReg, registryBytes(t, l)) {
+			t.Fatal("只读检查改变了登记")
+		}
+
+		// 反例：原件删除后，同名 repo-b/notes 仍在，不得按名称误定位。
+		if err := os.Remove(filepath.Join(dirA, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		click(inspectBtn)
+		if !has("无法定位原选择") || a.Model().Inspection.Detail.Original == p.CanonicalPath(dirB) {
+			t.Fatalf("原件删除后误定位同名技能：%+v %v", a.Model().Inspection, view.Texts())
+		}
+	})
+
+	t.Run("项目改档沿用工作区并覆盖失败与删除反例", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "pi", "codex")
+		alpha := filepath.Join(l.Home, "Alpha")
+		beta := filepath.Join(l.Home, "Beta")
+		alphaSkill := filepath.Join(alpha, ".agents/skills/lint")
+		betaSkill := filepath.Join(beta, ".agents/skills/lint")
+		testkit.Write(t, filepath.Join(alphaSkill, "SKILL.md"), "---\nname: lint\ndescription: Alpha检查\n---\n")
+		testkit.Write(t, filepath.Join(alpha, ".agents/skills/keep/SKILL.md"), "---\nname: keep\ndescription: 保留项目\n---\n")
+		testkit.Write(t, filepath.Join(betaSkill, "SKILL.md"), "---\nname: lint\ndescription: Beta检查\n---\n")
+		a := app.Open(l)
+		if err := a.AddProject(alpha); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.AddProject(beta); err != nil {
+			t.Fatal(err)
+		}
+		a.SelectScope(app.Projects)
+		state := newWindowState(a)
+		state.scope.Set(windowScope{Kind: app.Projects, Project: p.CanonicalPath(alpha)})
+		a.Search("Alpha检查")
+		state.query.Set("Alpha检查")
+		view := ui.NewTester(func() { setTheme(); library(a, state, exposureDialog(a)) }, 860, 640)
+		defer view.Close()
+		click := func(label string) {
+			t.Helper()
+			if err := view.Click(label); err != nil {
+				t.Fatal(err, view.Texts())
+			}
+			view.Frame()
+		}
+		has := func(text string) bool { return strings.Contains(strings.Join(view.Texts(), " "), text) }
+
+		click("lint 档位 常驻自动")
+		click("按需搜索")
+		click("确认更改")
+		if !has("lint · Pi 已改为按需搜索。") || !has("新会话调用尚未验证") {
+			t.Fatal("缺少项目改档结果", view.Texts())
+		}
+		beforeReg := registryBytes(t, l)
+		piConfig := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+		beforePi, err := os.ReadFile(piConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspectBtn := "使用位置　lint · Pi"
+		click(inspectBtn)
+		insp := a.Model().Inspection
+		if insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Pi, Workspace: p.CanonicalPath(alpha)}) ||
+			len(insp.Detail.Entries) == 0 || insp.Detail.Entries[0].Dir != p.CanonicalPath(alphaSkill) {
+			t.Fatalf("项目改档检查定位错误：%+v", insp)
+		}
+		if !has("使用检查") || !has("Alpha") || has(beta) {
+			t.Fatal(view.Texts())
+		}
+		view.Key(0, ui.KeyEscape)
+		view.Frame()
+		if a.Model().Inspection != nil || state.scope.Peek().Project != p.CanonicalPath(alpha) || a.Model().Query != "Alpha检查" || !view.Focused(inspectBtn) {
+			t.Fatal("关闭后未保留项目范围、搜索或焦点", state.scope.Peek(), a.Model().Query)
+		}
+		if !bytes.Equal(beforeReg, registryBytes(t, l)) {
+			t.Fatal("只读检查改变了登记")
+		}
+		if afterPi, err := os.ReadFile(piConfig); err != nil || !bytes.Equal(beforePi, afterPi) {
+			t.Fatal("只读检查改变了 Pi 项目配置", err)
+		}
+
+		// 失败分支：破坏 Pi 项目配置后改档失败，关闭确认错误弹窗后错误旁仍可使用只读“使用位置”。
+		testkit.Write(t, piConfig, "{")
+		click("lint 档位 各不相同")
+		click("仅手动")
+		click("确认更改")
+		click("关闭")
+		if !has("未能更改档位") {
+			t.Fatal("未显示项目改档失败", view.Texts())
+		}
+		click(inspectBtn)
+		if a.Model().Inspection == nil || a.Model().Inspection.Report.Scope != (p.SurfaceScope{Host: p.Pi, Workspace: p.CanonicalPath(alpha)}) {
+			t.Fatalf("失败后检查定位错误：%+v", a.Model().Inspection)
+		}
+		click("关闭")
+		if data, err := os.ReadFile(piConfig); err != nil || string(data) != "{" {
+			t.Fatal("只读检查修改了损坏配置", err, string(data))
+		}
+
+		// 反例：删除 Alpha 技能后，同名 Beta 技能存在，不得按名称跳到 Beta。
+		if err := os.Remove(filepath.Join(alphaSkill, "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		click(inspectBtn)
+		if !has("无法定位原选择") || len(a.Model().Inspection.Detail.Entries) > 0 {
+			t.Fatalf("项目技能删除后误定位同名项目技能：%+v %v", a.Model().Inspection, view.Texts())
+		}
+	})
+}
+
+func TestExposureResultFilteredAndEvicted(t *testing.T) {
+	t.Run("筛选出空结果后仍保留改档结果与使用位置且不改筛选", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+		click := func(labels ...string) {
+			t.Helper()
+			for _, label := range labels {
+				if err := v.Click(label); err != nil {
+					t.Fatal(err, v.Texts())
+				}
+				v.Advance(time.Second)
+			}
+		}
+		has := func(text string) bool { return strings.Contains(strings.Join(v.Texts(), " "), text) }
+
+		click("筛选", "宿主", "Codex", "状态", "常驻自动")
+		v.Key(0, ui.KeyEscape)
+		v.Advance(time.Second)
+		click("alpha 档位 常驻自动", "仅手动", "确认更改")
+		if a.Model().Exposure == nil || a.Model().Exposure.Err != nil {
+			t.Fatal(a.Model().Exposure)
+		}
+		if !has("没有符合筛选条件的技能。") {
+			t.Fatal("未保留真实筛选空结果", v.Texts())
+		}
+		if !has("alpha · Codex 已改为仅手动。") || !has("新会话调用尚未验证") {
+			t.Fatal("筛选后改档结果消失", v.Texts())
+		}
+		inspectBtn := "使用位置　alpha · Codex"
+		if _, ok := v.AccessNamed(inspectBtn); !ok {
+			t.Fatal("筛选后缺少使用位置入口", v.Texts())
+		}
+		// 不清除筛选直接打开并关闭“使用检查”，筛选条件与空结果保持不变。
+		click(inspectBtn)
+		insp := a.Model().Inspection
+		if insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Codex}) || insp.Detail.Original != p.CanonicalPath(filepath.Join(l.Home, "alpha")) {
+			t.Fatalf("筛选后使用检查目标错误：%+v", insp)
+		}
+		click("关闭")
+		if a.Model().Inspection != nil || state.skills.count() != 2 || !has("没有符合筛选条件的技能。") || !v.Focused(inspectBtn) {
+			t.Fatal("关闭后筛选状态、空结果或焦点变化", state.skills.count(), v.Texts())
+		}
+		// 清除筛选后原行恢复，只保留一个“使用位置”入口，不重复。
+		click("清除筛选")
+		count := 0
+		for _, b := range v.AccessAll() {
+			if b.Name == inspectBtn {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("清除筛选后使用位置入口重复：%d %v", count, v.Texts())
+		}
+	})
+
+	t.Run("按实际目标淘汰矛盾旧结果和重复入口并保留其他宿主", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "pi")
+		a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Pi: p.Direct})
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+		click := func(labels ...string) {
+			t.Helper()
+			for _, label := range labels {
+				if err := v.Click(label); err != nil {
+					t.Fatal(err, v.Texts())
+				}
+				v.Advance(time.Second)
+			}
+		}
+		click("alpha 档位 常驻自动", "仅手动", "确认更改")
+		for _, h := range []p.Host{p.Codex, p.Pi} {
+			label := "使用位置　alpha · " + hostNames([]p.Host{h})
+			click(label)
+			if x := a.Model().Inspection; x == nil || x.Report.Scope.Host != h || x.Detail.Original != p.CanonicalPath(filepath.Join(l.Home, "alpha")) {
+				t.Fatal(h, v.Texts())
+			}
+			click("关闭")
+			if !v.Focused(label) {
+				t.Fatalf("关闭后未聚焦 %s", label)
+			}
+		}
+		click("alpha · Codex", "确认更改")
+		joined := strings.Join(v.Texts(), " ")
+		codexCount, piCount := 0, 0
+		for _, b := range v.AccessAll() {
+			switch b.Name {
+			case "使用位置　alpha · Codex":
+				codexCount++
+			case "使用位置　alpha · Pi":
+				piCount++
+			}
+		}
+		if codexCount != 1 || strings.Contains(joined, "alpha · Codex 已改为仅手动") || !strings.Contains(joined, "alpha · Codex 已停用。") {
+			t.Fatalf("Codex 矛盾旧结果或重复入口未淘汰：codex=%d texts=%v", codexCount, v.Texts())
+		}
+		if piCount != 1 || !strings.Contains(joined, "alpha · Pi 已改为仅手动。") {
+			t.Fatalf("Pi 结果被误删或重复：pi=%d texts=%v", piCount, v.Texts())
+		}
+	})
+
+	t.Run("项目搜索折叠与多技能筛选折叠保持唯一入口且退出恢复展开状态", func(t *testing.T) {
+		t.Run("项目搜索折叠", func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "pi")
+			a := app.Open(l)
+			for _, root := range []string{"Atlas", "Other"} {
+				dir := filepath.Join(l.Home, root)
+				for _, name := range []string{"lint", "keep"} {
+					testkit.Write(t, filepath.Join(dir, ".agents/skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: "+root+name+"\n---\n")
+				}
+				if err := a.AddProject(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			click := func(labels ...string) {
+				t.Helper()
+				for _, label := range labels {
+					if err := v.Click(label); err != nil {
+						t.Fatal(err, v.Texts())
+					}
+					v.Advance(time.Second)
+				}
+			}
+			count := func(step string, want int) {
+				t.Helper()
+				n := 0
+				for _, b := range v.AccessAll() {
+					if b.Name == "使用位置　lint · Pi" {
+						n++
+					}
+				}
+				if n != want {
+					t.Fatalf("%s: 预期 %d 个入口，实际 %d %v", step, want, n, v.Texts())
+				}
+			}
+
+			click("范围：全部项目", "Atlas · 2 个技能", "lint 档位 常驻自动", "仅手动", "确认更改")
+			count("initial", 1)
+			click("收起 Atlas")
+			count("collapsed", 1)
+			click("展开 Atlas")
+			count("expanded", 1)
+			click("范围：Atlas", "Other · 2 个技能")
+			count("other", 0)
+			click("范围：Other", "Atlas · 2 个技能")
+			count("back", 1)
+			// 保持 Atlas 折叠进入搜索，验证临时展开、手动折叠、重开及退出搜索恢复原折叠态。
+			click("收起 Atlas")
+			count("pre-search collapsed", 1)
+			click("搜索 4 个技能")
+			v.Type("Atlaslint")
+			v.Advance(time.Second)
+			count("search auto-expanded", 1)
+			click("收起 Atlas")
+			count("search collapsed", 1)
+			click("使用位置　lint · Pi")
+			atlas := p.CanonicalPath(filepath.Join(l.Home, "Atlas"))
+			insp := a.Model().Inspection
+			if insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Pi, Workspace: atlas}) ||
+				len(insp.Detail.Entries) == 0 || insp.Detail.Entries[0].Dir != p.CanonicalPath(filepath.Join(l.Home, "Atlas/.agents/skills/lint")) {
+				t.Fatalf("搜索折叠后使用检查定位错误：%+v", insp)
+			}
+			click("关闭")
+			if a.Model().Inspection != nil || a.Model().Query != "Atlaslint" || !v.Focused("使用位置　lint · Pi") {
+				t.Fatal("关闭后搜索词或焦点丢失", a.Model().Query, v.Texts())
+			}
+			if _, ok := v.AccessNamed("展开 Atlas"); !ok {
+				t.Fatal("关闭后未保持手动折叠状态", v.Texts())
+			}
+			count("search collapsed after close", 1)
+			click("展开 Atlas")
+			count("search expanded", 1)
+			click("搜索 4 个技能")
+			v.Key(0, ui.KeyEscape)
+			v.Advance(time.Second)
+			if _, ok := v.AccessNamed("展开 Atlas"); !ok {
+				t.Fatal("退出搜索后未恢复原折叠状态", v.Texts())
+			}
+			count("post-search restored", 1)
+		})
+
+		t.Run("多技能筛选折叠", func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "pi")
+			dir := filepath.Join(l.Home, "team-kit")
+			testkit.Write(t, filepath.Join(dir, ".agents/skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: 第一\n---\n")
+			testkit.Write(t, filepath.Join(dir, ".agents/skills/beta/SKILL.md"), "---\nname: beta\ndescription: 第二\n---\n")
+			a := app.Open(l)
+			if err := a.AddProject(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			click := func(labels ...string) {
+				t.Helper()
+				for _, label := range labels {
+					if err := v.Click(label); err != nil {
+						t.Fatal(err, v.Texts())
+					}
+					v.Advance(time.Second)
+				}
+			}
+			count := func(step string, want int) {
+				t.Helper()
+				n := 0
+				for _, b := range v.AccessAll() {
+					if b.Name == "使用位置　alpha · Pi" {
+						n++
+					}
+				}
+				if n != want {
+					t.Fatalf("%s: 预期 %d 个入口，实际 %d %v", step, want, n, v.Texts())
+				}
+			}
+
+			// 先手动折叠多技能组再进入筛选，验证筛选临时展开、手动折叠、重开均保持唯一入口，清除筛选恢复原折叠态。
+			click("收起 team-kit")
+			if _, ok := v.AccessNamed("展开 team-kit"); !ok {
+				t.Fatal("多技能组未能折叠", v.Texts())
+			}
+			click("筛选", "宿主", "Pi")
+			v.Key(0, ui.KeyEscape)
+			v.Advance(time.Second)
+			click("alpha 档位 常驻自动", "仅手动", "确认更改")
+			count("filtered expanded", 1)
+			click("收起 team-kit")
+			count("filtered collapsed", 1)
+			click("使用位置　alpha · Pi")
+			insp := a.Model().Inspection
+			if insp == nil || insp.Report.Scope != (p.SurfaceScope{Host: p.Pi, Workspace: p.CanonicalPath(dir)}) ||
+				len(insp.Detail.Entries) == 0 || insp.Detail.Entries[0].Dir != p.CanonicalPath(filepath.Join(dir, ".agents/skills/alpha")) {
+				t.Fatalf("筛选折叠后使用检查定位错误：%+v", insp)
+			}
+			click("关闭")
+			if a.Model().Inspection != nil || state.skills.count() != 1 || !v.Focused("使用位置　alpha · Pi") {
+				t.Fatal("关闭后筛选状态或焦点丢失", state.skills.count(), v.Texts())
+			}
+			if _, ok := v.AccessNamed("展开 team-kit"); !ok {
+				t.Fatal("关闭后未保持手动折叠状态", v.Texts())
+			}
+			count("filtered collapsed after close", 1)
+			click("展开 team-kit")
+			count("filtered re-expanded", 1)
+			click("清除筛选")
+			if _, ok := v.AccessNamed("展开 team-kit"); !ok {
+				t.Fatal("清除筛选后未恢复原折叠状态", v.Texts())
+			}
+			count("post-filter restored", 1)
+		})
+	})
+}

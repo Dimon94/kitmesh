@@ -244,3 +244,34 @@ func TestS6PublicationStopsOnAgentsDriftBeforePolicyRemoval(t *testing.T) {
 		t.Fatalf("外部策略被撤：%v", err)
 	}
 }
+
+func TestS6PersonalPublicationFailureSeparatesHostStatus(t *testing.T) {
+	const path = "/synthetic/skills/one/agents/openai.yaml"
+	indexDigest := "confirmed-table"
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"无句末标点", "permission denied"},
+		{"保留末尾空白", "permission denied  \t\n"},
+		{"已有句末标点", "文件字节已变化。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := p.InstallTarget{Work: p.InstallWork{IndexDigest: &indexDigest}}
+			got := issue("", publicationFailure(target, blocked(path, tc.reason)))
+			want := p.Issue{Path: path, Reason: tc.reason + "（宿主实际读取档位未确认）"}
+			if got != want {
+				t.Fatalf("发布错误详情为 %q %q，预期 %q %q", got.Path, got.Reason, want.Path, want.Reason)
+			}
+		})
+	}
+}
+
+func TestS6OtherPublicationFailureRetainsItsDetail(t *testing.T) {
+	const path = "/synthetic/skills/one/SKILL.md"
+	const reason = "permission denied"
+	got := issue("", publicationFailure(p.InstallTarget{}, blocked(path, reason)))
+	want := p.Issue{Path: path, Reason: reason + "宿主实际读取档位未确认。"}
+	if got != want {
+		t.Fatalf("其他发布详情变化：%q %q", got.Path, got.Reason)
+	}
+}

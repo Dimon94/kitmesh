@@ -14,6 +14,7 @@ import (
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -366,8 +367,25 @@ func TestS12AntigravityRuleLinkedIsKept(t *testing.T) {
 }
 
 func TestS13BadIndexPathKeepsLegalRows(t *testing.T) {
-	f := newFixture(t, testkit.New(t), "", "codex", "claude")
+	for _, mode := range []p.IndexMode{p.StaticIndex, p.CLIIndex} {
+		t.Run(string(mode), func(t *testing.T) {
+			testBadIndexPathKeepsLegalRows(t, mode)
+		})
+	}
+}
+
+func testBadIndexPathKeepsLegalRows(t *testing.T, mode p.IndexMode) {
+	t.Helper()
+	l := testkit.New(t)
+	var helper string
+	if mode == p.CLIIndex {
+		helper = testkit.SkillSearch(t, filepath.Join(l.Home, "app"))
+	}
+	f := newFixture(t, l, helper, "codex", "claude")
 	f.installIndexed(map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Claude: p.Indexed}, "alpha", "beta")
+	if mode == p.CLIIndex {
+		f.commit(registry.SetIndexMode(p.Codex, mode))
+	}
 	root := filepath.Join(f.locations.Home, ".codex", "skills")
 	index := filepath.Join(root, "kitmesh-skill-index")
 	other := filepath.Join(f.locations.Home, ".claude", "skills", "kitmesh-skill-index")
@@ -397,12 +415,26 @@ func TestS13BadIndexPathKeepsLegalRows(t *testing.T) {
 	heading := "name\tdescription\tskill_md_path\n"
 	alpha := "alpha\t查找 alpha 资料\t" + filepath.Join(root, "alpha", "SKILL.md") + "\n"
 	table := filepath.Join(index, "catalog.tsv")
-	equal(t, table, heading+alpha)
+	alphaPath := filepath.Join(root, "alpha", "SKILL.md")
+	if mode == p.CLIIndex {
+		if out, code := search(t, index, "alpha"); code != 0 || out != alphaPath+"\n" {
+			t.Fatalf("坏路径存在时 CLI 应找到合法行：%q，退出码 %d", out, code)
+		}
+		queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Codex), p.Verified, "", "")
+	} else {
+		equal(t, table, heading+alpha)
+	}
 	if err := os.Rename(bad, good); err != nil {
 		t.Fatal(err)
 	}
-	healthy(t, f.projector.SyncIndex(p.Codex, f.records), p.StaticIndex, 2)
-	equal(t, table, heading+alpha+"beta\t查找 beta 资料\t"+filepath.Join(good, "SKILL.md")+"\n")
+	healthy(t, f.projector.SyncIndex(p.Codex, f.records), mode, 2)
+	if mode == p.CLIIndex {
+		if out, code := search(t, index, "查找"); code != 0 || out != alphaPath+"\n"+filepath.Join(good, "SKILL.md")+"\n" {
+			t.Fatalf("修好路径后 CLI 应找到两条：%q，退出码 %d", out, code)
+		}
+	} else {
+		equal(t, table, heading+alpha+"beta\t查找 beta 资料\t"+filepath.Join(good, "SKILL.md")+"\n")
+	}
 	if !maps.Equal(before, snapshot(t, other)) {
 		t.Fatal("Claude Code 索引发生变化")
 	}

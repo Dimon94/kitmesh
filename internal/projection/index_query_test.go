@@ -52,7 +52,13 @@ func TestIndexQueryRealChineseTopFive(t *testing.T) {
 	index := commitCLI(f, 7)
 	first := filepath.Join(filepath.Dir(index), "match-0", "SKILL.md")
 	out, code := search(t, index, "中文查询")
-	if code != 0 || strings.Count(out, "\n") != 5 || !strings.HasPrefix(out, first+"\n") {
+	var want strings.Builder
+	for i := range 5 {
+		path := filepath.Join(filepath.Dir(index), fmt.Sprintf("match-%d", i), "SKILL.md")
+		fmt.Fprintln(&want, path)
+		equal(t, path, "---\nname: 中文查询\ndescription: 合成描述\ndisable-model-invocation: true\n---\n# 原件正文\n")
+	}
+	if code != 0 || out != want.String() {
 		t.Fatalf("实际 ./search 输出 %q，退出码 %d", out, code)
 	}
 	other := filepath.Join(l.Home, ".codex", "skills", "kitmesh-skill-index")
@@ -64,6 +70,12 @@ func TestIndexQueryRealChineseTopFive(t *testing.T) {
 		t.Fatal("查询改写了索引")
 	}
 	equal(t, registryPath(l), registryBefore)
+
+	second := filepath.Join(filepath.Dir(index), "match-1", "SKILL.md")
+	secondBody := read(t, second)
+	testkit.Write(t, second, "替换第二条命中的正文\n")
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.IndexQueryMismatch, second, "正文")
+	testkit.Write(t, second, secondBody)
 
 	// 投影和标记保持原样，原件变化仍能证明正文已过期。
 	source := filepath.Join(string(items[0].Original.Path), "SKILL.md")
@@ -83,7 +95,16 @@ func TestIndexQuerySelectsUsableName(t *testing.T) {
 	testkit.Write(t, data, dirty)
 	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Verified, "", "")
 	testkit.Write(t, data, strings.ReplaceAll(dirty, `"name":"gamma"`, `"name":""`))
-	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, data, "查询词")
+	root := filepath.Dir(index)
+	want := filepath.Join(root, "beta", "SKILL.md") + "\n" + filepath.Join(root, "gamma", "SKILL.md") + "\n"
+	if out, code := search(t, index, "gamma"); code != 0 || out != want {
+		t.Fatalf("裁剪名称仍可手动查到，实际 %q，退出码 %d", out, code)
+	}
+	r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
+	queryResult(t, r, p.Unchecked, data, "本次无法自动核对")
+	if !strings.Contains(r.Next, "手动查询") {
+		t.Fatalf("应提示手动查询：%+v", r)
+	}
 	testkit.Write(t, data, "{坏")
 	if _, code := search(t, index, "gamma"); code != 1 {
 		t.Fatalf("真实查询应拒绝坏 JSON，退出码 %d", code)
@@ -103,7 +124,7 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 POSIX 进程替身验证零执行")
 	}
-	for _, name := range []string{"缺入口", "错指", "普通文件", "应用工具是外链", "外来索引", "模式不符", "缺索引", "登记损坏"} {
+	for _, name := range []string{"缺入口", "错指", "普通文件", "应用工具是外链", "应用工具不可执行", "外来索引", "模式不符", "缺索引", "登记损坏"} {
 		t.Run(name, func(t *testing.T) {
 			l := testkit.New(t)
 			helper := filepath.Join(l.Home, "app", "skill-search")
@@ -137,6 +158,11 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 				}
 				symlink(t, foreign, helper)
 				path = helper
+			case "应用工具不可执行":
+				if err := os.Chmod(helper, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				path = helper
 			case "外来索引":
 				path = filepath.Join(index, ".kitmesh-managed.json")
 				testkit.Write(t, path, `{"kind":"other"}`)
@@ -151,7 +177,11 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 				path = registryPath(l)
 				testkit.Write(t, path, "{坏")
 			}
-			queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, path, "")
+			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
+			queryResult(t, r, p.Unchecked, path, "")
+			if path == helper && !strings.Contains(r.Next, "重新安装 KitMesh") {
+				t.Fatalf("查询工具问题应提示重新安装：%+v", r)
+			}
 			absent(t, marker)
 		})
 	}
@@ -213,6 +243,7 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 		{"零命中", "exit 0", alpha, "首行", p.IndexQueryMismatch, 0},
 		{"错误首行", fmt.Sprintf("printf '%%s\n' '%s' '%s'", beta, alpha), alpha, "首行", p.IndexQueryMismatch, 0},
 		{"索引外路径", fmt.Sprintf("printf '%%s\n' '%s' '%s'", alpha, filepath.Join(l.Home, "outside")), index, "索引外", p.IndexQueryMismatch, 0},
+		{"重复路径", fmt.Sprintf("printf '%%s\n' '%s' '%s'", alpha, alpha), alpha, "重复", p.IndexQueryMismatch, 0},
 		{"标准输出超量", "exec /usr/bin/yes", index, "超过", p.IndexQueryMismatch, 0},
 		{"标准错误超量", "exec /usr/bin/yes >&2", index, "超过", p.IndexQueryMismatch, 0},
 		{"正文不符", fmt.Sprintf("printf '%%s\n' '%s'", alpha), alpha, "正文", p.IndexQueryMismatch, 0},

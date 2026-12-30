@@ -94,6 +94,30 @@ func dataFiles(mode string) (string, string) {
 func indexOwner(host p.Host) marker { return marker{SchemaVersion: 1, Kind: "skill-index", Host: host} }
 
 func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
+	out, err := readIndexFiles(t)
+	if err != nil {
+		return out, err
+	}
+	if t.IndexMode == cliMode && (out.exists || t.Claim.Level == p.Indexed) {
+		link := filepath.Join(t.IndexPath, "search")
+		helper := s.search
+		info, err := os.Stat(helper)
+		if !filepath.IsAbs(helper) || err != nil || !searchExecutable(info, helper) {
+			return out, blocked(link, "索引的查询工具不可执行。请恢复应用内工具后重新确认。")
+		}
+		a := artifact{path: link, link: helper}
+		missing, err := a.missing()
+		if err != nil {
+			return out, err
+		}
+		if missing {
+			out.gaps = append(out.gaps, a)
+		}
+	}
+	return out, nil
+}
+
+func readIndexFiles(t p.InstallTarget) (indexDisk, error) {
 	var out indexDisk
 	out.rows = make(map[string]indexRow)
 	if t.IndexMode != catalogMode && t.IndexMode != cliMode {
@@ -141,22 +165,6 @@ func (s *Projection) readIndex(t p.InstallTarget) (indexDisk, error) {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return out, err
-	}
-	if t.IndexMode == cliMode && (out.exists || t.Claim.Level == p.Indexed) {
-		link := filepath.Join(t.IndexPath, "search")
-		helper := s.search
-		info, err := os.Stat(helper)
-		if !filepath.IsAbs(helper) || err != nil || !searchExecutable(info, helper) {
-			return out, blocked(link, "索引的查询工具不可执行。请恢复应用内工具后重新确认。")
-		}
-		a := artifact{path: link, link: helper}
-		missing, err := a.missing()
-		if err != nil {
-			return out, err
-		}
-		if missing {
-			out.gaps = append(out.gaps, a)
-		}
 	}
 	return out, nil
 }

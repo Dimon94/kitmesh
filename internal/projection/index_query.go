@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -64,7 +65,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		return indexQueryResult(p.NotApplicable, t.IndexPath, "当前登记选择静态索引。", "如需验证查询，请先确认切换到 CLI 索引。")
 	}
 
-	disk, err := s.readIndex(t)
+	disk, err := readIndexFiles(t)
 	if err != nil {
 		problem := issue(t.IndexPath, err)
 		return indexQueryResult(p.Unchecked, problem.Path, problem.Reason, repairIndexQuery)
@@ -78,8 +79,22 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	if len(disk.rows) == 0 {
 		return indexQueryResult(p.Unchecked, disk.file, "CLI 索引缺少可查询的行。", repairIndexQuery)
 	}
+	link := filepath.Join(t.IndexPath, "search")
+	if !filepath.IsAbs(s.search) {
+		return indexQueryResult(p.Unchecked, link, "无法定位应用内查询工具。", reinstallIndexTool)
+	}
+	if info, err := os.Lstat(s.search); err != nil || !searchExecutable(info, s.search) {
+		return indexQueryResult(p.Unchecked, s.search, "应用内查询工具缺失、不可执行或不是普通文件。", reinstallIndexTool)
+	}
+	missing, err := (artifact{path: link, link: s.search}).missing()
+	if err != nil {
+		return indexQueryResult(p.Unchecked, link, issue(link, err).Reason, repairIndexQuery)
+	}
+	if missing {
+		return indexQueryResult(p.Unchecked, link, "索引缺少查询链接。", repairIndexQuery)
+	}
 	var probe indexRow
-	var owner marker
+	owners := make(map[string]marker, len(disk.rows))
 	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {
 		row := disk.rows[path]
 		m, err := indexRowMarker(row, t)
@@ -89,15 +104,16 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		if err != nil {
 			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Reason, repairIndexQuery)
 		}
+		owners[path] = m
 		// 查询裁掉边缘空白及零宽空格，再做大小写折叠。折叠不会删掉这些字符。
 		// 排除会被裁剪或不能传入进程的名称后，最小路径在完全匹配组排第一。
 		if probe.Path == "" && row.Name != "" && !strings.ContainsRune(row.Name, 0) &&
 			row.Name == strings.TrimFunc(row.Name, indexQuerySpace) {
-			probe, owner = row, m
+			probe = row
 		}
 	}
 	if probe.Path == "" {
-		return indexQueryResult(p.Unchecked, disk.file, "索引没有可用作完全匹配查询词的名称。", "请修正技能名称并修复索引。")
+		return indexQueryResult(p.Unchecked, disk.file, "本次无法自动核对：没有可构造完全匹配查询词的名称。", "请在索引目录用查询工具手动查询。")
 	}
 
 	out, result := s.runIndexQuery(ctx, t.IndexPath, probe.Name)
@@ -112,19 +128,25 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	if len(paths) > 5 {
 		return indexQueryResult(p.IndexQueryMismatch, t.IndexPath, "查询返回超过五条路径。", reinstallIndexTool)
 	}
+	seen := make(map[string]bool, len(paths))
 	for _, path := range paths {
-		if _, indexed := disk.rows[path]; !indexed {
+		owner, indexed := owners[path]
+		if !indexed {
 			return indexQueryResult(p.IndexQueryMismatch, t.IndexPath, "查询返回索引外的路径。", repairIndexQuery)
 		}
-	}
-	err = verifyIndexQueryBody(ctx, probe.Path, owner, records)
-	if ctx.Err() != nil {
-		return interruptedIndexQuery(t.IndexPath, ctx.Err())
-	}
-	if err != nil {
-		problem := issue(probe.Path, err)
-		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason,
-			"请恢复原件，或刷新该技能的受管入口后重新核对。")
+		if seen[path] {
+			return indexQueryResult(p.IndexQueryMismatch, path, "查询返回重复路径。", reinstallIndexTool)
+		}
+		seen[path] = true
+		err := verifyIndexQueryBody(ctx, path, owner, records)
+		if ctx.Err() != nil {
+			return interruptedIndexQuery(t.IndexPath, ctx.Err())
+		}
+		if err != nil {
+			problem := issue(path, err)
+			return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason,
+				"请恢复原件，或刷新该技能的受管入口后重新核对。")
+		}
 	}
 	return p.IndexQueryResult{Outcome: p.Verified}
 }
@@ -161,9 +183,6 @@ func verifyIndexQueryBody(ctx context.Context, path string, owner marker, record
 }
 
 func (s *Projection) runIndexQuery(ctx context.Context, dir, keyword string) (string, p.IndexQueryResult) {
-	if info, err := os.Lstat(s.search); err != nil || !searchExecutable(info, s.search) {
-		return "", indexQueryResult(p.Unchecked, s.search, "应用内查询工具缺失或不是可直接执行的普通文件。", reinstallIndexTool)
-	}
 	timed, stop := context.WithTimeout(ctx, indexQueryTimeout)
 	defer stop()
 	run, cancel := context.WithCancelCause(timed)

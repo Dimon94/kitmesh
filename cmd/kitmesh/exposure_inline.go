@@ -471,13 +471,13 @@ func renderPreservedIndexRows(rows []p.PreservedIndexRow) {
 	}
 }
 
-func renderUnverifiedReportBanner(a *app.App) {
+func renderUnverifiedReportBanner(a *app.App, window *windowState) {
 	ui.Show(func() bool {
 		rep := a.Model().ExposureReport
 		if rep == nil || rep.Exit != nil {
 			return false
 		}
-		if rep.Rechecked {
+		if rep.Rechecked || showUnlistedInReportBanner(rep, window) {
 			return true
 		}
 		return slices.ContainsFunc(rep.Outcomes, func(o app.ExposureTargetOutcome) bool {
@@ -485,48 +485,68 @@ func renderUnverifiedReportBanner(a *app.App) {
 		})
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
-			if rep == nil || rep.Exit != nil {
-				return
+			renderUnverifiedReportBannerForReport(a, window, rep)
+		})
+	})
+}
+
+func showUnlistedInReportBanner(rep *app.ExposureOutcomeReport, window *windowState) bool {
+	if rep == nil || rep.Exit != nil || rep.UnlistedErr == nil {
+		return false
+	}
+	return window == nil || window.batch == nil || !window.batch.showingReport(rep)
+}
+
+func renderUnverifiedReportBannerForReport(a *app.App, window *windowState, rep *app.ExposureOutcomeReport) {
+	if rep == nil || rep.Exit != nil {
+		return
+	}
+	ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {
+		if rep.Rechecked {
+			ui.Row().Style(line).Children(func() {
+				ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontWeight(s.Semibold), s.Grow(1))
+				ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
+			})
+			ui.Text("当前只读核查结果").Style(s.FontWeight(s.Semibold))
+			for _, lineText := range rep.RecheckSummary {
+				readable(lineText)
 			}
-			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {
-				if rep.Rechecked {
-					ui.Row().Style(line).Children(func() {
-						ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontWeight(s.Semibold), s.Grow(1))
-						ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
-					})
-					ui.Text("当前只读核查结果").Style(s.FontWeight(s.Semibold))
-					for _, lineText := range rep.RecheckSummary {
-						readable(lineText)
-					}
-					if rep.Err != nil {
-						hairline()
-						ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
-						readable(rep.Err.Error())
-					}
-					return
-				}
+			if rep.Err != nil {
+				hairline()
+				ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
+				readable(rep.Err.Error())
+			}
+			return
+		}
+		if showUnlistedInReportBanner(rep, window) {
+			renderUnlistedErrors(rep.UnlistedErr, "copy-report-unlisted")
+		}
 				for _, o := range rep.Outcomes {
 					if !(o.AppliedProject && o.RegistryPending) {
 						continue
 					}
+					titleSuffix := "设置已写入，个人记录未保存"
+					regLineSuffix := " · 未写入本次例外"
+					if o.Readback.RegistryUnknown {
+						titleSuffix = "设置已写入，个人记录状态未知"
+						regLineSuffix = " · 登记状态未知，请重新读取后核对"
+					}
 					ui.Row().Style(line).Children(func() {
-						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" 设置已写入，个人记录未保存").Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
+						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" "+titleSuffix).Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
 						ui.Text("未核实 · 不报成功").Style(muted)
 					})
 					readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
-					readable("KitMesh 记录　" + o.RegistryPath + " · 未写入本次例外")
+					readable("KitMesh 记录　" + o.RegistryPath + regLineSuffix)
 					if o.Err != nil {
 						readable(o.Err.Error())
 					}
 					ui.Text("解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。").Style(muted)
-					ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-						inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
-						ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
-					})
-				}
-			})
+				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+					inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
+					ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				})
+			}
 		})
-	})
 }
 
 func unmanagedCandidateCount(m app.SkillReadModel, r member) int {

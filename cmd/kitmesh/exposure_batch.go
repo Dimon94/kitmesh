@@ -76,7 +76,7 @@ func (b *batchState) blockedForOrigin(origin string) map[batchTargetKey]bool {
 }
 
 func (b *batchState) showingReport(rep *app.ExposureOutcomeReport) bool {
-	if b == nil || rep == nil || rep.Exit != nil || len(rep.Outcomes) == 0 {
+	if b == nil || rep == nil || rep.Exit != nil || (len(rep.Outcomes) == 0 && rep.UnlistedErr == nil) {
 		return false
 	}
 	allowed := b.lastReport.Get()
@@ -257,9 +257,15 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 		return state.batch != nil && state.batch.showingReport(a.Model().ExposureReport)
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
-			if rep == nil || rep.Exit != nil || len(rep.Outcomes) == 0 {
-				return
-			}
+			batchOutcomeBannerForReport(a, state, rep)
+		})
+	})
+}
+
+func batchOutcomeBannerForReport(a *app.App, state *windowState, rep *app.ExposureOutcomeReport) {
+	if rep == nil || rep.Exit != nil || (len(rep.Outcomes) == 0 && rep.UnlistedErr == nil) {
+		return
+	}
 			blockedSet := state.batch.blockedForOrigin(rep.Origin)
 			skills := map[p.SkillID]bool{}
 			okCount, failCount, claimSavedCount, unknownCount := 0, 0, 0, 0
@@ -302,8 +308,14 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 				ui.Row().Style(line, s.Wrap(true), s.Gap(8)).Children(func() {
 					switch {
 					case (failCount > 0 || (rep.UnlistedErr != nil && len(preBlocked) == 0)) && okCount == 0:
-						ui.Text(fmt.Sprintf("批量调整未生效（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-						exitBadge(fmt.Sprintf("成功 0 处 · 失败 %d 处", failCount), redFg, redBg, redBd)
+						title := "批量调整未生效"
+						if execTotal > 0 {
+							title = fmt.Sprintf("批量调整未生效（%s）", countLabel)
+						}
+						ui.Text(title).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						if failCount > 0 {
+							exitBadge(fmt.Sprintf("成功 0 处 · 失败 %d 处", failCount), redFg, redBg, redBd)
+						}
 						switch {
 						case claimSavedCount > 0 && claimSavedCount == failCount && unknownCount == 0:
 							exitBadge("登记已保存", amberFg, amberBg, amberBd)
@@ -379,8 +391,6 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 					})
 				}
 			})
-		})
-	})
 }
 
 func batchPanel(a *app.App, state *windowState, edit editExposure) {

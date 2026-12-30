@@ -124,6 +124,9 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
 		addStructuredIssueCovered(covered, iss.Path, iss.Detail())
 	}
+	if strings.TrimSpace(o.MigrationPath) != "" {
+		addPath(o.MigrationPath)
+	}
 	reasons = appendUniqueErrorEntries(reasons, o.Err, covered)
 	if len(paths) == 0 {
 		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {

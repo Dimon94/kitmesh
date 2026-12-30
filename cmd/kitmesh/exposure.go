@@ -344,7 +344,11 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			}
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+" 本机设置已写入，个人记录未保存（未核实·不报成功）。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+					statusText := " 本机设置已写入，个人记录未保存（未核实·不报成功）。"
+					if o.registryUnknown {
+						statusText = " 本机设置已写入，个人记录状态未知，请重新读取后核对（未核实·不报成功）。"
+					}
+					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+statusText).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
 					if o.err != "" {
 						ui.Text(o.err).Style(muted, s.BreakAll(true))
 					}

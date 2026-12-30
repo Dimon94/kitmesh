@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -679,6 +680,321 @@ func TestBatch4Step2BackendFieldsAndNoDuplicate(t *testing.T) {
 			if !strings.Contains(clip, want) {
 				t.Fatalf("接管登记状态未知复制内容缺少 %q：clip=%q", want, clip)
 			}
+		}
+	})
+}
+
+func TestBatch4Ba1bc46RealBackendRework(t *testing.T) {
+	t.Run("真实同批登记被外部修改_后续宿主显示登记状态未知且不计入已保存", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "claude")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		betaDir := filepath.Join(l.Home, "kit", "beta")
+		installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{
+			p.Codex:  p.Indexed,
+			p.Claude: p.Indexed,
+		})
+		a := installSingleSkill(t, l, betaDir, "beta", map[p.Host]p.ExposureLevel{
+			p.Codex:  p.Indexed,
+			p.Claude: p.Indexed,
+		})
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "批量调整")
+		clickAll(t, v, "beta")
+		clickAll(t, v, "Codex", "Claude Code")
+		clickAll(t, v, "Codex 默认目标")
+		v.Key(0, ui.KeyDown) // Indexed -> Direct
+		v.Key(0, ui.KeyEnter)
+		v.Frame()
+		clickAll(t, v, "Claude Code 默认目标")
+		v.Key(0, ui.KeyDown) // Indexed -> Direct
+		v.Key(0, ui.KeyEnter)
+		v.Frame()
+		clickAll(t, v, "预览本次批量调整")
+		rawReg, err := os.ReadFile(regPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(regPath, append(rawReg, ' '), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clickAll(t, v, "确认批量调整（1 个技能，2 处改动）")
+
+		rep := a.Model().ExposureReport
+		if rep == nil || len(rep.Outcomes) != 2 {
+			t.Fatalf("缺少逐宿主结果：%+v", rep)
+		}
+		for _, o := range rep.Outcomes {
+			if !o.Readback.RegistryUnknown || o.ClaimSaved {
+				t.Fatalf("宿主 %s 应为 RegistryUnknown=true 且 ClaimSaved=false：%+v", o.Host, o)
+			}
+		}
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{"批量调整未生效", "成功 0 处 · 失败 2 处", "登记状态未知 2 处", "登记状态未知", regPath} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("外部修改登记后的批量结果缺少 %q：%s", want, joined)
+			}
+		}
+		if strings.Contains(joined, "登记已保存") {
+			t.Fatalf("登记状态未知不得计入「登记已保存」：%s", joined)
+		}
+	})
+
+	t.Run("真实同批_已确认保存宿主仍算成功而后续未知宿主按未知分列", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "claude")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		a := installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{
+			p.Codex:  p.Indexed,
+			p.Claude: p.Indexed,
+		})
+		state := newWindowState(a)
+		state.batch.lastReport.Set("batch-exposure:1")
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		rep := &app.ExposureOutcomeReport{
+			Origin: "batch-exposure:1",
+			Outcomes: []app.ExposureTargetOutcome{
+				{ID: a.Model().Records.Managed[0].ID, Dir: p.CanonicalPath(alphaDir), Name: "alpha", Host: p.Codex, Level: p.Direct, ClaimSaved: true},
+				{
+					ID:   a.Model().Records.Managed[0].ID,
+					Dir:  p.CanonicalPath(alphaDir),
+					Name: "alpha",
+					Host: p.Claude,
+					Level: p.Direct,
+					Err:  errors.New("登记已在外部更改"),
+					Readback: p.Readback{
+						RegistryUnknown: true,
+						Issues:          []p.Issue{{Path: regPath, Reason: "登记已在外部更改，无法确认后续宿主是否已保存。"}},
+					},
+				},
+			},
+		}
+		v := ui.NewTester(func() {
+			setTheme()
+			ui.Column().Children(func() {
+				// 直接渲染批后结果栏核对「已保存/成功」与「未知」并存时的标题、徽标和卡片
+				state.batch.dismissedReport.Set(nil)
+				batchOutcomeBannerForReport(a, state, rep)
+			})
+		}, 860, 640)
+		defer v.Close()
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{"批量调整部分完成", "成功 1 处", "失败 1 处", "登记状态未知 1 处", "alpha · Claude Code", regPath} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("部分成功+登记未知结果缺少 %q：%s", want, joined)
+			}
+		}
+		if strings.Contains(joined, "登记已保存") {
+			t.Fatalf("未知宿主不得计入「登记已保存」：%s", joined)
+		}
+	})
+
+	t.Run("真实接管登记提交失败_显示登记状态未知卡片并保留迁移前原件位置", func(t *testing.T) {
+		l := testkit.New(t)
+		repo := filepath.Join(l.Home, "kit")
+		skillDir := filepath.Join(repo, "skills", "release-notes")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: release-notes\ndescription: 生成发布说明\n---\n# release-notes\n")
+		testkit.Repository(t, repo, "https://github.com/demo/kit.git")
+		sourceHostsWithGitCmd(t, l, "antigravity", "codex")
+		testkit.Write(t, filepath.Join(l.Home, ".gemini", "GEMINI.md"), "# 个人规则\n保持简洁。\n")
+		if err := os.MkdirAll(filepath.Join(l.Home, ".codex", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(skillDir, filepath.Join(l.Home, ".codex", "skills", "release-notes")); err != nil {
+			t.Fatal(err)
+		}
+		regDir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+		regPath := filepath.Join(regDir, "registry.json")
+		testkit.Write(t, regPath, `{"schemaVersion":2,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[]}`)
+		beforeReg, err := os.ReadFile(regPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a := app.Open(l)
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "交给 KitMesh 接管", "Antigravity")
+		preview := a.Model().ExposurePreview
+		if preview == nil || preview.MigrationPath == "" {
+			t.Fatalf("接管预览缺少 MigrationPath：%+v", preview)
+		}
+		if err := os.WriteFile(regPath, append(beforeReg, ' '), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clickAll(t, v, "确认接管并启用")
+
+		rep := a.Model().ExposureReport
+		if rep == nil || len(rep.Outcomes) != 1 {
+			t.Fatalf("缺少接管失败报告：%+v", rep)
+		}
+		o := rep.Outcomes[0]
+		if !o.Readback.RegistryUnknown || o.MigrationPath == "" {
+			t.Fatalf("接管失败应返回 RegistryUnknown 且保留 MigrationPath：%+v", o)
+		}
+		joined := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{"登记状态未知", regPath, o.MigrationPath} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("接管失败界面缺少 %q：%s", want, joined)
+			}
+		}
+		clickAll(t, v, "复制详情")
+		clip := v.Clipboard()
+		for _, want := range []string{"登记状态未知", "路径：" + regPath, "路径：" + o.MigrationPath} {
+			if !strings.Contains(clip, want) {
+				t.Fatalf("接管失败复制内容缺少 %q：clip=%q", want, clip)
+			}
+		}
+	})
+
+	t.Run("真实连续两批不同原因失败_两条UnlistedErr各显示一次且都能单独复制", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		alphaDir := filepath.Join(l.Home, "kit", "alpha")
+		betaDir := filepath.Join(l.Home, "kit", "beta")
+		installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		installSingleSkill(t, l, betaDir, "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+
+		posts := make(chan func(), 16)
+		a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+		defer a.TerminateInFlight()
+		next := func() func() {
+			select {
+			case fn := <-posts:
+				return fn
+			case <-time.After(5 * time.Second):
+				t.Fatal("后台回调超时")
+				return nil
+			}
+		}
+		next()()
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		// 第一轮：点击真实控件发起 alpha 改档预览，破坏 registry.json 后确认
+		clickAll(t, v, "alpha 档位 常驻自动", "仅手动")
+		testkit.Write(t, regPath, "broken")
+		clickAll(t, v, "确认更改")
+		first := next()
+
+		// 第二轮：点击真实控件发起 beta 改档预览，写入过高版本 registry.json 后确认
+		clickAll(t, v, "beta 档位 常驻自动", "仅手动")
+		testkit.Write(t, regPath, `{"schemaVersion":99}`)
+		clickAll(t, v, "确认更改")
+		second := next()
+
+		// 依次投递两轮结果到主线程
+		first()
+		second()
+		v.Frame()
+		// 若旧预览弹窗仍停留在前层，先点「取消」关闭弹窗再核对结果页
+		if _, ok := v.AccessNamed("取消"); ok {
+			clickAll(t, v, "取消")
+		}
+
+		rep := a.Model().ExposureReport
+		if rep == nil || rep.UnlistedErr == nil {
+			t.Fatalf("缺少多条 UnlistedErr：%+v", rep)
+		}
+		entries := errorEntries(rep.UnlistedErr)
+		if len(entries) != 2 {
+			t.Fatalf("预期 2 条不同 UnlistedErr，实际=%d：%q", len(entries), entries)
+		}
+		joined := strings.Join(v.Texts(), "\n")
+		for i, entry := range entries {
+			if got := strings.Count(joined, entry); got != 1 {
+				t.Fatalf("第 %d 条 UnlistedErr 应只显示 1 次（实际 %d 次）：entry=%q\n%s", i+1, got, entry, joined)
+			}
+		}
+		clickAll(t, v, "复制未列项详情 1")
+		if v.Clipboard() != entries[0] {
+			t.Fatalf("第一条复制不匹配：got=%q want=%q", v.Clipboard(), entries[0])
+		}
+		clickAll(t, v, "复制未列项详情 2")
+		if v.Clipboard() != entries[1] {
+			t.Fatalf("第二条复制不匹配：got=%q want=%q", v.Clipboard(), entries[1])
+		}
+	})
+
+	t.Run("项目设置结果按RegistryUnknown分流_未知不写死未保存_确未保存保留原句", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "pi")
+		a := app.Open(l)
+		regPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+		cfgPath := filepath.Join(l.Home, "Atlas", ".pi", "settings.json")
+
+		renderCase := func(unknown bool) (string, string) {
+			out := app.ExposureTargetOutcome{
+				Name:              "lint",
+				Host:              p.Pi,
+				Level:             p.Disabled,
+				AppliedProject:    true,
+				RegistryPending:   true,
+				Unverified:        true,
+				ProjectConfigPath: cfgPath,
+				RegistryPath:      regPath,
+				Err:               errors.New("无法保存登记"),
+				Readback:          p.Readback{RegistryUnknown: unknown},
+			}
+			rep := &app.ExposureOutcomeReport{Origin: "proj:lint", Outcomes: []app.ExposureTargetOutcome{out}}
+			vBanner := ui.NewTester(func() {
+				setTheme()
+				renderUnverifiedReportBannerForReport(a, nil, rep)
+			}, 860, 640)
+			defer vBanner.Close()
+			rowItem := targetOutcome{
+				exposureTarget:    exposureTarget{name: "lint", host: p.Pi, level: p.Disabled},
+				unverified:        true,
+				appliedProject:    true,
+				registryPending:   true,
+				registryUnknown:   unknown,
+				projectConfigPath: cfgPath,
+				registryPath:      regPath,
+				err:               "无法保存登记",
+			}
+			vRow := ui.NewTester(func() {
+				setTheme()
+				renderOutcomeList(a, []targetOutcome{rowItem}, false)
+			}, 860, 640)
+			defer vRow.Close()
+			return strings.Join(vBanner.Texts(), "\n"), strings.Join(vRow.Texts(), "\n")
+		}
+
+		// 1. RegistryUnknown=true：不得写死「个人记录未保存」「未写入本次例外」
+		bannerUnknown, rowUnknown := renderCase(true)
+		for _, want := range []string{"个人记录状态未知", "登记状态未知，请重新读取后核对"} {
+			if !strings.Contains(bannerUnknown, want) {
+				t.Fatalf("RegistryUnknown 时项目横幅缺少 %q：%s", want, bannerUnknown)
+			}
+		}
+		for _, forbid := range []string{"个人记录未保存", "未写入本次例外"} {
+			if strings.Contains(bannerUnknown, forbid) || strings.Contains(rowUnknown, forbid) {
+				t.Fatalf("RegistryUnknown 时不得写死 %q：banner=%s row=%s", forbid, bannerUnknown, rowUnknown)
+			}
+		}
+		if !strings.Contains(rowUnknown, "个人记录状态未知，请重新读取后核对") {
+			t.Fatalf("RegistryUnknown 时项目行内结果缺少未知提示：%s", rowUnknown)
+		}
+
+		// 2. RegistryUnknown=false：保留原说法「个人记录未保存」「未写入本次例外」
+		bannerUnsaved, rowUnsaved := renderCase(false)
+		for _, want := range []string{"个人记录未保存", "未写入本次例外"} {
+			if !strings.Contains(bannerUnsaved, want) {
+				t.Fatalf("确未保存时项目横幅应保留 %q：%s", want, bannerUnsaved)
+			}
+		}
+		if !strings.Contains(rowUnsaved, "个人记录未保存") {
+			t.Fatalf("确未保存时项目行内结果应保留「个人记录未保存」：%s", rowUnsaved)
 		}
 	})
 }

@@ -112,11 +112,14 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 	}
 }
 
-func exitStageSummary(stage app.ExitStage) (string, string) {
+func exitStageSummary(stage app.ExitStage, registryUnknown bool) (string, string) {
 	switch stage {
 	case app.ExitWithdraw:
 		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitCommit:
+		if registryUnknown {
+			return "登记状态未知", "撤回入口后保存记录的结果未确认。当前状态未知，请先重新检查实际目录，再决定下一步。"
+		}
 		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitReadback:
 		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
@@ -577,7 +580,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 	m := ui.Untrack(a.Model)
 	name := exitSkillName(m, er.Disclosure.ID, er.Disclosure.Original, "")
 	interrupted := er.Stage != app.ExitComplete || rep.Err != nil
-	stageShort, stageDetail := exitStageSummary(er.Stage)
+	stageShort, stageDetail := exitStageSummary(er.Stage, er.RegistryUnknown)
 
 	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
 	redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))

@@ -711,11 +711,14 @@ func (a *App) loadAfterExposure(plan *ExposureConfirm, report *ExposureOutcomeRe
 	if report == nil || plan.Impact.Operation == p.ProjectLevel {
 		return loadUpdate{}
 	}
+	if exit := report.Exit; exit != nil {
+		if exit.Stage == ExitComplete && exit.Disclosure.Action == ExitRelease {
+			return a.readLoadReport(context.Background(), scan, nil)
+		}
+		return loadUpdate{}
+	}
 	wrote := report.withdrew || scan.Blocked == nil &&
 		(!slices.Equal(before.Claims, scan.Records.Claims) || !reflect.DeepEqual(before.Managed, scan.Records.Managed))
-	if report.Exit != nil {
-		wrote = wrote || slices.ContainsFunc(report.Exit.Items, func(item ExitItem) bool { return item.Status == ExitRemoved })
-	}
 	var previous []p.Claim
 	for _, o := range report.Outcomes {
 		r, work := o.Readback, o.Target.Work

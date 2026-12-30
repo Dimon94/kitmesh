@@ -298,7 +298,7 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 	if len(w.Failed)+len(w.NotRun) > 0 {
 		var first string
 		if len(w.Failed) > 0 {
-			first = fmt.Sprintf("首项：%s（%s）。", w.Failed[0].Path, w.Failed[0].Reason)
+			first = fmt.Sprintf("首项：%s（%s）。", w.Failed[0].Path, w.Failed[0].Detail())
 		}
 		return false, fmt.Errorf("%s 的撤回未完成，%d 项失败、%d 项未执行。%s登记保持原状，请重查后重新选择。", id.Source, len(w.Failed), len(w.NotRun), first)
 	}

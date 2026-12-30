@@ -13,6 +13,29 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func TestPersonalReadbackRetainsConfirmedSaveWhenLaterRegistryStateIsUnknown(t *testing.T) {
+	issue := p.Issue{Reason: "登记状态未知。"}
+	r := p.Readback{RegistryUnknown: true, Entry: p.VerificationFailed, Issues: []p.Issue{issue}}
+	got := mergePersonalReadback(p.Readback{ClaimSaved: true}, r)
+	if !got.ClaimSaved || got.RegistryUnknown || got.Entry != p.VerificationFailed || !slices.Equal(got.Issues, r.Issues) {
+		t.Fatalf("较晚登记变化覆盖了已保存的事实：%+v", got)
+	}
+}
+
+func TestExposureReadbackDoesNotRepeatListedRegistryLoadFailure(t *testing.T) {
+	path := "/synthetic/registry.json"
+	err := &registry.LoadError{Path: path, Reason: registry.Unreadable, Err: &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}}
+	reason, raw := registry.ErrorDetails(err)
+	issue := p.Issue{Path: path, Reason: reason, RawErr: raw}
+	r := p.Readback{Issues: []p.Issue{issue}}
+	listed := readbackError(r)
+	report := &ExposureOutcomeReport{Err: listed, Outcomes: []ExposureTargetOutcome{{Readback: r, Err: listed}}}
+	report.addUnlistedLoadFailure(err)
+	if report.Err != listed || report.UnlistedErr != nil {
+		t.Fatalf("逐项结果已列出的读取失败又出现在汇总：%v，%v", report.Err, report.UnlistedErr)
+	}
+}
+
 func TestExitWithdrawalReportsEachFailureAtSameEntry(t *testing.T) {
 	l := testkit.New(t)
 	a := Open(l)

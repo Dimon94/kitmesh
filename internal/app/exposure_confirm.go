@@ -659,8 +659,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		if report != nil && report.Exit != nil {
 			a.readExitResult(&plan, report, scan)
 		} else if report != nil && scan.Blocked != nil {
-			report.Err = errors.Join(report.Err, scan.Blocked)
-			report.UnlistedErr = scan.Blocked
+			report.addUnlistedLoadFailure(scan.Blocked)
 		}
 		if report != nil {
 			report.project = plan.Impact.Operation == p.ProjectLevel
@@ -819,6 +818,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 	if err != nil {
 		report.Err = err
 		for _, t := range plan.Impact.Targets {
+			r := a.claimSaveFailure(p.Readback{Target: t}, err)
 			report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
 				Target:        t,
 				Dir:           t.Original.Path,
@@ -826,6 +826,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 				Name:          cmp.Or(plan.SkillName, filepath.Base(string(t.Original.Path))),
 				Host:          t.Claim.Host,
 				Level:         t.Claim.Level,
+				Readback:      r,
 				Err:           err,
 				MigrationPath: plan.MigrationPath,
 				RegistryPath:  registryFilePath(a.locations),
@@ -859,6 +860,35 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 	}
 	report.Err = errors.Join(errs...)
 	return report, nil
+}
+
+func (r *ExposureOutcomeReport) addUnlistedLoadFailure(err error) {
+	reason, raw := registry.ErrorDetails(err)
+	same := func(other error) bool {
+		if other == nil {
+			return false
+		}
+		otherReason, otherRaw := registry.ErrorDetails(other)
+		return otherReason == reason && otherRaw == raw
+	}
+	if same(r.UnlistedErr) {
+		return
+	}
+	var load *registry.LoadError
+	errors.As(err, &load)
+	for _, outcome := range r.Outcomes {
+		if same(outcome.Err) {
+			return
+		}
+		for _, issue := range outcome.Readback.Issues {
+			if load != nil && issue.Path == load.Path && issue.Reason == reason && issue.RawErr == raw ||
+				outcome.Readback.RegistryUnknown && raw != "" && issue.RawErr == raw {
+				return
+			}
+		}
+	}
+	r.Err = errors.Join(r.Err, err)
+	r.UnlistedErr = errors.Join(r.UnlistedErr, err)
 }
 
 func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fresh Scan, baseline p.Records) (*ExposureOutcomeReport, *ExposureConfirm) {
@@ -1116,14 +1146,12 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	if _, err := a.registry.Commit(registry.SetProjectExposure(claims)); err != nil && err != registry.ErrNoChange {
 		report.Err = projectFailure(claims, err)
 		regPath := registryFilePath(a.locations)
-		reason, raw := registry.ErrorDetails(err)
 		for i := range appliedOutcomes {
 			appliedOutcomes[i].RegistryPending = true
 			appliedOutcomes[i].RegistryPath = regPath
 			appliedOutcomes[i].Unverified = true
 			appliedOutcomes[i].Err = err
-			appliedOutcomes[i].Readback.Issues = append(appliedOutcomes[i].Readback.Issues, p.Issue{Path: regPath, Reason: reason, RawErr: raw})
-			appliedOutcomes[i].Readback.RegistryUnknown = registry.CommitStateUnknown(err)
+			appliedOutcomes[i].Readback = a.claimSaveFailure(appliedOutcomes[i].Readback, err)
 		}
 		report.Outcomes = appliedOutcomes
 		return report, nil, nil, nil

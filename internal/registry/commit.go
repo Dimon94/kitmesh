@@ -160,7 +160,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	defer r.mu.Unlock()
 	var empty personal.Records
 	if !r.loaded {
-		return empty, fmt.Errorf("登记尚未就绪。请重新读取 %s 后再操作。", r.path)
+		return empty, r.notReady()
 	}
 	dir := filepath.Dir(r.path)
 	if r.known == nil {
@@ -226,14 +226,12 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	if migrateFrom != 0 {
 		preserved, err = r.preserveMigration(migrateFrom)
 		if err != nil {
-			r.loaded = false
-			return empty, r.writeError(fmt.Errorf("无法留存迁移前原件 %s。请核对路径后重新读取。%w", preserved, err))
+			return empty, r.invalidateWrite(r.writeError(fmt.Errorf("无法留存迁移前原件 %s。请核对路径后重新读取。%w", preserved, err)))
 		}
 	}
 	if err := r.save(data); err != nil {
 		if preserved != "" {
-			r.loaded = false
-			err = fmt.Errorf("迁移前原件保留在 %s。请重新读取登记后再选择。%w", preserved, err)
+			err = r.invalidateWrite(fmt.Errorf("迁移前原件保留在 %s。请重新读取登记后再选择。%w", preserved, err))
 		}
 		return empty, err
 	}
@@ -343,12 +341,10 @@ func (r *Registry) checkCurrent() error {
 	}
 	current, _, err := r.read()
 	if err != nil {
-		r.loaded = false
-		return errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err}
+		return r.invalidateWrite(errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err})
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
-		r.loaded = false
-		return r.externallyModified()
+		return r.invalidateWrite(r.externallyModified())
 	}
 	return nil
 }
@@ -386,8 +382,7 @@ func (r *Registry) save(data []byte) error {
 	replaced, err := r.replace(tmp, r.path)
 	if err != nil {
 		if replaced {
-			r.loaded = false
-			return &CommitError{DurabilityUnconfirmed, errorDetail{fmt.Sprintf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。", r.path), err}}
+			return r.invalidateWrite(&CommitError{DurabilityUnconfirmed, errorDetail{fmt.Sprintf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。", r.path), err}})
 		}
 		return r.writeError(err)
 	}

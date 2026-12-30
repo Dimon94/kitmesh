@@ -1,0 +1,414 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
+	if r.Workspace != "" || r.original != nil {
+		return
+	}
+	m := ui.Untrack(a.Model)
+	switch {
+	case m.MagpieManaged(r.Dir):
+		v.statusBadge = "由 Magpie 管理"
+		v.actionLabel = "前往一键接管"
+		v.actionRun = func() { a.PreviewTakeover(v.key, r.RowID) }
+	case local && r.id.Source == "":
+		v.statusBadge = "来源不明"
+		v.actionLabel = "绑定来源…"
+		if len(r.BindableCopies) > 0 {
+			open := ui.NewSignal(false)
+			copy := r.BindableCopies[0]
+			v.actionRun = func() { open.Set(true) }
+			mappingPanel(a, open, "设置来源绑定", 520, func(finish func(error)) { mappingChooser(a, copy, finish) })
+		} else {
+			v.actionRun = func() { a.PreviewTakeover(v.key, r.RowID) }
+		}
+	case r.id.Source != "" && len(readmodel.Retained(m.Catalog, m.Records.Originals, r.RowID)) == 0:
+		if unmanagedCandidateCount(m, r) > 1 {
+			v.actionLabel = "选择原件接管"
+		} else {
+			v.actionLabel = "交给 KitMesh 接管"
+		}
+		v.actionRun = func() { a.PreviewTakeover(v.key, r.RowID) }
+	}
+}
+
+func isInlineSharedPreview(c *app.ExposureConfirm) bool {
+	return c != nil && c.Kind == app.ExposureChangeConfirm && c.HasSharedReadable
+}
+
+func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
+	matches := func(c *app.ExposureConfirm) bool {
+		if !isInlineSharedPreview(c) {
+			return false
+		}
+		if c.RowID != "" && c.RowID == r.RowID {
+			return true
+		}
+		return len(c.Items) > 0 && c.Items[0].Location.Dir == r.Dir && c.Items[0].Location.Workspace == r.Workspace
+	}
+	ui.Show(func() bool { return matches(a.Model().ExposurePreview) }, func() {
+		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+			if !matches(c) {
+				return
+			}
+			hairline()
+			ui.Column().Style(s.Padding(12, 16), s.Gap(10), s.BreakAll(true)).Children(func() {
+				var hosts []p.Host
+				for _, t := range c.Impact.Targets {
+					if !slices.Contains(hosts, t.Claim.Host) {
+						hosts = append(hosts, t.Claim.Host)
+					}
+				}
+				title := "确认调整 " + c.SkillName + " 的入口"
+				if len(hosts) > 0 {
+					title = "确认调整 " + c.SkillName + " 在 " + hostNames(hosts) + " 的入口"
+				}
+				ui.Row().Style(line, s.Wrap(true)).Children(func() {
+					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1))
+					if c.HasSharedReadable {
+						ui.Text("共享入口仍可读 · 不会彻底停用").Style(muted)
+					}
+				})
+				if c.Err != nil {
+					readable(c.Err.Error())
+				}
+				if c.Stale {
+					staleBanner(c)
+				}
+				ui.ScrollView().Style(s.MaxHeight(300), s.Gap(6)).Children(func() {
+					renderExposureDetails(c)
+					for _, skip := range c.Impact.Skipped {
+						readable(strings.Join([]string{hostNames([]p.Host{skip.Host}), skip.Path, skip.Reason}, "　"))
+					}
+				})
+				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+					ui.Button("取消").AutoFocus().Key("cancel-shared-exposure").Style(s.Radius(7)).OnClick(a.CancelPreview)
+					if c.Stale {
+						ui.Button("重新检查").Key("recheck-shared-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+					}
+					if c.Err == nil && !c.Stale && c.ID != 0 && len(c.Impact.Targets) > 0 {
+						ui.PrimaryButton("确认（仅改专属）").Key("confirm-shared-exposure").Style(disabledButton()).Disabled(func() bool {
+							return a.Model().Loading || a.Model().Progress != nil || c.Saving
+						}).OnClick(func() {
+							_ = edit.confirm(c)
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func inlineTakeoverCard(a *app.App, r member) {
+	ui.Show(func() bool {
+		c := a.Model().ExposurePreview
+		return c != nil && c.Kind == app.ExposureTakeoverConfirm && c.RowID == r.RowID
+	}, func() {
+		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+			if c == nil || c.Kind != app.ExposureTakeoverConfirm || c.RowID != r.RowID {
+				return
+			}
+			hairline()
+			ui.Column().Style(s.Padding(12, 16), s.Gap(10), s.BreakAll(true)).Children(func() {
+				if c.MagpieHandoff {
+					ui.Row().Style(line).Children(func() {
+						ui.Text(c.SkillName+" · 由 Magpie 管理").Style(s.FontWeight(s.Semibold), s.Grow(1))
+						ui.Button("关闭").Key("close-magpie-handoff").OnClick(a.CancelPreview)
+					})
+					ui.Text("当前由 Magpie 分发，请通过一键接管统一清理旧分发并留备份，不走单项改档。").Style(muted)
+					return
+				}
+				if c.Unattributed {
+					ui.Row().Style(line).Children(func() {
+						ui.Text(c.SkillName+" · 来源不明").Style(s.FontWeight(s.Semibold), s.Grow(1))
+						ui.Button("关闭").Key("close-unattributed").OnClick(a.CancelPreview)
+					})
+					ui.Text("缺少来源归属，调整用法前请先绑定来源或标记自建。").Style(muted)
+					return
+				}
+
+				multi := len(c.Candidates) > 1
+				heading := "确认接管并启用 " + c.SkillName
+				if multi {
+					heading = "选定要接管的原件目录与目标 AI"
+				}
+				ui.Row().Style(line, s.Wrap(true)).Children(func() {
+					ui.Text(heading).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1))
+					if len(c.FirstGuidance) > 0 && c.MigrationPath != "" {
+						ui.Text("首次指引与记录升级合并确认一次").Style(muted)
+					} else if c.MigrationPath != "" {
+						ui.Text("同步升级本机记录格式（只提交一次）").Style(muted)
+					}
+				})
+				ui.ScrollView().Style(s.MaxHeight(320), s.Gap(8)).Children(func() {
+					if multi {
+						ui.Text("系统不会替你二选一。请选定一份原件，再选择目标 AI 与档位。").Style(muted)
+						selectedIdx := slices.IndexFunc(c.Candidates, func(cand app.TakeoverCandidate) bool {
+							return cand.Original.Path == c.SelectedOriginal
+						})
+						chosen := ui.NewSignal(selectedIdx)
+						ui.RadioGroup(func() {
+							for i, cand := range c.Candidates {
+								label := string(cand.Original.Path)
+								if cand.SourceLabel != "" {
+									label += "　·　" + cand.SourceLabel
+								}
+								if cand.Branch != "" {
+									label += " · " + cand.Branch
+								}
+								idx := i
+								dir := cand.Original.Path
+								ui.Radio(chosen, idx, label).Key("takeover-original:" + string(dir)).OnChange(func() {
+									if chosen.Peek() == idx {
+										a.SelectTakeover(dir, c.SelectedTargets)
+									}
+								})
+							}
+						}).Label("选择原件目录")
+					} else if c.SelectedOriginal != "" {
+						readable("原件　" + string(c.SelectedOriginal))
+					}
+
+					// 明确选择目标宿主与档位，多宿主不代猜。
+					for _, blocked := range c.BlockedHosts {
+						readable(hostNames([]p.Host{blocked.Host}) + " 当前不可写入　" + blocked.Path + "　" + blocked.Reason)
+					}
+					if len(c.Profiles) > 0 {
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							for _, profile := range c.Profiles {
+								host := profile.Host
+								label := hostNames([]p.Host{host})
+								level, on := c.SelectedTargets[host]
+								ui.Row().Style(line, s.Wrap(true)).Children(func() {
+									checked := ui.NewSignal(on)
+									ui.Checkbox(checked, label).Key("takeover-host:" + string(host)).OnChange(func() {
+										targets := maps.Clone(c.SelectedTargets)
+										if checked.Peek() {
+											if targets == nil {
+												targets = map[p.Host]p.ExposureLevel{}
+											}
+											targets[host] = profile.Levels[0]
+										} else {
+											delete(targets, host)
+										}
+										a.SelectTakeover(c.SelectedOriginal, targets)
+									})
+									if on {
+										var labels []string
+										for _, l := range profile.Levels {
+											labels = append(labels, levelNames[l])
+										}
+										chosen := ui.NewSignal(slices.Index(profile.Levels, level))
+										seg := ui.Segmented(chosen, labels...)
+										seg.Label(label + " 接管档位").OnChange(func() {
+											targets := maps.Clone(c.SelectedTargets)
+											targets[host] = profile.Levels[chosen.Peek()]
+											a.SelectTakeover(c.SelectedOriginal, targets)
+										})
+										for i, l := range profile.Levels {
+											seg.Choice(i).Key("takeover-level:" + string(host) + ":" + string(l))
+										}
+									}
+								})
+							}
+						})
+					}
+
+					if c.Stale {
+						staleBanner(c)
+					}
+					if c.ExternalConflict != nil {
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							ui.Text("已有外部目录 · 保留原目录不覆盖，请先处理冲突。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger))
+							readable(c.ExternalConflict.Reason)
+							ui.Row().Style(line).Children(func() {
+								ui.Button("查看冲突处理").Key("inspect-conflict:" + string(r.RowID)).OnClick(func() {
+									a.InspectSkill(r.Row, p.SurfaceScope{Host: c.ConflictHost})
+								})
+							})
+						})
+					} else if c.Err != nil {
+						readable(c.Err.Error())
+					}
+
+					if len(c.Impact.Targets) > 0 {
+						renderExposureDetails(c)
+					}
+				})
+
+				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+					ui.Button("取消").Key("cancel-takeover").Style(s.Radius(7)).OnClick(a.CancelPreview)
+					if c.Stale {
+						ui.Button("重新检查").Key("recheck-takeover").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+					}
+					if c.ID != 0 && !c.Stale && c.ExternalConflict == nil && len(c.Impact.Targets) > 0 {
+						btnLabel := "确认接管并启用"
+						if multi {
+							btnLabel = "确认接管所选"
+						}
+						id := c.ID
+						ui.PrimaryButton(btnLabel).Key("confirm-takeover").Style(disabledButton()).Disabled(func() bool {
+							return a.Model().Loading || a.Model().Progress != nil
+						}).OnClick(func() {
+							_ = a.ConfirmExposurePlan(id)
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func staleBanner(c *app.ExposureConfirm) {
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(c.StaleReason).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger))
+		for _, r := range c.StaleReaders {
+			if len(r.Added) > 0 {
+				readable("新增读取方　" + r.AsFound + "　" + hostNames(r.Added))
+			}
+			if len(r.Removed) > 0 {
+				readable("已移除读取方　" + r.AsFound + "　" + hostNames(r.Removed))
+			}
+		}
+		ui.Text("上次确认已作废 · 不自动重跑，请重新检查并核对后确认。").Style(muted)
+	})
+}
+
+func renderExposureDetails(c *app.ExposureConfirm) {
+	if c.HasSharedReadable {
+		ui.Text("共享入口仍可读 · 不会彻底停用").Style(s.FontWeight(s.Semibold))
+	}
+	if len(c.SharedReaders) > 0 {
+		ui.Text("关联的共享入口与项目入口（本次均不改动）").Style(s.FontWeight(s.Semibold))
+		for _, r := range c.SharedReaders {
+			kind := "个人共享目录"
+			if r.Workspace != "" {
+				kind = "项目 " + filepath.Base(string(r.Workspace))
+			}
+			readable(kind + "　" + r.AsFound + "　读取方：" + hostNames(r.Hosts))
+		}
+	}
+	if len(c.FirstGuidance) > 0 {
+		for _, t := range c.FirstGuidance {
+			ui.Text("首次为 " + hostNames([]p.Host{t.Claim.Host}) + " 启用按需搜索 · 个人指引").Style(s.FontWeight(s.Semibold))
+			readable("写入文件　" + t.RulePath)
+			readable(t.Guidance)
+			readable(t.Undo)
+		}
+	}
+	if c.MigrationPath != "" {
+		ui.Text("需要同步升级本机记录格式（只提交一次）").Style(s.FontWeight(s.Semibold))
+		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。旧版记录文件只保留一份原备份，不会重复升级。", c.Version))
+		readable(c.MigrationPath)
+	}
+	for _, t := range c.Impact.Targets {
+		if c.Impact.Operation == p.ProjectLevel {
+			readable("项目技能　" + t.Path)
+			continue
+		}
+		readable("安装位置　" + t.Path)
+		if t.Claim.Level == p.Indexed {
+			readable("按需索引　" + indexFile(t))
+		}
+	}
+	if c.HasSharedReadable {
+		ui.Text("因为共享入口仍存在，完成后只会提示已更新专属入口，不会提示已彻底停用。").Style(muted)
+	}
+}
+
+func renderUnverifiedReportBanner(a *app.App) {
+	ui.Show(func() bool {
+		rep := a.Model().ExposureReport
+		if rep == nil {
+			return false
+		}
+		if rep.Rechecked {
+			return true
+		}
+		return slices.ContainsFunc(rep.Outcomes, func(o app.ExposureTargetOutcome) bool {
+			return o.AppliedProject && o.RegistryPending
+		})
+	}, func() {
+		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
+			if rep == nil {
+				return
+			}
+			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {
+				if rep.Rechecked {
+					ui.Row().Style(line).Children(func() {
+						ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontWeight(s.Semibold), s.Grow(1))
+						ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
+					})
+					ui.Text("当前只读核查结果").Style(s.FontWeight(s.Semibold))
+					for _, lineText := range rep.RecheckSummary {
+						readable(lineText)
+					}
+					if rep.Err != nil {
+						hairline()
+						ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
+						readable(rep.Err.Error())
+					}
+					return
+				}
+				for _, o := range rep.Outcomes {
+					if !(o.AppliedProject && o.RegistryPending) {
+						continue
+					}
+					ui.Row().Style(line).Children(func() {
+						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" 设置已写入，个人记录未保存").Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
+						ui.Text("未核实 · 不报成功").Style(muted)
+					})
+					readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
+					readable("KitMesh 记录　" + o.RegistryPath + " · 未写入本次例外")
+					if o.Err != nil {
+						readable(o.Err.Error())
+					}
+					ui.Text("解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。").Style(muted)
+					ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+						inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
+						ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+					})
+				}
+			})
+		})
+	})
+}
+
+func unmanagedCandidateCount(m app.SkillReadModel, r member) int {
+	if r.Workspace != "" || r.id.Source == "" || r.original != nil {
+		return 0
+	}
+	seen := map[p.CanonicalPath]bool{}
+	for _, s := range m.Catalog.Skills {
+		if s.Workspace != "" || m.MagpieManaged(s.Dir) {
+			continue
+		}
+		if slices.ContainsFunc(m.Records.Managed, func(ms p.ManagedSkill) bool { return ms.ID == s.ID }) {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(s.Name), strings.TrimSpace(r.Name)) {
+			continue
+		}
+		if len(s.Checkouts) > 0 {
+			for _, co := range s.Checkouts {
+				seen[p.CanonicalPath(filepath.Join(string(co.Root), filepath.FromSlash(s.ID.RelativeDir)))] = true
+			}
+		} else if s.Dir != "" {
+			seen[s.Dir] = true
+		}
+	}
+	return len(seen)
+}

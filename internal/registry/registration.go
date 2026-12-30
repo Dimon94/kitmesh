@@ -29,7 +29,7 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 	var install *installRecords
 	var changed bool
 	for _, item := range items {
-		path, added, err := d.addOriginal(item.Original, support)
+		path, added, err := d.addOriginal(item.Original, support, item.Install != nil)
 		if err != nil {
 			return false, 0, err
 		}
@@ -58,10 +58,11 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 	return true, install.migrateFrom, nil
 }
 
-func (d *document) addOriginal(o p.Original, support string) (p.CanonicalPath, bool, error) {
-	if o.Anchor == nil && !retainedCheckout(support, o.Path) {
+func (d *document) addOriginal(o p.Original, support string, installing bool) (p.CanonicalPath, bool, error) {
+	if o.Anchor == nil && !retainedCheckout(support, o.Path) && (!installing || !absolute(string(o.Path))) {
 		return "", false, fmt.Errorf("%s 不在已保留检出内。请选择已保留的技能原件。", o.Path)
 	}
+	managedPaths := managedOriginalPaths(d.Other)
 	var anchoredPath p.CanonicalPath
 	for _, raw := range d.Roots {
 		var root rootRecord
@@ -71,7 +72,7 @@ func (d *document) addOriginal(o p.Original, support string) (p.CanonicalPath, b
 		sameAnchor := root.Local != nil && o.Anchor != nil && root.Local.value() == *o.Anchor
 		if pathmatch.Directory(string(root.Path), string(o.Path)) {
 			switch {
-			case root.Local == nil && !retainedCheckout(support, root.Path):
+			case root.Local == nil && !retainedCheckout(support, root.Path) && !isManagedOriginalPath(managedPaths, root.Path):
 				return "", false, fmt.Errorf("%s 已登记为项目根。请选择个人原件。", o.Path)
 			case sameAnchor || root.Local == nil && o.Anchor == nil:
 				return root.Path, false, nil
@@ -219,7 +220,7 @@ func matchesInstall(install p.FirstInstall, path p.CanonicalPath, local bool, su
 	if local {
 		return id == (p.SkillID{Source: p.SourceKey(path)}) && pathmatch.Directory(string(path), root)
 	}
-	if filepath.Dir(root) != filepath.Join(support, "Sources") || !retainedCheckout(support, install.Root) || absolute(string(id.Source)) {
+	if !absolute(root) || absolute(string(id.Source)) {
 		return false
 	}
 	rel, err := filepath.Rel(root, string(path))

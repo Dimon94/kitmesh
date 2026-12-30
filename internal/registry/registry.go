@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Dimon94/kitmesh/internal/pathmatch"
 	"github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -269,6 +270,38 @@ func (doc *v3) decodeV2(data []byte) error {
 
 var checkoutID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+func managedOriginalPaths(other jsontext.Value) map[personal.CanonicalPath]bool {
+	out := make(map[personal.CanonicalPath]bool)
+	if len(other) == 0 {
+		return out
+	}
+	var fields struct {
+		Managed []managedSkill `json:"managedSkills"`
+	}
+	if err := json.Unmarshal(other, &fields); err != nil {
+		return out
+	}
+	for _, m := range fields.Managed {
+		if m.Relative != nil && absolute(string(m.CheckoutRoot)) {
+			p := personal.CanonicalPath(filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(*m.Relative)))
+			out[p] = true
+		}
+	}
+	return out
+}
+
+func isManagedOriginalPath(paths map[personal.CanonicalPath]bool, target personal.CanonicalPath) bool {
+	if paths[target] {
+		return true
+	}
+	for p := range paths {
+		if pathmatch.Directory(string(p), string(target)) {
+			return true
+		}
+	}
+	return false
+}
+
 func retainedCheckout(support string, path personal.CanonicalPath) bool {
 	suffix, retained := strings.CutPrefix(string(path), filepath.Join(support, "Sources")+string(filepath.Separator))
 	first, _, _ := strings.Cut(suffix, string(filepath.Separator))
@@ -283,6 +316,13 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 		return out, errors.New("缺少登记集合")
 	}
 	out.SchemaVersion = version
+	managedPaths := make(map[personal.CanonicalPath]bool, len(doc.Managed))
+	for _, m := range doc.Managed {
+		if m.Relative != nil && absolute(string(m.CheckoutRoot)) {
+			p := personal.CanonicalPath(filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(*m.Relative)))
+			managedPaths[p] = true
+		}
+	}
 	seen := make(map[personal.CanonicalPath]bool)
 	for _, r := range doc.Roots {
 		if !absolute(string(r.Path)) || !absolute(r.AsFound) || seen[r.Path] {
@@ -296,7 +336,7 @@ func (doc v3) records(version int, support string) (personal.Records, error) {
 			}
 			anchor := a.value()
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root, Anchor: &anchor})
-		} else if retainedCheckout(support, r.Path) {
+		} else if retainedCheckout(support, r.Path) || isManagedOriginalPath(managedPaths, r.Path) {
 			out.Originals = append(out.Originals, personal.Original{RegisteredRoot: root})
 		} else {
 			out.ProjectRoots = append(out.ProjectRoots, root)

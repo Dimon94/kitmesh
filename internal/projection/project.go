@@ -53,6 +53,35 @@ func (s *Projection) ReadCodexConfig() (CodexConfigSnapshot, error) {
 	return CodexConfigSnapshot{Path: path, Existed: existed, Data: data}, nil
 }
 
+// PiConfigSnapshot 记录预览时 Pi 项目配置的原始状态，供确认前核对是否被外部改动。
+type PiConfigSnapshot struct {
+	Path    string
+	Existed bool
+	Data    []byte
+}
+
+func (s PiConfigSnapshot) Equal(other PiConfigSnapshot) bool {
+	return s.Path == other.Path && s.Existed == other.Existed && bytes.Equal(s.Data, other.Data)
+}
+
+// ReadPiConfig 按与写入相同的普通文件规则读取 Pi 项目配置，拒绝符号链接或目录。
+func (s *Projection) ReadPiConfig() (PiConfigSnapshot, error) {
+	cfgPath, _, _ := s.piPaths()
+	data, existed, err := readOptional(cfgPath)
+	if err != nil {
+		return PiConfigSnapshot{}, err
+	}
+	return PiConfigSnapshot{Path: cfgPath, Existed: existed, Data: data}, nil
+}
+
+// InspectProjectTarget 只读核对单个项目技能在 Pi 或 Codex 的本机配置、扩展与按需索引。
+func (s *Projection) InspectProjectTarget(t p.InstallTarget) p.Readback {
+	if t.Claim.Host == p.Pi {
+		return s.readPi(t)
+	}
+	return s.readCodex(t)
+}
+
 type driftError struct{ err error }
 
 func (e driftError) Error() string { return e.err.Error() }
@@ -62,7 +91,6 @@ func (e driftError) Unwrap() error { return e.err }
 //
 // approved.Scope.Workspace 是项目工作区，Scope.Host 取 Pi 或 Codex，Operation 为 ProjectLevel。
 // 每个 Target.Path 是项目技能的规范目录，与 ProjectClaim.Path 相同；Target.Claim 给出宿主和目标档位。
-// current 是本批提交前的登记。宿主配置跨项目共用，因此按 current.ProjectClaims 叠加本批得到完整期望。
 // 工作区为空、任一目标不是该工作区供该宿主读取的实际项目入口，或不在 hostprofile.Support 内时，整批拒绝且零写入。写入后逐目标从磁盘重新读回。
 // 调用方只在全部读回无 Issues 时经 registry.SetProjectExposure 与 Commit 保存。
 func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Readback {
@@ -94,27 +122,14 @@ func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, e
 	if len(approved.Targets) == 0 {
 		return nil, nil
 	}
-	desired := make(map[string]p.ExposureLevel)
-	for _, c := range current.ProjectClaims {
-		if c.Host == host {
-			desired[string(c.Path)] = c.Level
-		}
-	}
-	for _, t := range approved.Targets {
-		if t.Claim.Level == p.Direct {
-			delete(desired, t.Path)
-		} else {
-			desired[t.Path] = t.Claim.Level
-		}
-	}
 	var err error
 	var written *CodexConfigSnapshot
 	read := s.readCodex
 	if host == p.Pi {
-		err = s.applyPi(string(approved.Scope.Workspace), approved.Targets, desired)
+		_, err = s.applyPi(string(approved.Scope.Workspace), approved.Targets, nil, nil)
 		read = s.readPi
 	} else {
-		written, err = s.applyCodex(approved.Targets, desired, expectedCodex, wrapRename)
+		written, err = s.applyCodex(approved.Targets, expectedCodex, wrapRename)
 	}
 	out := make([]p.Readback, 0, len(approved.Targets))
 	var drifted driftError
@@ -133,6 +148,63 @@ func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, e
 	verified := err == nil
 	for _, t := range approved.Targets {
 		rb := read(t)
+		if err != nil {
+			rb.Issues = append(rb.Issues, issue(t.Path, err))
+		}
+		if len(rb.Issues) > 0 || rb.Entry != p.Verified {
+			verified = false
+		}
+		out = append(out, rb)
+	}
+	if !verified {
+		written = nil
+	}
+	return out, written
+}
+
+// ApplyPiProjectChecked 在写入任何 Pi 索引、扩展或配置前核对 Pi 配置快照，外改时零写入。
+func (s *Projection) ApplyPiProjectChecked(approved p.Impact, current p.Records, expectedPi *PiConfigSnapshot, wrapRename func(func() error) error) ([]p.Readback, *PiConfigSnapshot) {
+	host := approved.Scope.Host
+	if host != p.Pi {
+		return rejectAll(approved.Targets, "ApplyPiProjectChecked 仅适用于 Pi 项目配置。"), nil
+	}
+	entries := discovery.ScanProjects(s.locations.Home, current.ProjectRoots).Entries
+	for _, t := range approved.Targets {
+		if !slices.ContainsFunc(entries, func(e p.Entry) bool {
+			return e.Workspace == approved.Scope.Workspace && string(e.Dir) == t.Path && slices.Contains(e.Hosts, host)
+		}) {
+			return rejectAll(approved.Targets, fmt.Sprintf("%s 不在已确认项目 %q 中供 %s 读取。请重新扫描后从该项目设置重新选择。", t.Path, approved.Scope.Workspace, host)), nil
+		}
+	}
+	support := hostprofile.Support(p.Profile{Host: host}, approved.Scope)
+	for _, t := range approved.Targets {
+		if t.Claim.Host != host || !slices.Contains(support.Levels, t.Claim.Level) {
+			reason := cmp.Or(support.Limit, fmt.Sprintf("项目中的 %s 不支持该档位，可选 %s。请改选后重试。", host, levelNames(support.Levels)))
+			return rejectAll(approved.Targets, reason), nil
+		}
+	}
+	if len(approved.Targets) == 0 {
+		return nil, nil
+	}
+	written, err := s.applyPi(string(approved.Scope.Workspace), approved.Targets, expectedPi, wrapRename)
+	var drifted driftError
+	if errors.As(err, &drifted) {
+		out := make([]p.Readback, 0, len(approved.Targets))
+		for _, t := range approved.Targets {
+			out = append(out, p.Readback{
+				Target: t,
+				Entry:  p.VerificationFailed,
+				Index:  p.NotApplicable,
+				Rule:   p.NotApplicable,
+				Issues: []p.Issue{issue(t.Path, drifted.err)},
+			})
+		}
+		return out, nil
+	}
+	out := make([]p.Readback, 0, len(approved.Targets))
+	verified := err == nil
+	for _, t := range approved.Targets {
+		rb := s.readPi(t)
 		if err != nil {
 			rb.Issues = append(rb.Issues, issue(t.Path, err))
 		}
@@ -190,80 +262,108 @@ func (s *Projection) piPaths() (config, extension, indexes string) {
 		filepath.Join(s.locations.ConfigDir, "com.dimon.kitmesh", projectIndexes, "pi")
 }
 
-func (s *Projection) applyPi(workspace string, targets []p.InstallTarget, desired map[string]p.ExposureLevel) error {
+func (s *Projection) applyPi(workspace string, targets []p.InstallTarget, expected *PiConfigSnapshot, wrapRename func(func() error) error) (*PiConfigSnapshot, error) {
 	cfgPath, extPath, indexRoot := s.piPaths()
 	before, existed, err := readOptional(cfgPath)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
+		return nil, driftError{blocked(cfgPath, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")}
 	}
 	old, err := parsePi(cfgPath, before)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	roots := make(map[string]string)
-	for file, meta := range old.SkillMeta {
-		roots[filepath.Dir(file)] = meta.ProjectRoot
+
+	// 以实际磁盘配置为未选基线，仅按 targets 更新或删除本次所选路径；不按全量登记重建未选项。
+	next := piConfig{
+		Skills:         maps.Clone(old.Skills),
+		SkillMeta:      maps.Clone(old.SkillMeta),
+		ProjectIndexes: maps.Clone(old.ProjectIndexes),
 	}
+	if next.Skills == nil {
+		next.Skills = map[string]p.ExposureLevel{}
+	}
+	if next.SkillMeta == nil {
+		next.SkillMeta = map[string]piMeta{}
+	}
+	if next.ProjectIndexes == nil {
+		next.ProjectIndexes = map[string]piIndex{}
+	}
+
 	for _, t := range targets {
-		roots[t.Path] = workspace
-	}
-	next := piConfig{Skills: map[string]p.ExposureLevel{}, SkillMeta: map[string]piMeta{}, ProjectIndexes: map[string]piIndex{}}
-	indexed := make(map[string][]piRow)
-	for _, dir := range slices.Sorted(maps.Keys(desired)) {
-		file := filepath.Join(dir, "SKILL.md")
-		root, ok := roots[dir]
-		if !ok {
-			return blocked(file, "Pi 项目配置缺少该技能所属的项目。请在该项目中重新设置档位。")
+		file := filepath.Join(t.Path, "SKILL.md")
+		if t.Claim.Level == p.Direct {
+			delete(next.Skills, file)
+			delete(next.SkillMeta, file)
+			continue
 		}
-		name, description, err := discovery.Metadata(file)
+		name, _, metaErr := discovery.Metadata(file)
+		if metaErr != nil {
+			return nil, blocked(file, metaErr.Error())
+		}
+		name = cmp.Or(name, filepath.Base(t.Path))
+		next.Skills[file] = t.Claim.Level
+		next.SkillMeta[file] = piMeta{Name: name, ProjectRoot: workspace}
+	}
+
+	// 仅核对并更新当前受影响工作区（workspace）的按需索引；不生成、遍历或清理任何其他项目的索引。
+	var workspaceRows []piRow
+	for _, file := range slices.Sorted(maps.Keys(next.Skills)) {
+		if next.Skills[file] != p.Indexed {
+			continue
+		}
+		meta, hasMeta := next.SkillMeta[file]
+		if !hasMeta || meta.ProjectRoot == "" {
+			return nil, blocked(cfgPath, fmt.Sprintf("Pi 项目配置包含按需技能 %s 但缺少项目归属，无法安全合并。请核对或清理该条目后重试。", file))
+		}
+		if meta.ProjectRoot != workspace {
+			continue
+		}
+		name, description, metaErr := discovery.Metadata(file)
+		if metaErr != nil {
+			return nil, blocked(file, fmt.Sprintf("无法读取按需技能以安全合并索引，未改动文件。请修复或移除该条目后重试。%v", metaErr))
+		}
+		name = cmp.Or(name, meta.Name, filepath.Base(filepath.Dir(file)))
+		workspaceRows = append(workspaceRows, piRow{name, description, file})
+	}
+
+	wsIndexDir := filepath.Join(indexRoot, projectHash(workspace))
+	if len(workspaceRows) > 0 {
+		entry, err := writePiIndex(wsIndexDir, workspace, workspaceRows)
 		if err != nil {
-			return blocked(file, err.Error())
+			return nil, err
 		}
-		name = cmp.Or(name, filepath.Base(dir))
-		next.Skills[file] = desired[dir]
-		next.SkillMeta[file] = piMeta{Name: name, ProjectRoot: root}
-		if desired[dir] == p.Indexed {
-			indexed[root] = append(indexed[root], piRow{name, description, file})
-		}
+		next.ProjectIndexes[workspace] = entry
+	} else {
+		delete(next.ProjectIndexes, workspace)
 	}
-	keep := make(map[string]bool)
-	for root, rows := range indexed {
-		dir := filepath.Join(indexRoot, projectHash(root))
-		keep[filepath.Base(dir)] = true
-		entry, err := writePiIndex(dir, root, rows)
-		if err != nil {
-			return err
-		}
-		next.ProjectIndexes[root] = entry
-	}
-	if len(desired) > 0 {
+
+	if len(next.Skills) > 0 {
 		if err := writeOwned(extPath, []byte(piExtensionSource)); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if len(desired) > 0 || existed {
+	writtenData, writtenExisted := slices.Clone(before), existed
+	if len(next.Skills) > 0 || existed {
 		data, err := json.MarshalIndent(next, "", "  ")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if data = append(data, '\n'); !bytes.Equal(data, before) {
-			if err := replaceFile(cfgPath, before, existed, data); err != nil {
-				return err
+			if err := replaceFileWithHook(cfgPath, before, existed, data, wrapRename); err != nil {
+				return nil, err
 			}
+			writtenData, writtenExisted = data, true
 		}
 	}
-	stale, err := os.ReadDir(indexRoot)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	for _, e := range stale {
-		if !keep[e.Name()] {
-			if err := os.RemoveAll(filepath.Join(indexRoot, e.Name())); err != nil {
-				return err
-			}
+	if len(workspaceRows) == 0 {
+		if err := os.RemoveAll(wsIndexDir); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return &PiConfigSnapshot{Path: cfgPath, Existed: writtenExisted, Data: writtenData}, nil
 }
 
 func parsePi(path string, data []byte) (piConfig, error) {
@@ -327,12 +427,9 @@ func (s *Projection) readPi(t p.InstallTarget) p.Readback {
 		}
 		return rb
 	}
-	ext, _, err := readOptional(extPath)
-	switch {
-	case err != nil:
-		rb.Issues = append(rb.Issues, issue(extPath, err))
-	case string(ext) != piExtensionSource:
-		rb.Issues = append(rb.Issues, p.Issue{Path: extPath, Reason: "Pi 扩展缺失或已变化。请重新应用。"})
+	switch gap := piExtensionGap(extPath); {
+	case gap != (p.Issue{}):
+		rb.Issues = append(rb.Issues, gap)
 	case cfg.Skills[file] != t.Claim.Level:
 		rb.Issues = append(rb.Issues, p.Issue{Path: cfgPath, Reason: "Pi 项目配置未记下该档位。请重新应用。"})
 	default:
@@ -343,15 +440,12 @@ func (s *Projection) readPi(t p.InstallTarget) p.Readback {
 	}
 	rb.Index = p.VerificationFailed
 	entry := cfg.ProjectIndexes[cfg.SkillMeta[file].ProjectRoot]
-	catalog := filepath.Join(entry.BaseDir, "catalog.tsv")
-	rows, _, err := readOptional(catalog)
+	rows, gap := piIndexRows(cfgPath, entry)
 	switch {
-	case entry.BaseDir == "":
-		rb.Issues = append(rb.Issues, p.Issue{Path: cfgPath, Reason: "Pi 项目配置缺少该项目的索引。请重新应用。"})
-	case err != nil:
-		rb.Issues = append(rb.Issues, issue(catalog, err))
-	case !strings.Contains(string(rows), "\t"+tsvCell(file)+"\n"):
-		rb.Issues = append(rb.Issues, p.Issue{Path: catalog, Reason: "项目索引缺少该技能。请重新应用。"})
+	case gap != (p.Issue{}):
+		rb.Issues = append(rb.Issues, gap)
+	case !piIndexContains(rows, file):
+		rb.Issues = append(rb.Issues, p.Issue{Path: filepath.Join(entry.BaseDir, "catalog.tsv"), Reason: "项目索引缺少该技能。请重新应用。"})
 	default:
 		rb.Index = p.Verified
 	}
@@ -362,7 +456,7 @@ func (s *Projection) codexPath() string {
 	return filepath.Join(s.locations.Home, ".codex", "config.toml")
 }
 
-func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot, wrapRename func(func() error) error) (*CodexConfigSnapshot, error) {
+func (s *Projection) applyCodex(targets []p.InstallTarget, expected *CodexConfigSnapshot, wrapRename func(func() error) error) (*CodexConfigSnapshot, error) {
 	path := s.codexPath()
 	before, existed, err := readOptional(path)
 	if err != nil {
@@ -371,27 +465,44 @@ func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.
 	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
 		return nil, driftError{blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")}
 	}
-	disabled := make(map[string]bool)
-	for dir := range desired {
-		disabled[filepath.Join(dir, "SKILL.md")] = true
+	levels, err := parseCodexProjectConfig(path, before)
+	if err != nil {
+		return nil, err
 	}
-	restore := make(map[string]bool)
+	disabled, restore := make(map[string]bool), make(map[string]bool)
 	for _, t := range targets {
+		file := filepath.Join(t.Path, "SKILL.md")
+		if gap := levels[file].Gap; gap != (p.Issue{}) {
+			return nil, blocked(gap.Path, gap.Reason+"。请核对后重新选择。")
+		}
 		if t.Claim.Level == p.Direct {
-			restore[filepath.Join(t.Path, "SKILL.md")] = true
+			restore[file] = true
+		} else {
+			disabled[file] = true
 		}
 	}
 	after := mergeCodex(string(before), disabled, restore)
 	if strings.TrimSuffix(after, "\n") == strings.TrimSuffix(string(before), "\n") {
 		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, nil
 	}
+	data := []byte(after)
+	merged, err := parseCodexProjectConfig(path, data)
+	if err != nil {
+		return nil, blocked(path, "无法安全合并 Codex 项目配置。请核对 skills.config 的写法后重新选择。")
+	}
+	for _, t := range targets {
+		config := merged[filepath.Join(t.Path, "SKILL.md")]
+		if config.Gap != (p.Issue{}) || cmp.Or(config.Level, p.Direct) != t.Claim.Level {
+			return nil, blocked(path, "Codex 合并结果与目标档位不符。请核对 "+t.Path+" 的 skills.config 条目后重新选择。")
+		}
+	}
 	if err := codexBackupOnce(path, before, existed); err != nil {
 		return nil, err
 	}
-	if err := replaceFileWithHook(path, before, existed, []byte(after), wrapRename); err != nil {
+	if err := replaceFileWithHook(path, before, existed, data, wrapRename); err != nil {
 		return nil, err
 	}
-	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, nil
+	return &CodexConfigSnapshot{Path: path, Existed: true, Data: data}, nil
 }
 
 // codexBackupOnce 首次写入前保留单槽备份。原文件不存在时只留空标记，供恢复时删除整份配置。
@@ -538,43 +649,17 @@ func setEnabled(block []string, value string) []string {
 	return slices.Insert(out, 1, "enabled = "+value)
 }
 
-func codexEnabled(block []string) bool {
-	enabled := true
-	for _, line := range block[1:] {
-		if key, value, ok := codexKey(line); ok && key == "enabled" {
-			head, _, _ := strings.Cut(value, "#")
-			enabled = strings.TrimSpace(head) != "false"
-		}
-	}
-	return enabled
-}
-
 func (s *Projection) readCodex(t p.InstallTarget) p.Readback {
 	rb := p.Readback{Target: t, Index: p.NotApplicable, Rule: p.NotApplicable, Entry: p.VerificationFailed}
-	path := s.codexPath()
-	data, _, err := readOptional(path)
-	if err != nil {
-		rb.Issues = append(rb.Issues, issue(path, err))
-		return rb
-	}
-	file := filepath.Join(t.Path, "SKILL.md")
-	enabled := true
-	if data != nil {
-		lines := strings.Split(string(data), "\n")
-		for i := 0; i < len(lines); i++ {
-			if !codexHeader(lines[i]) {
-				continue
-			}
-			block := lines[i:codexBlockEnd(lines, i)]
-			if got, ok := codexBlockPath(block); ok && got == file {
-				enabled = codexEnabled(block)
-			}
-		}
-	}
-	if enabled == (t.Claim.Level == p.Direct) {
+	target := ProjectTarget{SurfaceScope: p.SurfaceScope{Host: p.Codex}, Dir: p.CanonicalPath(t.Path)}
+	config := s.codexProjectReader()(target, "")
+	switch {
+	case config.Gap != (p.Issue{}):
+		rb.Issues = append(rb.Issues, config.Gap)
+	case config.Level == t.Claim.Level:
 		rb.Entry = p.Verified
-	} else {
-		rb.Issues = append(rb.Issues, p.Issue{Path: path, Reason: "Codex 配置未体现该档位。请重新应用。"})
+	default:
+		rb.Issues = append(rb.Issues, p.Issue{Path: s.codexPath(), Reason: "Codex 配置未体现该档位。请重新应用。"})
 	}
 	return rb
 }

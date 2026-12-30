@@ -34,6 +34,7 @@ const (
 )
 
 type Scan struct {
+	home           string
 	entries        []p.Entry
 	InstalledHosts []p.Host
 	Residue        Residue
@@ -46,6 +47,7 @@ type Scan struct {
 	Issues         []p.Issue
 	Catalog        p.Catalog
 	Projects       discovery.ProjectScan
+	projectUses    *readmodel.ProjectUses
 	evidence       p.LocalEvidence
 }
 
@@ -56,19 +58,22 @@ type SkillReadModel struct {
 	Preview         *SourcePreview
 	Scan
 	CheckView
-	Activity        *Activity
-	ConfirmReset    bool
-	ResetError      error
-	Preserved       string
-	Loading, Loaded bool
-	PendingExposure []*ExposureReview
-	Exposure        *ExposureResult
-	Scope           Scope
-	Query           string
-	Library         readmodel.Library
-	Reader          *Selection
-	Inspection      *Inspection
-	Load            *LoadView
+	Activity           *Activity
+	ConfirmReset       bool
+	ResetError         error
+	Preserved          string
+	Loading, Loaded    bool
+	PendingExposure    []*ExposureReview
+	Exposure           *ExposureResult
+	ExposurePreview    *ExposureConfirm
+	ExposureReport     *ExposureOutcomeReport
+	ExposureRechecking bool
+	Scope              Scope
+	Query              string
+	Library            readmodel.Library
+	Reader             *Selection
+	Inspection         *Inspection
+	Load               *LoadView
 }
 
 func (m SkillReadModel) ActiveScope() Scope {
@@ -111,6 +116,8 @@ type App struct {
 	exposureVersion, publishedExposure uint64
 	codexReplaceMu                     sync.Mutex
 	codexWriteSeq                      atomic.Uint64
+	piReplaceMu                        sync.Mutex
+	piWriteSeq                         atomic.Uint64
 	nextPreview                        PreviewID
 	afterScan                          []func()
 }
@@ -157,19 +164,20 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 		}
 	}
 	hosts := hostprofile.Installed(locations)
-	return Scan{entries: result.Entries, InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
+	return Scan{home: locations.Home, entries: result.Entries, InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
 func (a *App) Rescan() {
 	m := a.model.Peek()
-	if m.Updates.Busy() || m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil {
+	if m.Updates.Busy() || m.Loading || len(m.PendingExposure) > 0 || m.Reader != nil || (m.ExposurePreview != nil && m.ExposurePreview.Saving) {
 		return
 	}
 	if m.Preview != nil && m.Preview.Result == nil {
 		m.Preview.discard()
 		m.Preview = nil
 	}
+	m.ExposurePreview = nil
 	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
 	a.model.Set(m)
 	a.refresh(a.registry.Load, func(next *Scan, view *CheckView) {
@@ -208,7 +216,7 @@ func (a *App) commitProject(change registry.Change) error {
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
 func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
 	read := func(ctx context.Context) (Scan, CheckView) {
-		next := a.scan(ctx, load)
+		next := a.scanForDisplay(ctx, load)
 		view := a.inspect(ctx, next)
 		if prepare != nil && ctx.Err() == nil {
 			prepare(&next, &view)

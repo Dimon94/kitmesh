@@ -39,7 +39,7 @@ repo://internal/app/surface.go 按本轮目录采集 HostProfile 读者、工作
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一可提交的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败指出未保存的动作，放弃后按盘面重读。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
 
-个人和项目技能行的「使用位置」打开 repo://cmd/kitmesh/surface.go。repo://internal/app/surface.go 只读重查，向同一 Signal 发布当前选择。repo://internal/readmodel/surface_detail.go 按物理目标分列入口、同名冲突与缺口。项目登记不代表配置已读回，磁盘和 Antigravity 请求均不证明新会话已加载。关闭后回原菜单。
+个人和项目技能行的「使用位置」打开 repo://cmd/kitmesh/surface.go。repo://internal/app/surface.go 只读重查，向同一 Signal 发布当前选择。repo://internal/readmodel/surface_detail.go 按物理目标分列入口、同名冲突与缺口。项目行和使用检查共享按工作区、物理目录和宿主核实的配置事实，分列登记或默认用法和实际配置。新会话加载仍由独立会话证据确认。关闭后回原菜单。项目核对与确认见 repo://internal/AGENTS.md「按 M06 场景定位档位、索引与用量入口」。
 
 repo://cmd/kitmesh/filters.go 在技能页顶栏提供来源、宿主和状态筛选。repo://cmd/kitmesh/sourcelist.go 保留「可更新」的来源组判定，只对组内展示行取交集。安装看扫描入口，档位按所选宿主判断，未指定宿主时按技能行的有效档位匹配。切换 MCP 保留选择，清除筛选只重置这三项。阅读和使用检查仍通过原行 ID 取得完整目录记录。
 

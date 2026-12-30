@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
@@ -72,7 +73,9 @@ func (a *App) InspectSurface(scope p.SurfaceScope) {
 
 // InspectSkill 在独立的只读扫描中定位原行。等待期间不发布上一次的路径或证据。
 func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
-	prev := a.model.Peek().Inspection
+	current := a.model.Peek()
+	prev := current.Inspection
+	baseUses := current.projectUses
 	pending := &Inspection{Row: row, Loading: true, Report: readmodel.SurfaceReport{Scope: scope}}
 	a.readInspection(pending, func() *Inspection {
 		m := a.scan(context.Background(), registry.New(a.locations).Load)
@@ -96,6 +99,9 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			Records: m.Records, Profiles: routes, Blocked: blocked, At: a.now(),
 			Support: map[p.Host]p.Support{}, Reach: map[p.CanonicalPath][]readmodel.SurfaceRoute{},
 			Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
+		}
+		if scope.Workspace != "" {
+			facts.ProjectUses = *a.readProjectUses(m, scope, nil)
 		}
 		for _, profile := range routes {
 			facts.Support[profile.Host] = hostprofile.Support(profile, scope)
@@ -154,11 +160,11 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			}
 		}
 		return next
-	})
+	}, baseUses)
 }
 
 // 每次请求用自己的等待对象。只合并当前请求的结果，保留读取期间发生的搜索等更新。
-func (a *App) readInspection(pending *Inspection, read func() *Inspection) {
+func (a *App) readInspection(pending *Inspection, read func() *Inspection, baseUses *readmodel.ProjectUses) {
 	m := a.model.Peek()
 	m.Inspection = pending
 	a.model.Set(m)
@@ -168,6 +174,18 @@ func (a *App) readInspection(pending *Inspection, read func() *Inspection) {
 			return
 		}
 		current.Inspection = result
+		if pending.Loading && result.facts.ProjectUses != nil && current.projectUses == baseUses {
+			uses := make(readmodel.ProjectUses)
+			if current.projectUses != nil {
+				maps.Copy(uses, *current.projectUses)
+			}
+			scope := result.Report.Scope
+			maps.DeleteFunc(uses, func(target projection.ProjectTarget, _ readmodel.ProjectUse) bool {
+				return target.Workspace == scope.Workspace && (scope.Host == "" || target.Host == scope.Host)
+			})
+			maps.Copy(uses, result.facts.ProjectUses)
+			current.projectUses = &uses
+		}
 		a.model.Set(current)
 	}
 	if a.post == nil {
@@ -254,7 +272,7 @@ func (a *App) ObserveAntigravity(path, runtime string) {
 			next.Antigravity = &request
 		}
 		return &next
-	})
+	}, nil)
 }
 
 func (a *App) CloseInspection() {

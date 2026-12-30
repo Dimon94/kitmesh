@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -61,4 +63,74 @@ func TestInspectionRename(t *testing.T) {
 	if d.Command != "/beta" || len(d.Entries) != 1 || d.Entries[0].Dir != row.Dir || len(d.Conflicts) != 1 || filepath.Base(string(d.Conflicts[0].Dir)) != "two" {
 		t.Fatalf("改名后重查应仍选 one，且仅与 two 冲突。命令 %q，入口 %v，冲突 %v", d.Command, d.Entries, d.Conflicts)
 	}
+}
+
+func TestProjectInspectionReadbackLateResult(t *testing.T) {
+	l := testkit.New(t)
+	aPath, bPath := filepath.Join(l.Home, "a"), filepath.Join(l.Home, "b")
+	a := Open(l)
+	for _, root := range []string{aPath, bPath} {
+		testkit.Write(t, filepath.Join(root, ".codex/skills/beta/SKILL.md"), "---\nname: beta\ndescription: 示例\n---\n")
+		if err := a.AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var row p.Row
+	for _, entry := range a.Model().Catalog.Unattributed {
+		if entry.Workspace == p.CanonicalPath(aPath) {
+			row = entry
+			break
+		}
+	}
+	if row.RowID == "" {
+		t.Fatal("未找到 A 的 beta")
+	}
+	scopeA := p.SurfaceScope{Workspace: row.Workspace, Host: p.Codex}
+	scopeB := p.SurfaceScope{Workspace: p.CanonicalPath(bPath), Host: p.Codex}
+	config := filepath.Join(l.Home, ".codex/config.toml")
+	testkit.Write(t, config, fmt.Sprintf("[[skills.config]]\npath = %q\nenabled = false\n", filepath.Join(string(row.Dir), "SKILL.md")))
+	posted := make(chan func(), 2)
+	a.post = func(fn func()) { posted <- fn }
+	next := func() func() {
+		t.Helper()
+		select {
+		case fn := <-posted:
+			return fn
+		case <-time.After(5 * time.Second):
+			t.Fatal("读回未到达投递点")
+			return nil
+		}
+	}
+
+	a.InspectSkill(row, scopeA)
+	late := next()
+	a.InspectSkill(row, scopeB)
+	if v := a.Model().Inspection; !v.Loading || v.Detail.Host.ProjectUse != nil {
+		t.Fatalf("切换工作区后仍有旧证据：%+v", v)
+	}
+	next()()
+	late()
+	if v := a.Model().Inspection; v.Report.Scope != scopeB || v.Detail.Host.ProjectUse != nil {
+		t.Fatalf("同名项目入口借用了 A 的状态：%+v", v.Detail)
+	}
+	if u, _ := a.Model().ProjectUse(scopeA.Workspace, row.Dir, p.Codex); u.Level != p.Direct {
+		t.Fatalf("迟到读回修改了 A 行：%+v", u)
+	}
+
+	a.InspectSkill(row, scopeA)
+	next()()
+	assertShared := func(want p.ExposureLevel, reason string) {
+		t.Helper()
+		m := a.Model()
+		u, ok := m.ProjectUse(scopeA.Workspace, row.Dir, p.Codex)
+		got := m.Inspection.Detail.Host.ProjectUse
+		if !ok || got == nil || *got != u || u.Level != want || u.Gap.Reason != reason {
+			t.Fatalf("项目行和使用检查的事实不一致：%+v %+v", u, got)
+		}
+	}
+	assertShared(p.Disabled, "")
+	testkit.Write(t, config, "[破损")
+	a.InspectSkill(row, scopeA)
+	next()()
+	assertShared(p.Unselected, "项目配置不可解析")
 }

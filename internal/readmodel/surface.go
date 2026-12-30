@@ -17,19 +17,20 @@ var _ p.Surface[SurfaceFacts, SurfaceReport] = Surface
 
 // SurfaceFacts 是一次只读核对取得的磁盘事实。Readbacks 按主张逐目标读回，Reach 按目录列出读者与候选。
 type SurfaceFacts struct {
-	Digests   map[p.CanonicalPath]string
-	Versions  map[p.Host]map[string]string
-	Records   p.Records
-	Profiles  []p.Profile
-	Blocked   []p.BlockedHost
-	Readbacks []p.Readback
-	Reach     map[p.CanonicalPath][]SurfaceRoute
-	Residue   map[p.CanonicalPath][]projection.HostResidue
-	Indexes   []p.IndexHealth
-	Issues    []p.Issue
-	Support   map[p.Host]p.Support
-	Command   p.NativeCommand
-	At        time.Time
+	Digests     map[p.CanonicalPath]string
+	Versions    map[p.Host]map[string]string
+	Records     p.Records
+	ProjectUses ProjectUses
+	Profiles    []p.Profile
+	Blocked     []p.BlockedHost
+	Readbacks   []p.Readback
+	Reach       map[p.CanonicalPath][]SurfaceRoute
+	Residue     map[p.CanonicalPath][]projection.HostResidue
+	Indexes     []p.IndexHealth
+	Issues      []p.Issue
+	Support     map[p.Host]p.Support
+	Command     p.NativeCommand
+	At          time.Time
 }
 
 // SurfaceReport 只读，不调和。缺证据的格子保持 Unknown。
@@ -73,13 +74,14 @@ type NameCollision struct {
 
 // SurfaceHost 分列期望档位、盘面读回与三维度会话证据。
 type SurfaceHost struct {
-	Host     p.Host
-	Expected p.ExposureLevel
-	Mode     p.IndexMode
-	Support  p.Support
-	Readback *p.Readback
-	Command  string
-	Cells    []SurfaceCell
+	Host       p.Host
+	Expected   p.ExposureLevel
+	Mode       p.IndexMode
+	Support    p.Support
+	Readback   *p.Readback
+	ProjectUse *ProjectUse
+	Command    string
+	Cells      []SurfaceCell
 }
 
 // SurfaceCell 的 Verdict 只来自匹配当前目标、档位和模式的独立会话。
@@ -183,6 +185,10 @@ func Surface(catalog p.Catalog, scope p.SurfaceScope, facts SurfaceFacts, sample
 				Mode: cmp.Or(p.IndexMode(facts.Records.IndexModes[profile.Host]), p.StaticIndex),
 			}
 			host.Support = facts.Support[profile.Host]
+			target := projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Workspace: path.Location.Workspace, Host: profile.Host}, Dir: path.Location.Dir}
+			if use, ok := facts.ProjectUses[target]; ok {
+				host.ProjectUse = &use
+			}
 			if facts.Command != nil && path.Name != "" {
 				host.Command = facts.Command(profile.Host, path.Name)
 			}

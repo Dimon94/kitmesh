@@ -27,7 +27,7 @@ type agentButton struct {
 	edit                editExposure
 	rows                []member
 	name, label, reason string
-	on, mixed           bool
+	on, mixed, unknown  bool
 	opacity             float32
 	toggle              func()
 }
@@ -37,6 +37,8 @@ type listRow struct {
 	edit                             editExposure
 	rows                             []member
 	key, title, detail, badge, level string
+	statusBadge, actionLabel         string
+	actionRun                        func()
 	menu                             []action
 	avatar                           *ui.Signal[*ui.Bitmap]
 	levels                           []levelChoice
@@ -82,7 +84,9 @@ func agentToggle(v agentButton, project bool, current func() agentButton) {
 		busy = v.edit.indicator(v.key).Get
 		announceStart(busy, "正在更改 "+v.label)
 	}
-	blocked := func() bool { return v.toggle == nil || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	blocked := func() bool {
+		return v.toggle == nil || current().unknown || busy() || v.edit != nil && v.edit.disabled(v.rows)
+	}
 	bg := pop()
 	border := tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255))
 	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).AccessDisabled(blocked).Busy(busy).DimDisabled(project).
@@ -101,9 +105,13 @@ func agentToggle(v agentButton, project bool, current func() agentButton) {
 				current().toggle()
 			}
 		})
-	} else if v.reason != "" {
-		b.Tooltip(v.reason)
 	}
+	b.Tooltip(func() string {
+		if current().unknown {
+			return "实际配置未知，请选择明确档位。"
+		}
+		return v.reason
+	})
 	b.Children(func() {
 		ui.Show(busy, func() { uimotion.SpinnerIcon(18, "正在更改 "+v.label) }, func() {
 			c := ui.Current()
@@ -188,6 +196,12 @@ func renderRow(v listRow) {
 		if v.update != nil {
 			v.update()
 		}
+		if v.statusBadge != "" {
+			ui.Text(v.statusBadge).Style(muted)
+		}
+		if v.actionLabel != "" && v.actionRun != nil {
+			ui.Button(v.actionLabel).Key("action:" + v.key).Style(s.Radius(7)).OnClick(v.actionRun)
+		}
 		if v.level != "" {
 			levelButton(v)
 		}
@@ -215,16 +229,21 @@ func renderRow(v listRow) {
 		}
 	})
 	if v.edit != nil && v.skillRow && len(v.rows) == 1 {
+		if v.project {
+			projectRowConfig(v.edit.a, v.rows[0])
+		}
 		v.edit.rowOutcomes(v.rows[0].Workspace, v.rows[0].Dir)
+		inlineTakeoverCard(v.edit.a, v.rows[0])
+		inlineSharedExposureCard(v.edit.a, v.edit, v.rows[0])
 	}
 }
 
 type member struct {
 	readmodel.Entry
-	id            p.SkillID
-	original      *p.Original
-	claims        map[p.Host]p.Claim
-	projectLevels map[p.Host]p.ExposureLevel
+	id          p.SkillID
+	original    *p.Original
+	claims      map[p.Host]p.Claim
+	projectUses map[p.Host]readmodel.ProjectUse
 }
 
 type group struct {
@@ -363,6 +382,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 	}
 	ui.DynamicOn(window.filter.Get, func(tab int) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
+			renderUnverifiedReportBanner(a)
 			// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
 			ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
 				sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
@@ -520,6 +540,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					header.skillRow = true
 					header.detail = g.all[0].Description
 					header.actions(a, g.all[0])
+					header.unmanagedAction(a, g.all[0], false)
 				}
 			}
 
@@ -574,6 +595,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description, skillRow: true}
 					v.actions(a, r)
 					v.bindControls([]member{r}, c.hosts, edit, false)
+					v.unmanagedAction(a, r, g.local)
 					if g.local {
 						v.level = ""
 						renderRow(v)

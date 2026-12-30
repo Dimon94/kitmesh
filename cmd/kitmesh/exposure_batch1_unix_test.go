@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -349,8 +350,8 @@ func TestBatch1S10WindowPiFourLevelsReopenAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(afterRecords.Claims) != len(beforePersonal.Claims) {
-		t.Fatalf("个人主张数量变化：before=%+v after=%+v", beforePersonal.Claims, afterRecords.Claims)
+	if !slices.Equal(afterRecords.Claims, beforePersonal.Claims) {
+		t.Fatalf("个人主张内容变化：before=%+v after=%+v", beforePersonal.Claims, afterRecords.Claims)
 	}
 	if got, err := os.ReadFile(codexCfgPath); err != nil || string(got) != codexCfgOriginal {
 		t.Fatalf("Codex 配置被改动：err=%v got=%q", err, string(got))

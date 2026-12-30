@@ -281,6 +281,216 @@ func TestBatch1S11CodexProjectConfigDriftAndRejection(t *testing.T) {
 	}
 }
 
+// S11 退修反例：预览阶段拒绝链接/目录 config.toml；确认前漂移全部拒写；
+// 同一配置排队两个独立 Codex 项目操作承接前批精确变化，中间真实外改拒写。
+func TestBatch1S11CodexDriftEdgesAndQueue(t *testing.T) {
+	for _, tc := range []string{"link-file", "dir-file", "missing-empty", "file-missing", "file-link", "file-dir", "multi"} {
+		t.Run(tc, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex")
+			root := filepath.Join(l.Home, "a")
+			cfg := filepath.Join(l.Home, ".codex", "config.toml")
+			var items []p.Selection
+			for _, name := range []string{"alpha", "beta"} {
+				dir := filepath.Join(root, ".agents", "skills", name)
+				testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
+				items = append(items, p.Selection{
+					Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+					Host:     p.Codex,
+					Level:    p.Disabled,
+				})
+			}
+			a := app.Open(l)
+			if err := a.AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, cfg+".other", "# other\n")
+			switch tc {
+			case "link-file":
+				if err := os.Symlink(cfg+".other", cfg); err != nil {
+					t.Fatal(err)
+				}
+			case "dir-file":
+				if err := os.Mkdir(cfg, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-empty":
+			default:
+				testkit.Write(t, cfg, "# old\n")
+			}
+
+			review, err := a.PreviewExposure(items)
+			if tc == "link-file" || tc == "dir-file" {
+				if err == nil || !strings.Contains(err.Error(), cfg) || !strings.Contains(err.Error(), "普通文件") {
+					t.Fatalf("%s 应在预览阶段拒绝并指明路径与恢复动作：err=%v", tc, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s 预览失败：%v", tc, err)
+			}
+
+			regBefore := batch1RegistryBytes(t, l)
+			if tc != "missing-empty" && tc != "multi" {
+				if err := os.Remove(cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc {
+			case "file-link":
+				if err := os.Symlink(cfg+".other", cfg); err != nil {
+					t.Fatal(err)
+				}
+			case "file-dir":
+				if err := os.Mkdir(cfg, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-empty":
+				testkit.Write(t, cfg, "")
+			case "file-missing", "multi":
+			default:
+				testkit.Write(t, cfg, "# new\n")
+			}
+
+			err = a.ConfirmExposure(review)
+			if tc == "multi" {
+				if err != nil || len(a.Model().Records.ProjectClaims) != 2 {
+					t.Fatalf("multi 应两项均成功：err=%v claims=%+v", err, a.Model().Records.ProjectClaims)
+				}
+				return
+			}
+			if err == nil || !bytes.Equal(regBefore, batch1RegistryBytes(t, l)) || len(a.Model().Records.ProjectClaims) != 0 {
+				data, _ := os.ReadFile(cfg)
+				t.Fatalf("%s 漂移应拒写且不改登记：err=%v claims=%d cfg=%q", tc, err, len(a.Model().Records.ProjectClaims), data)
+			}
+		})
+	}
+
+	t.Run("排队承接前批已验证变化", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		root := filepath.Join(l.Home, "a")
+		cfg := filepath.Join(l.Home, ".codex", "config.toml")
+		testkit.Write(t, cfg, "# init\n")
+		var items []p.Selection
+		for _, name := range []string{"alpha", "beta"} {
+			dir := filepath.Join(root, ".agents", "skills", name)
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
+			items = append(items, p.Selection{
+				Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+				Host:     p.Codex,
+				Level:    p.Disabled,
+			})
+		}
+		if err := app.Open(l).AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		posted := make(chan func(), 4)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		(<-posted)()
+
+		var reviews []app.ExposureReview
+		for _, item := range items {
+			r, err := a.PreviewExposure([]p.Selection{item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reviews = append(reviews, r)
+		}
+		for _, r := range reviews {
+			if err := a.ConfirmExposure(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(a.Model().PendingExposure) != 2 {
+			t.Fatalf("应排队 2 项：%+v", a.Model().PendingExposure)
+		}
+		for i := range reviews {
+			(<-posted)()
+			if res := a.Model().Exposure; res == nil || res.Err != nil {
+				t.Fatalf("第 %d 批排队执行失败：%+v", i+1, res)
+			}
+		}
+		data, err := os.ReadFile(cfg)
+		if err != nil || len(a.Model().Records.ProjectClaims) != 2 ||
+			!strings.Contains(string(data), "alpha/SKILL.md") ||
+			!strings.Contains(string(data), "beta/SKILL.md") ||
+			!strings.Contains(string(data), "# init") {
+			t.Fatalf("两项排队结果不符：err=%v claims=%+v cfg=%q", err, a.Model().Records.ProjectClaims, data)
+		}
+	})
+
+	t.Run("排队中间真实外改拒写", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		root := filepath.Join(l.Home, "a")
+		cfg := filepath.Join(l.Home, ".codex", "config.toml")
+		testkit.Write(t, cfg, "# init\n")
+		var items []p.Selection
+		for _, name := range []string{"alpha", "beta"} {
+			dir := filepath.Join(root, ".agents", "skills", name)
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
+			items = append(items, p.Selection{
+				Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+				Host:     p.Codex,
+				Level:    p.Disabled,
+			})
+		}
+		if err := app.Open(l).AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		posted := make(chan func(), 4)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		(<-posted)()
+
+		r1, err := a.PreviewExposure([]p.Selection{items[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2, err := a.PreviewExposure([]p.Selection{items[1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 第一批入队并等待其后台写入完成（尚未在主线程 publish，队列仍挂在 exposureTail）。
+		if err := a.ConfirmExposure(r1); err != nil {
+			t.Fatal(err)
+		}
+		publish1 := <-posted
+		afterFirst, err := os.ReadFile(cfg)
+		if err != nil || !strings.Contains(string(afterFirst), "alpha/SKILL.md") {
+			t.Fatalf("第一批未写入 alpha：err=%v cfg=%q", err, afterFirst)
+		}
+		// 在第二批执行前制造真实外部修改。
+		externalEdit := string(afterFirst) + "\n# external-between-batches\n"
+		testkit.Write(t, cfg, externalEdit)
+
+		// 第二批入队承接第一批已验证链，但核对磁盘时必须发现真实外改并拒写。
+		if err := a.ConfirmExposure(r2); err != nil {
+			t.Fatal(err)
+		}
+		publish1()
+		if res := a.Model().Exposure; res == nil || res.Err != nil {
+			t.Fatalf("第一批应成功：%+v", res)
+		}
+		(<-posted)()
+		if res := a.Model().Exposure; res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), cfg) {
+			t.Fatalf("第二批遇到中间真实外改应拒写并指明配置路径：%+v", res)
+		}
+		got, err := os.ReadFile(cfg)
+		if err != nil || string(got) != externalEdit || strings.Contains(string(got), "beta/SKILL.md") {
+			t.Fatalf("第二批拒写后不应覆盖外改或写入 beta：err=%v cfg=%q", err, got)
+		}
+		if len(a.Model().Records.ProjectClaims) != 1 {
+			t.Fatalf("第二批失败后应仅保留第一批项目例外：%+v", a.Model().Records.ProjectClaims)
+		}
+	})
+}
+
 func batch1UpdateFixture(t *testing.T, flagPath string) (testkit.Update, p.CanonicalPath, string) {
 	t.Helper()
 	x := testkit.NewUpdate(t)
@@ -456,9 +666,15 @@ func TestBatch1S21UpdateScopedRefreshAndM09ReadOnlyRecheck(t *testing.T) {
 		if got := strings.TrimSpace(testkit.Git(t, string(x.Second.Root), "rev-parse", "HEAD")); got != headSecondBefore {
 			t.Fatalf("失败检出 B 被改动：got=%s want=%s", got, headSecondBefore)
 		}
-		// 停用宿主 Pi 不得被分发入口。
-		if _, err := os.Stat(filepath.Join(x.Home, ".pi", "agent", "skills", "managed-a")); !os.IsNotExist(err) {
-			t.Fatalf("停用的 Pi 不应被分发入口：%v", err)
+		// 停用宿主 Pi 与未选宿主目录不得被分发任何文件。
+		for _, untouched := range []string{
+			filepath.Join(x.Home, ".pi", "agent", "skills"),
+			filepath.Join(x.Home, ".claude", "skills"),
+			filepath.Join(x.Home, ".gemini", "config", "skills"),
+		} {
+			if entries, err := os.ReadDir(untouched); err == nil && len(entries) > 0 {
+				t.Fatalf("未启用或停用宿主目录被分发入口：%s -> %+v", untouched, entries)
+			}
 		}
 		// 刷新后 A 与受管副本的索引描述均已更新。
 		afterCatalog, err := os.ReadFile(catalogPath)
@@ -470,17 +686,36 @@ func TestBatch1S21UpdateScopedRefreshAndM09ReadOnlyRecheck(t *testing.T) {
 		regBefore := batch1RegistryBytes(t, x.Locations)
 		a.InspectSurface(p.SurfaceScope{})
 		m := a.Model()
+		if m.CheckView.CheckBlocked != "" {
+			t.Fatalf("M09 检查不应受阻：%s", m.CheckView.CheckBlocked)
+		}
 		if m.ByRoot[rootA].Facts.Head != newTipA || m.ByRoot[rootA].State != p.UpToDate {
 			t.Fatalf("更新后 M09 资格事实未刷新：%+v", m.ByRoot[rootA])
+		}
+		for _, b := range m.Inspection.Report.Blocked {
+			if b.Host == p.Codex || b.Host == p.Pi {
+				t.Fatalf("已安装可写宿主 Codex/Pi 不应出现在 Blocked：%+v", m.Inspection.Report.Blocked)
+			}
 		}
 		dirA := filepath.Join(string(rootA), "managed-a")
 		piHost := surfaceHost(t, m.Inspection.Report, dirA, p.Pi)
 		codexHost := surfaceHost(t, m.Inspection.Report, dirA, p.Codex)
-		if piHost.Expected != p.Disabled || codexHost.Expected != p.Indexed {
-			t.Fatalf("M09 停用/启用事实不符：pi=%+v codex=%+v", piHost, codexHost)
+		if piHost.Expected != p.Disabled || !slices.ContainsFunc(m.Records.Claims, func(c p.Claim) bool {
+			return c.Host == p.Pi && c.Level == p.Disabled && c.PreviousLevel == p.ManualOnly
+		}) {
+			t.Fatalf("M09 停用事实不符：pi=%+v claims=%+v", piHost, m.Records.Claims)
 		}
-		if _, err := os.Stat(filepath.Join(x.Home, ".pi", "agent", "skills", "managed-a")); !os.IsNotExist(err) {
-			t.Fatalf("只读复核向停用宿主分发了入口：%v", err)
+		if codexHost.Expected != p.Indexed || codexHost.Readback == nil || codexHost.Readback.Entry != p.Verified || codexHost.Readback.Index != p.Verified {
+			t.Fatalf("M09 启用资格与读回不符：codex=%+v", codexHost)
+		}
+		for _, untouched := range []string{
+			filepath.Join(x.Home, ".pi", "agent", "skills"),
+			filepath.Join(x.Home, ".claude", "skills"),
+			filepath.Join(x.Home, ".gemini", "config", "skills"),
+		} {
+			if entries, err := os.ReadDir(untouched); err == nil && len(entries) > 0 {
+				t.Fatalf("只读复核向未启用/停用宿主分发了入口：%s -> %+v", untouched, entries)
+			}
 		}
 		if !bytes.Equal(regBefore, batch1RegistryBytes(t, x.Locations)) {
 			t.Fatal("M09 只读复核改写了登记")

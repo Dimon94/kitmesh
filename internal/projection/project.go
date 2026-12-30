@@ -32,6 +32,27 @@ const (
 	projectIndexes = "project-indexes"
 )
 
+// CodexConfigSnapshot 记录预览时 Codex 项目配置的原始状态，供确认前核对是否被外部改动。
+type CodexConfigSnapshot struct {
+	Path    string
+	Existed bool
+	Data    []byte
+}
+
+func (s CodexConfigSnapshot) Equal(other CodexConfigSnapshot) bool {
+	return s.Path == other.Path && s.Existed == other.Existed && bytes.Equal(s.Data, other.Data)
+}
+
+// ReadCodexConfig 按与写入相同的普通文件规则读取 Codex 配置，拒绝符号链接或目录。
+func (s *Projection) ReadCodexConfig() (CodexConfigSnapshot, error) {
+	path := s.codexPath()
+	data, existed, err := readOptional(path)
+	if err != nil {
+		return CodexConfigSnapshot{}, err
+	}
+	return CodexConfigSnapshot{Path: path, Existed: existed, Data: data}, nil
+}
+
 // ApplyProject 按已核准的项目档位调和本机宿主设置（ADR 0014），只写用户目录和应用支持目录，不写项目目录。
 //
 // approved.Scope.Workspace 是项目工作区，Scope.Host 取 Pi 或 Codex，Operation 为 ProjectLevel。
@@ -40,6 +61,13 @@ const (
 // 工作区为空、任一目标不是该工作区供该宿主读取的实际项目入口，或不在 hostprofile.Support 内时，整批拒绝且零写入。写入后逐目标从磁盘重新读回。
 // 调用方只在全部读回无 Issues 时经 registry.SetProjectExposure 与 Commit 保存。
 func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Readback {
+	out, _ := s.ApplyProjectChecked(approved, current, nil)
+	return out
+}
+
+// ApplyProjectChecked 与 ApplyProject 相同，但当 expectedCodex 非空时先核对 Codex 配置未被外部改动，
+// 仅在写入与全部读回均验证通过后返回本次写入后的精确配置快照。
+func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, expectedCodex *CodexConfigSnapshot) ([]p.Readback, *CodexConfigSnapshot) {
 	host := approved.Scope.Host
 	// 按已确认工作区的实际项目入口核对每个目标：同一工作区、同一规范目录、该宿主读取。
 	// 空工作区匹配不到任何项目入口，因此不会落到个人能力表。
@@ -48,18 +76,18 @@ func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Read
 		if !slices.ContainsFunc(entries, func(e p.Entry) bool {
 			return e.Workspace == approved.Scope.Workspace && string(e.Dir) == t.Path && slices.Contains(e.Hosts, host)
 		}) {
-			return rejectAll(approved.Targets, fmt.Sprintf("%s 不在已确认项目 %q 中供 %s 读取。请重新扫描后从该项目设置重新选择。", t.Path, approved.Scope.Workspace, host))
+			return rejectAll(approved.Targets, fmt.Sprintf("%s 不在已确认项目 %q 中供 %s 读取。请重新扫描后从该项目设置重新选择。", t.Path, approved.Scope.Workspace, host)), nil
 		}
 	}
 	support := hostprofile.Support(p.Profile{Host: host}, approved.Scope)
 	for _, t := range approved.Targets {
 		if t.Claim.Host != host || !slices.Contains(support.Levels, t.Claim.Level) {
 			reason := cmp.Or(support.Limit, fmt.Sprintf("项目中的 %s 不支持该档位，可选 %s。请改选后重试。", host, levelNames(support.Levels)))
-			return rejectAll(approved.Targets, reason)
+			return rejectAll(approved.Targets, reason), nil
 		}
 	}
 	if len(approved.Targets) == 0 {
-		return nil
+		return nil, nil
 	}
 	desired := make(map[string]p.ExposureLevel)
 	for _, c := range current.ProjectClaims {
@@ -75,22 +103,30 @@ func (s *Projection) ApplyProject(approved p.Impact, current p.Records) []p.Read
 		}
 	}
 	var err error
+	var written *CodexConfigSnapshot
 	read := s.readCodex
 	if host == p.Pi {
 		err = s.applyPi(string(approved.Scope.Workspace), approved.Targets, desired)
 		read = s.readPi
 	} else {
-		err = s.applyCodex(approved.Targets, desired)
+		written, err = s.applyCodex(approved.Targets, desired, expectedCodex)
 	}
 	out := make([]p.Readback, 0, len(approved.Targets))
+	verified := err == nil
 	for _, t := range approved.Targets {
 		rb := read(t)
 		if err != nil {
 			rb.Issues = append(rb.Issues, issue(t.Path, err))
 		}
+		if len(rb.Issues) > 0 || rb.Entry != p.Verified {
+			verified = false
+		}
 		out = append(out, rb)
 	}
-	return out
+	if !verified {
+		written = nil
+	}
+	return out, written
 }
 
 func rejectAll(targets []p.InstallTarget, reason string) []p.Readback {
@@ -308,11 +344,14 @@ func (s *Projection) codexPath() string {
 	return filepath.Join(s.locations.Home, ".codex", "config.toml")
 }
 
-func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel) error {
+func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot) (*CodexConfigSnapshot, error) {
 	path := s.codexPath()
 	before, existed, err := readOptional(path)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
+		return nil, blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")
 	}
 	disabled := make(map[string]bool)
 	for dir := range desired {
@@ -326,12 +365,15 @@ func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.
 	}
 	after := mergeCodex(string(before), disabled, restore)
 	if strings.TrimSuffix(after, "\n") == strings.TrimSuffix(string(before), "\n") {
-		return nil
+		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, nil
 	}
 	if err := codexBackupOnce(path, before, existed); err != nil {
-		return err
+		return nil, err
 	}
-	return replaceFile(path, before, existed, []byte(after))
+	if err := replaceFile(path, before, existed, []byte(after)); err != nil {
+		return nil, err
+	}
+	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, nil
 }
 
 // codexBackupOnce 首次写入前保留单槽备份。原文件不存在时只留空标记，供恢复时删除整份配置。

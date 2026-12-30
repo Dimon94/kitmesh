@@ -1,42 +1,20 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
-type fileSnapshot struct {
-	path    string
-	existed bool
-	data    []byte
-}
-
-func snapshotFile(path string) (*fileSnapshot, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return &fileSnapshot{path: path}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return &fileSnapshot{path: path, existed: true, data: data}, nil
+type codexTransition struct {
+	from, to projection.CodexConfigSnapshot
 }
 
 // ExposureReview 按技能保留预览时的旧主张，供撤回时核对。
@@ -46,7 +24,7 @@ type ExposureReview struct {
 	MigrationPath string
 	version       uint64
 	exits         []p.ExitScope
-	codexConfig   *fileSnapshot
+	codexConfig   *projection.CodexConfigSnapshot
 }
 
 // PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
@@ -66,12 +44,11 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
 		}
 		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
-			cfgPath := filepath.Join(a.locations.Home, ".codex", "config.toml")
-			snap, err := snapshotFile(cfgPath)
+			snap, err := a.projector().ReadCodexConfig()
 			if err != nil {
-				return ExposureReview{}, fmt.Errorf("%s 无法读取：%w", cfgPath, err)
+				return ExposureReview{}, err
 			}
-			review.codexConfig = snap
+			review.codexConfig = &snap
 		}
 		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
 			review.MigrationPath = a.registry.MigrationPath(v)
@@ -122,9 +99,10 @@ func (r *ExposureReview) Includes(id p.SkillID, dir p.CanonicalPath, project boo
 }
 
 type exposureBatch struct {
-	done    chan struct{}
-	records p.Records
-	blocked error
+	done       chan struct{}
+	records    p.Records
+	blocked    error
+	codexChain []codexTransition
 }
 
 func (a *App) ConfirmExposure(review ExposureReview) error {
@@ -151,14 +129,20 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 		defer close(batch.done)
 		records := m.Records
 		var err error
+		var chain []codexTransition
 		if previous != nil {
 			<-previous.done
-			// 共用宿主配置。上一批可能已写入但窗口尚未发布，须沿用该批的磁盘读回。
-			records, err = previous.records, previous.blocked
+			// 共用宿主配置。上一批可能已写入但窗口尚未发布，须沿用该批的磁盘读回与已验证配置变更链。
+			records, err, chain = previous.records, previous.blocked, previous.codexChain
 		}
+		batch.codexChain = chain
 		if err == nil {
 			if review.Operation == p.ProjectLevel {
-				err = a.applyProject(review.Impact, records, review.codexConfig)
+				var nextChain []codexTransition
+				nextChain, err = a.applyProject(review.Impact, records, review.codexConfig, chain)
+				if err == nil {
+					batch.codexChain = nextChain
+				}
 			} else {
 				err = a.writeExposure(review)
 			}
@@ -224,7 +208,7 @@ func (a *App) applyExposure(review ExposureReview) error {
 }
 
 // ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。
-func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *fileSnapshot) error {
+func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projection.CodexConfigSnapshot, chain []codexTransition) ([]codexTransition, error) {
 	projector := a.projector()
 	grouped := map[p.Host][]p.InstallTarget{}
 	for _, t := range impact.Targets {
@@ -232,23 +216,28 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *fileSn
 		grouped[h] = append(grouped[h], t)
 	}
 	var claims []p.ProjectClaim
+	var transition *codexTransition
 	for _, h := range slices.Sorted(maps.Keys(grouped)) {
-		if h == p.Codex && codexSnap != nil {
-			now, err := snapshotFile(codexSnap.path)
-			if err != nil {
-				return projectFailure(claims, err)
-			}
-			if now == nil || now.existed != codexSnap.existed || !bytes.Equal(now.data, codexSnap.data) {
-				return projectFailure(claims, fmt.Errorf("%s 在预览后已变化，未覆盖。请核对当前内容后重新确认。", codexSnap.path))
-			}
-		}
 		impact.Scope.Host, impact.Targets = h, grouped[h]
-		results := projector.ApplyProject(impact, records)
+		var expected *projection.CodexConfigSnapshot
+		if h == p.Codex && codexSnap != nil {
+			cur := *codexSnap
+			for _, step := range chain {
+				if cur.Equal(step.from) {
+					cur = step.to
+				}
+			}
+			expected = &cur
+		}
+		results, written := projector.ApplyProjectChecked(impact, records, expected)
 		if err := exposureErrors(results); err != nil {
-			return projectFailure(claims, err)
+			return nil, projectFailure(claims, err)
 		}
 		if len(results) != len(impact.Targets) {
-			return projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
+			return nil, projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
+		}
+		if h == p.Codex && expected != nil && written != nil {
+			transition = &codexTransition{from: *expected, to: *written}
 		}
 		for _, result := range results {
 			t := result.Target
@@ -257,9 +246,13 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *fileSn
 	}
 	_, err := a.registry.Commit(registry.SetProjectExposure(claims))
 	if err != nil {
-		return projectFailure(claims, err)
+		return nil, projectFailure(claims, err)
 	}
-	return nil
+	nextChain := slices.Clone(chain)
+	if transition != nil {
+		nextChain = append(nextChain, *transition)
+	}
+	return nextChain, nil
 }
 
 func projectFailure(applied []p.ProjectClaim, err error) error {

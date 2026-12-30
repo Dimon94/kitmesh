@@ -276,6 +276,7 @@ func (r *Registry) Reset(confirmed bool) (preservedPath string, err error) {
 
 const (
 	ExternallyModified    Reason = "externallyModified"
+	CurrentUnverified     Reason = "currentUnverified"
 	WriteFailed           Reason = "writeFailed"
 	DurabilityUnconfirmed Reason = "durabilityUnconfirmed"
 )
@@ -311,7 +312,7 @@ func ErrorDetails(err error) (reason, rawErr string) {
 
 func CommitStateUnknown(err error) bool {
 	var commit *CommitError
-	return errors.As(err, &commit) && (commit.Reason == DurabilityUnconfirmed || commit.Reason == ExternallyModified)
+	return errors.As(err, &commit) && (commit.Reason == DurabilityUnconfirmed || commit.Reason == ExternallyModified || commit.Reason == CurrentUnverified)
 }
 
 func (r *Registry) writeError(err error) error {
@@ -333,7 +334,7 @@ func (r *Registry) checkCurrent() error {
 	if r.restricted != nil {
 		info, err := os.Lstat(r.path)
 		if err != nil {
-			return fmt.Errorf("无法核实原登记 %s。请检查文件位置和权限后重新读取。%w", r.path, err)
+			return &CommitError{CurrentUnverified, errorDetail{fmt.Sprintf("无法核实原登记 %s。请检查文件位置和权限后重新读取。", r.path), err}}
 		}
 		if !os.SameFile(info, r.restricted) {
 			return r.externallyModified()
@@ -341,7 +342,7 @@ func (r *Registry) checkCurrent() error {
 	}
 	current, _, err := r.read()
 	if err != nil {
-		return r.invalidateWrite(errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err})
+		return r.invalidateWrite(&CommitError{CurrentUnverified, errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err}})
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
 		return r.invalidateWrite(r.externallyModified())

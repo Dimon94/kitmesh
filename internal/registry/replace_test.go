@@ -4,12 +4,51 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func TestRegistryReadFailureKeepsUnknownCauseUntilLoad(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("当前权限模型无法用文件模式触发读取拒绝")
+	}
+	l := testkit.New(t)
+	r := New(l)
+	if _, err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(l.Home, "project")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := discovery.ProjectRoot(l.Home, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(AddProject(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(r.path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(r.path, 0600) })
+	first := r.VerifyCurrent()
+	_, next := r.Commit(RemoveProject("/synthetic"))
+	if r.Ready() || !errors.Is(first, os.ErrPermission) || !errors.Is(next, first) ||
+		!CommitStateUnknown(first) || !CommitStateUnknown(next) {
+		t.Errorf("登记失效没有保留读取权限和未知状态：%v，%v", first, next)
+	}
+	if err := os.Chmod(r.path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Load(); err != nil || !r.Ready() || r.VerifyCurrent() != nil {
+		t.Fatalf("重新读取后登记写入依据未恢复：%v", err)
+	}
+}
 
 func TestDurabilityUnconfirmed(t *testing.T) {
 	l := testkit.New(t)
@@ -121,7 +160,7 @@ func TestCommitWriteFailureSeparatesPermissionGuidanceAndRawError(t *testing.T) 
 			r.replace = func(string, string) (bool, error) { return false, raw }
 			_, err = r.Commit(AddProject(root))
 			var commit *CommitError
-			if !errors.As(err, &commit) || commit.Reason != WriteFailed || !errors.Is(err, tc.cause) {
+			if !errors.As(err, &commit) || commit.Reason != WriteFailed || !errors.Is(err, tc.cause) || CommitStateUnknown(err) {
 				t.Fatalf("登记失败原因或错误链不符：%v", err)
 			}
 			reason, original := ErrorDetails(err)

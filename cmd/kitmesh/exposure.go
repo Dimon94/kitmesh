@@ -37,6 +37,7 @@ type targetOutcome struct {
 	err               string
 	outcome           *app.ExposureTargetOutcome
 	exitFailed        *[]app.ExitItem
+	exitSummary       string
 	claimSaved        bool
 	registryUnknown   bool
 	compact           bool
@@ -386,7 +387,13 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 				}
 				ui.Row().Style(line, s.Padding(6, 9, 6, left), s.Gap(8)).Children(func() {
 					exitBadge(badge, redFg, redBg, redBd)
-					ui.Text(o.name+" · "+hostNames([]p.Host{o.host})).Role(ui.RoleAlert).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0))
+					subject := o.name
+					if o.host != "" {
+						subject += " · " + hostNames([]p.Host{o.host})
+					} else if o.exitFailed != nil && len(*o.exitFailed) > 0 {
+						subject += " · " + exitItemTitle((*o.exitFailed)[0])
+					}
+					ui.Text(subject).Role(ui.RoleAlert).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0))
 					ui.Text("详情见上方结果栏").Style(muted)
 				})
 				continue
@@ -400,7 +407,11 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 					for idx, item := range *o.exitFailed {
 						it := item
 						itemCopyKey := fmt.Sprintf("%s:exit:%d", copyKey, idx)
-						renderFailureCard(failureCardFromExitItem(it, itemCopyKey, inspectFn))
+						var itemInspect func()
+						if it.Host != "" {
+							itemInspect = inspectFn
+						}
+						renderFailureCard(failureCardFromExitItem(it, itemCopyKey, itemInspect))
 					}
 					return
 				}
@@ -419,6 +430,15 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 					copyKey:     copyKey,
 					inspect:     inspectFn,
 				})
+			})
+			continue
+		}
+		if o.exitSummary != "" {
+			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+				ui.Text(o.exitSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
+				if o.host != "" {
+					inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+				}
 			})
 			continue
 		}
@@ -820,62 +840,23 @@ func exposureDialog(a *app.App) editExposure {
 		if report.Exit != nil {
 			d := report.Exit.Disclosure
 			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
-			type hostSummary struct {
-				host       p.Host
-				failed     []app.ExitItem
-				hasRemoved bool
+			clearHosts, entries := exitRowOutcomes(report, name)
+			clearSet := make(map[p.Host]bool, len(clearHosts))
+			for _, h := range clearHosts {
+				clearSet[h] = true
 			}
-			var order []p.Host
-			byHost := map[p.Host]*hostSummary{}
-			for _, item := range report.Exit.Items {
-				if item.Host == "" {
-					continue
+			next := slices.DeleteFunc(slices.Clone(e.outcomes.Peek()), func(old targetOutcome) bool {
+				if old.workspace != "" {
+					return false
 				}
-				hs := byHost[item.Host]
-				if hs == nil {
-					hs = &hostSummary{host: item.Host}
-					byHost[item.Host] = hs
-					order = append(order, item.Host)
+				sameSkill := old.id == d.ID || (d.Original != "" && old.dir == d.Original)
+				if !sameSkill {
+					return false
 				}
-				switch item.Status {
-				case app.ExitFailed:
-					hs.failed = append(hs.failed, item)
-				case app.ExitRemoved:
-					hs.hasRemoved = true
-				}
-			}
-			entries := make([]targetOutcome, 0, len(order))
-			for _, h := range order {
-				hs := byHost[h]
-				if len(hs.failed) > 0 {
-					failedCopy := slices.Clone(hs.failed)
-					entries = append(entries, targetOutcome{
-						exposureTarget: exposureTarget{
-							id:    d.ID,
-							dir:   d.Original,
-							host:  h,
-							level: p.Disabled,
-							name:  name,
-						},
-						origin:          report.Origin,
-						err:             cmp.Or(hs.failed[0].Reason, hs.failed[0].RawErr, "撤回失败"),
-						exitFailed:      &failedCopy,
-						registryUnknown: report.Exit.RegistryUnknown,
-					})
-				} else if hs.hasRemoved {
-					entries = append(entries, targetOutcome{
-						exposureTarget: exposureTarget{
-							id:    d.ID,
-							dir:   d.Original,
-							host:  h,
-							level: p.Disabled,
-							name:  name,
-						},
-						origin: report.Origin,
-					})
-				}
-			}
-			upsertOutcomes(entries)
+				return old.host == "" || clearSet[old.host]
+			})
+			next = append(next, entries...)
+			e.outcomes.Set(next)
 			return
 		}
 		entries := make([]targetOutcome, 0, len(report.Outcomes))

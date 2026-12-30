@@ -917,12 +917,18 @@ func TestBatch4Ba1bc46RealBackendRework(t *testing.T) {
 			}
 		}
 		clickAll(t, v, "复制未列项详情 1")
-		if v.Clipboard() != formatStructuredFailureCopy(items[0]) {
-			t.Fatalf("第一条复制不匹配：got=%q want=%q", v.Clipboard(), formatStructuredFailureCopy(items[0]))
+		clip1 := v.Clipboard()
+		for _, want := range []string{"登记已损坏，请修复文件后重新扫描。", regPath, "原文：jsontext: invalid character 'b' at start of value"} {
+			if !strings.Contains(clip1, want) {
+				t.Fatalf("第一条复制缺少 %q：clip=%q", want, clip1)
+			}
 		}
 		clickAll(t, v, "复制未列项详情 2")
-		if v.Clipboard() != formatStructuredFailureCopy(items[1]) {
-			t.Fatalf("第二条复制不匹配：got=%q want=%q", v.Clipboard(), formatStructuredFailureCopy(items[1]))
+		clip2 := v.Clipboard()
+		for _, want := range []string{"登记版本过高，请升级 KitMesh 后重新扫描。", regPath} {
+			if !strings.Contains(clip2, want) {
+				t.Fatalf("第二条复制缺少 %q：clip=%q", want, clip2)
+			}
 		}
 	})
 
@@ -1098,8 +1104,8 @@ func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
 		if got := strings.Count(joined, "permission denied"); got != 1 {
 			t.Fatalf("关闭全停结果后错误不应挂到已撤回宿主，permission denied 应只出现 1 次，实际=%d：%s", got, joined)
 		}
-		if !strings.Contains(joined, "alpha · Claude Code 已停用。") {
-			t.Fatalf("已撤回的 Claude Code 应显示已停用：%s", joined)
+		if !strings.Contains(joined, "alpha · Claude Code 专属入口已撤回，登记未保存，仍按原用法登记。") {
+			t.Fatalf("撤回阶段中断且登记未保存时，已撤回的 Claude Code 应说明专属入口已撤回且登记未保存：%s", joined)
 		}
 	})
 
@@ -1265,6 +1271,289 @@ func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
 		}
 		if !strings.Contains(joined, "批量调整未完全确认") || !strings.Contains(joined, "未完成") {
 			t.Fatalf("应提示未完全确认并展示 UnlistedErr：%s", joined)
+		}
+	})
+}
+
+func TestBatch4ReviewFR4ExitRowOutcomesMatrixAndRepros(t *testing.T) {
+	t.Run("表驱动_退出行内结果按事实优先级覆盖单停全停与解除中断", func(t *testing.T) {
+		orig := p.CanonicalPath("/tmp/kit/alpha")
+		id := p.SkillID{Source: "/tmp/kit", RelativeDir: "alpha"}
+		cases := []struct {
+			name            string
+			action          app.ExitAction
+			stage           app.ExitStage
+			regUnknown      bool
+			sharedReadable  bool
+			itemStatus      app.ExitStatus
+			wantErr         bool
+			wantSharedFlag  bool
+			wantSummarySub  string
+			forbidDisabled  bool
+		}{
+			// 单停
+			{"单停_失败_撤回阶段", app.ExitStopHost, app.ExitWithdraw, false, false, app.ExitFailed, true, false, "", true},
+			{"单停_未执行_撤回阶段", app.ExitStopHost, app.ExitWithdraw, false, false, app.ExitNotRun, false, false, "未执行。", true},
+			{"单停_已撤回_登记未保存", app.ExitStopHost, app.ExitCommit, false, false, app.ExitRemoved, false, false, "专属入口已撤回，登记未保存，仍按原用法登记。", true},
+			{"单停_已撤回_登记未知", app.ExitStopHost, app.ExitCommit, true, false, app.ExitRemoved, false, false, "专属入口已撤回，登记状态未知。", true},
+			{"单停_已撤回_登记已保存_共享可读", app.ExitStopHost, app.ExitComplete, false, true, app.ExitRemoved, false, true, "", true},
+			{"单停_已撤回_登记已保存_无共享", app.ExitStopHost, app.ExitComplete, false, false, app.ExitRemoved, false, false, "", false},
+			{"单停_原本缺失_登记已保存_无共享", app.ExitStopHost, app.ExitComplete, false, false, app.ExitMissing, false, false, "", false},
+			{"单停_仅共享保留_登记已保存_共享可读", app.ExitStopHost, app.ExitComplete, false, true, app.ExitPreserved, false, true, "", true},
+			{"单停_仅共享保留_登记未保存", app.ExitStopHost, app.ExitCommit, false, true, app.ExitPreserved, false, false, "共享入口已保留，登记未保存，仍按原用法登记。", true},
+			// 全停
+			{"全停_失败_读回阶段", app.ExitStopAll, app.ExitReadback, false, false, app.ExitFailed, true, false, "", true},
+			{"全停_未执行_撤回阶段", app.ExitStopAll, app.ExitWithdraw, false, true, app.ExitNotRun, false, false, "未执行。", true},
+			{"全停_原本缺失_登记未知", app.ExitStopAll, app.ExitCommit, true, false, app.ExitMissing, false, false, "入口原本已缺失，登记状态未知。", true},
+			{"全停_原本缺失_登记未保存", app.ExitStopAll, app.ExitCommit, false, false, app.ExitMissing, false, false, "入口原本已缺失，登记未保存，仍按原用法登记。", true},
+			{"全停_已撤回_读回中断但登记已保存_共享可读", app.ExitStopAll, app.ExitReadback, false, true, app.ExitRemoved, false, true, "", true},
+			{"全停_已撤回_读回中断但登记已保存_无共享", app.ExitStopAll, app.ExitReadback, false, false, app.ExitRemoved, false, false, "", false},
+			// 解除管理中断（不得写已停用）
+			{"解除中断_失败_撤回阶段", app.ExitRelease, app.ExitWithdraw, false, false, app.ExitFailed, true, false, "", true},
+			{"解除中断_未执行_撤回阶段", app.ExitRelease, app.ExitWithdraw, false, false, app.ExitNotRun, false, false, "未执行。", true},
+			{"解除中断_已撤回_登记未保存", app.ExitRelease, app.ExitCommit, false, false, app.ExitRemoved, false, false, "专属入口已撤回，登记未保存，仍按原用法登记。", true},
+			{"解除中断_已撤回_登记未知", app.ExitRelease, app.ExitCommit, true, false, app.ExitRemoved, false, false, "专属入口已撤回，登记状态未知。", true},
+			{"解除中断_已撤回_读回中断登记已保存_无共享", app.ExitRelease, app.ExitReadback, false, false, app.ExitRemoved, false, false, "专属入口已撤回。", true},
+			{"解除中断_已撤回_读回中断登记已保存_共享可读", app.ExitRelease, app.ExitReadback, false, true, app.ExitRemoved, false, false, "专属入口已撤回（共享入口仍可读）。", true},
+			{"解除中断_仅共享保留_读回中断登记已保存", app.ExitRelease, app.ExitReadback, false, true, app.ExitPreserved, false, false, "共享入口已保留（共享入口仍可读）。", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rep := &app.ExposureOutcomeReport{
+					Origin: "alpha:exit",
+					Outcomes: []app.ExposureTargetOutcome{
+						{Host: p.Codex, SharedReadable: tc.sharedReadable},
+					},
+					Exit: &app.ExitReport{
+						Disclosure:      app.ExitDisclosure{Action: tc.action, ID: id, Original: orig, Hosts: []p.Host{p.Codex}},
+						Stage:           tc.stage,
+						RegistryUnknown: tc.regUnknown,
+						Items: []app.ExitItem{
+							{Host: p.Codex, Kind: app.ExitEntry, Status: tc.itemStatus, Path: "/tmp/.codex/skills/alpha", Reason: "原因"},
+						},
+					},
+				}
+				clearHosts, entries := exitRowOutcomes(rep, "alpha")
+				if !slices.Contains(clearHosts, p.Codex) {
+					t.Fatalf("clearHosts 缺少 Codex：%v", clearHosts)
+				}
+				if len(entries) != 1 {
+					t.Fatalf("预期 1 条结果，实际=%d：%+v", len(entries), entries)
+				}
+				got := entries[0]
+				if (got.err != "") != tc.wantErr {
+					t.Fatalf("err 状态不符：got=%q wantErr=%v", got.err, tc.wantErr)
+				}
+				if got.sharedReadable != tc.wantSharedFlag {
+					t.Fatalf("sharedReadable 不符：got=%v want=%v", got.sharedReadable, tc.wantSharedFlag)
+				}
+				if tc.wantSummarySub != "" && !strings.Contains(got.exitSummary, tc.wantSummarySub) {
+					t.Fatalf("exitSummary 缺少 %q：got=%q", tc.wantSummarySub, got.exitSummary)
+				}
+				if tc.forbidDisabled && got.err == "" && !got.sharedReadable && got.exitSummary == "" {
+					t.Fatalf("该组合不得落入「已停用」分支：%+v", got)
+				}
+			})
+		}
+
+		// 验证无宿主登记失败在技能下只出现 1 次，且不干扰范围外宿主
+		repHostless := &app.ExposureOutcomeReport{
+			Origin: "alpha:stop-all",
+			Exit: &app.ExitReport{
+				Disclosure: app.ExitDisclosure{Action: app.ExitStopAll, ID: id, Original: orig, Hosts: []p.Host{p.Codex, p.Pi}},
+				Stage:      app.ExitCommit,
+				Items: []app.ExitItem{
+					{Host: p.Codex, Kind: app.ExitEntry, Status: app.ExitRemoved, Path: "/tmp/.codex/skills/alpha"},
+					{Host: p.Pi, Kind: app.ExitEntry, Status: app.ExitRemoved, Path: "/tmp/.pi/agent/skills/alpha"},
+					{Host: "", Kind: app.ExitRegistry, Status: app.ExitFailed, Path: "/tmp/registry.json", Reason: "无法保存登记。"},
+				},
+			},
+		}
+		clearHosts, entries := exitRowOutcomes(repHostless, "alpha")
+		if slices.Contains(clearHosts, p.Claude) {
+			t.Fatalf("范围外宿主 Claude 不应被清理：%v", clearHosts)
+		}
+		hostlessCount := 0
+		for _, entry := range entries {
+			if entry.host == "" && entry.err != "" {
+				hostlessCount++
+			}
+		}
+		if hostlessCount != 1 {
+			t.Fatalf("无宿主登记失败应只出现 1 次，实际=%d：%+v", hostlessCount, entries)
+		}
+	})
+
+	t.Run("FR1_TestRShared_共享入口仍可读时全停单停失败未执行解除均不显示已停用", func(t *testing.T) {
+		for _, mode := range []string{"all", "one", "fail", "notrun", "release"} {
+			t.Run(mode, func(t *testing.T) {
+				l := testkit.New(t)
+				testkit.SourceHosts(t, l, "codex", "pi")
+				alphaDir := filepath.Join(l.Home, "kit", "alpha")
+				a := installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Pi: p.Direct})
+
+				shared := filepath.Join(l.Home, ".agents", "skills", "alpha")
+				if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(alphaDir, shared); err != nil {
+					t.Fatal(err)
+				}
+				a.Rescan()
+
+				piEntryDir := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
+				state := newWindowState(a)
+				v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+				defer v.Close()
+				switch mode {
+				case "one":
+					clickAll(t, v, "alpha · Codex")
+				case "release":
+					clickAll(t, v, "更多 alpha", "解除管理")
+				default:
+					clickAll(t, v, "更多 alpha", "全部停用")
+				}
+				if mode == "fail" || mode == "release" || mode == "notrun" {
+					if mode == "notrun" {
+						piEntryDir = filepath.Join(l.Home, ".codex", "skills", "alpha", "agents")
+					}
+					if err := os.Chmod(piEntryDir, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(piEntryDir, 0o755) })
+				}
+				if mode == "release" {
+					clickAll(t, v, "确认解除管理")
+				} else {
+					clickAll(t, v, "确认停用")
+				}
+				if _, ok := v.Find("关闭"); ok {
+					if err := v.Focus("关闭"); err != nil {
+						t.Fatal(err)
+					}
+					v.Key(0, ui.KeyEnter)
+					v.Advance(time.Second)
+				}
+				joined := strings.Join(v.Texts(), " ")
+				if strings.Contains(joined, "Codex 已停用。") || strings.Contains(joined, "Pi 已停用。") {
+					t.Fatalf("mode=%s 共享入口仍可读时不得显示已停用：%s", mode, joined)
+				}
+			})
+		}
+	})
+
+	t.Run("FR2_TestRCommit_登记未保存关闭结果后不显示已停用且保留无宿主登记失败卡", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		regDir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "更多 alpha", "全部停用")
+		if err := os.Chmod(regDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(regDir, 0o755) })
+		clickAll(t, v, "确认停用")
+		_ = os.Chmod(regDir, 0o755)
+
+		if err := v.Focus("关闭"); err != nil {
+			t.Fatal(err)
+		}
+		v.Key(0, ui.KeyEnter)
+		v.Advance(time.Second)
+
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "已停用。") {
+			t.Fatalf("登记未保存时关闭结果后不得显示「已停用。」：%s", joined)
+		}
+		for _, want := range []string{"登记未保存，仍按原用法登记。", "管理记录"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("登记未保存时关闭结果后缺少 %q：%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("FR3_TestRStale_入口原本缺失时全停清掉旧改档结果并显示已停用", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 760)
+		defer v.Close()
+
+		clickAll(t, v, "alpha 档位 常驻自动", "仅手动", "确认更改")
+		if _, ok := v.Find("关闭"); ok {
+			clickAll(t, v, "关闭")
+		}
+		dir := filepath.Join(l.Home, ".codex", "skills", "alpha")
+		if err := os.Rename(dir, filepath.Join(l.Home, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		a.Rescan()
+		v.Advance(time.Second)
+		clickAll(t, v, "更多 alpha", "全部停用", "确认停用")
+
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "已改为仅手动") {
+			t.Fatalf("全停后不得残留旧结果「已改为仅手动」：%s", joined)
+		}
+		if !strings.Contains(joined, "alpha · Codex 已停用。") {
+			t.Fatalf("原本缺失且登记已保存应显示「alpha · Codex 已停用。」：%s", joined)
+		}
+	})
+
+	t.Run("FR4_TestRProjectRead_项目改档读不到登记时提示重新读取核对而非解除目录限制", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "pi")
+		proj := filepath.Join(l.Home, "Atlas")
+		skillDir := filepath.Join(proj, ".agents", "skills", "lint")
+		testkit.Write(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+
+		regDir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+		regPath := filepath.Join(regDir, "registry.json")
+		testkit.Write(t, regPath, `{"schemaVersion":2,"projectScanRoots":[{"canonicalPath":"`+proj+`","asFoundPath":"`+proj+`"}],"sourceMappings":{},"checkoutObservations":{},"visibilityClaims":[]}`)
+
+		a := app.Open(l)
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "lint 档位 常驻自动", "仅手动")
+		cfg := filepath.Join(l.Home, ".pi", "agent", "kitmesh-project-skills.json")
+		done := make(chan error, 1)
+		go func() {
+			end := time.Now().Add(time.Second)
+			for time.Now().Before(end) {
+				if _, err := os.Stat(cfg); err == nil {
+					done <- os.Chmod(regPath, 0)
+					return
+				}
+			}
+			done <- os.ErrNotExist
+		}()
+		clickAll(t, v, "确认更改")
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(regPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := v.Find("关闭"); ok {
+			clickAll(t, v, "关闭")
+		}
+		if _, ok := v.Find("修复后重新扫描"); ok {
+			clickAll(t, v, "修复后重新扫描")
+		}
+		joined := strings.Join(v.Texts(), " ")
+		if strings.Contains(joined, "解除记录目录限制") {
+			t.Fatalf("登记文件不可读（RegistryUnknown）时不得提示解除目录限制：%s", joined)
+		}
+		if !strings.Contains(joined, "请重新读取登记后核对当前设置") {
+			t.Fatalf("登记文件不可读时应提示重新读取核对：%s", joined)
 		}
 	})
 }

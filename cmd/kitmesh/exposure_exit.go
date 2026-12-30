@@ -809,3 +809,211 @@ func nonEmpty(parts ...string) []string {
 	}
 	return out
 }
+
+type exitRegistryState int
+
+const (
+	exitRegUnsaved exitRegistryState = iota
+	exitRegSaved
+	exitRegUnknown
+)
+
+func exitRegistryStatus(er *app.ExitReport) exitRegistryState {
+	if er == nil {
+		return exitRegUnsaved
+	}
+	if er.RegistryUnknown {
+		return exitRegUnknown
+	}
+	if er.Stage == app.ExitReadback || er.Stage == app.ExitComplete {
+		return exitRegSaved
+	}
+	return exitRegUnsaved
+}
+
+func exitEntryFactText(hasRemoved, hasMissing, hasPreserved bool) string {
+	switch {
+	case hasRemoved:
+		return "专属入口已撤回"
+	case hasMissing:
+		return "入口原本已缺失"
+	case hasPreserved:
+		return "共享入口已保留"
+	default:
+		return "入口未改动"
+	}
+}
+
+// exitRowOutcomes 仅按本次退出报告的事实，计算需清理旧结果的宿主范围与每个宿主的唯一行内结果。
+func exitRowOutcomes(report *app.ExposureOutcomeReport, name string) (clearHosts []p.Host, entries []targetOutcome) {
+	if report == nil || report.Exit == nil {
+		return nil, nil
+	}
+	er := report.Exit
+	d := er.Disclosure
+	regState := exitRegistryStatus(er)
+
+	sharedReadable := map[p.Host]bool{}
+	for _, o := range report.Outcomes {
+		if o.SharedReadable {
+			sharedReadable[o.Host] = true
+		}
+	}
+
+	type hostFacts struct {
+		inDisclosure bool
+		failed       []app.ExitItem
+		hasNotRun    bool
+		hasRemoved   bool
+		hasMissing   bool
+		hasPreserved bool
+	}
+	var allHosts []p.Host
+	byHost := map[p.Host]*hostFacts{}
+	ensureHost := func(h p.Host) *hostFacts {
+		hf := byHost[h]
+		if hf == nil {
+			hf = &hostFacts{}
+			byHost[h] = hf
+			allHosts = append(allHosts, h)
+		}
+		return hf
+	}
+	for _, h := range d.Hosts {
+		if h != "" {
+			ensureHost(h).inDisclosure = true
+		}
+	}
+	var hostlessFailed []app.ExitItem
+	for _, item := range er.Items {
+		if item.Host == "" {
+			if item.Status == app.ExitFailed {
+				hostlessFailed = append(hostlessFailed, item)
+			}
+			continue
+		}
+		hf := ensureHost(item.Host)
+		switch item.Status {
+		case app.ExitFailed:
+			hf.failed = append(hf.failed, item)
+		case app.ExitNotRun:
+			hf.hasNotRun = true
+		case app.ExitRemoved:
+			hf.hasRemoved = true
+		case app.ExitMissing:
+			hf.hasMissing = true
+		case app.ExitPreserved:
+			hf.hasPreserved = true
+		}
+	}
+
+	for _, h := range allHosts {
+		hf := byHost[h]
+		if !hf.inDisclosure && len(hf.failed) == 0 && !hf.hasNotRun && !hf.hasRemoved && !hf.hasMissing {
+			continue
+		}
+		clearHosts = append(clearHosts, h)
+		base := exposureTarget{
+			id:    d.ID,
+			dir:   d.Original,
+			host:  h,
+			level: p.Disabled,
+			name:  name,
+		}
+		prefix := name + " · " + hostNames([]p.Host{h})
+		fact := exitEntryFactText(hf.hasRemoved, hf.hasMissing, hf.hasPreserved)
+		switch {
+		case len(hf.failed) > 0:
+			failedCopy := slices.Clone(hf.failed)
+			errMsg := hf.failed[0].Reason
+			if errMsg == "" {
+				errMsg = hf.failed[0].RawErr
+			}
+			if errMsg == "" {
+				errMsg = "撤回失败"
+			}
+			entries = append(entries, targetOutcome{
+				exposureTarget:  base,
+				origin:          report.Origin,
+				err:             errMsg,
+				exitFailed:      &failedCopy,
+				registryUnknown: er.RegistryUnknown,
+			})
+		case hf.hasNotRun:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " 未执行。",
+			})
+		case regState == exitRegUnknown:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " " + fact + "，登记状态未知。",
+			})
+		case regState == exitRegUnsaved:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " " + fact + "，登记未保存，仍按原用法登记。",
+			})
+		case sharedReadable[h]:
+			if d.Action == app.ExitRelease {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "（共享入口仍可读）。",
+				})
+			} else {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					sharedReadable: true,
+				})
+			}
+		default:
+			if d.Action == app.ExitRelease {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "。",
+				})
+			} else if hf.hasRemoved || hf.hasMissing {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+				})
+			} else {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "。",
+				})
+			}
+		}
+	}
+
+	if len(hostlessFailed) > 0 {
+		failedCopy := slices.Clone(hostlessFailed)
+		errMsg := hostlessFailed[0].Reason
+		if errMsg == "" {
+			errMsg = hostlessFailed[0].RawErr
+		}
+		if errMsg == "" {
+			errMsg = "登记保存失败"
+		}
+		entries = append(entries, targetOutcome{
+			exposureTarget: exposureTarget{
+				id:    d.ID,
+				dir:   d.Original,
+				name:  name,
+				level: p.Disabled,
+			},
+			origin:          report.Origin,
+			err:             errMsg,
+			exitFailed:      &failedCopy,
+			registryUnknown: er.RegistryUnknown,
+		})
+	}
+	return clearHosts, entries
+}

@@ -296,7 +296,7 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 					if o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 						detail = claimSavedFailureDetail(o)
 					} else {
-						detail = strings.Join(outcomeErrorDetails(o), "；")
+						detail = joinDetailSections(outcomeErrorDetails(o)...)
 					}
 					ui.Row().Style(line, s.Wrap(true)).Children(func() {
 						ui.Text(o.Name+" · "+hostNames([]p.Host{o.Host})+"："+detail).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
@@ -304,7 +304,7 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 					})
 				}
 				for _, o := range preBlocked {
-					detail := strings.Join(outcomeErrorDetails(o), "；")
+					detail := joinDetailSections(outcomeErrorDetails(o)...)
 					ui.Row().Style(line, s.Wrap(true)).Children(func() {
 						ui.Text("需先处理（未改动）："+o.Name+" · "+hostNames([]p.Host{o.Host})+"："+detail).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
 						inspectResultButton(a, "inspect-batch-blocked:"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
@@ -773,8 +773,7 @@ func formatHostsAnd(hosts []p.Host) string {
 func joinSentences(parts ...string) string {
 	var out []string
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part != "" {
+		if strings.TrimSpace(part) != "" {
 			out = append(out, part)
 		}
 	}
@@ -916,7 +915,7 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 					}
 					var reasonParts []string
 					if len(sk.reasons) > 0 {
-						reasonParts = append(reasonParts, strings.Join(sk.reasons, "；"))
+						reasonParts = append(reasonParts, sk.reasons...)
 					}
 					reasonParts = append(reasonParts, fmt.Sprintf("%s 在 %s 上保持原样不覆盖，请先检查改动再单独处理。", sk.name, hostScope))
 					bodyParts = append(bodyParts, joinSentences(reasonParts...))
@@ -1062,6 +1061,9 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 			}
 			if c.Err == nil && !c.Stale && (c.ID != 0 || c.Saving) && summary.changeCount > 0 {
 				confirmLabel := fmt.Sprintf("确认批量调整（%s）", countLabel)
+				if len(summary.disableTargets) > 0 && len(summary.enableTargets) == 0 {
+					confirmLabel = fmt.Sprintf("确认停用（%s）", countLabel)
+				}
 				exitActionButton(confirmLabel, "confirm-batch", false, confirmDisabled, func() {
 					if confirmDisabled() {
 						return

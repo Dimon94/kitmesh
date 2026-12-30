@@ -52,7 +52,7 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 		case "single":
 			clickAll(t, v, "beta 档位 按需搜索", "常驻自动")
 			lockAndRestore()
-			clickAll(t, v, "确认更改")
+			clickAll(t, v, "确认更改", "关闭")
 		case "shared":
 			clickAll(t, v, "beta 档位 按需搜索", "常驻自动")
 			lockAndRestore()
@@ -69,42 +69,25 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 			t.Fatalf("unknown mode %q", mode)
 		}
 		_ = os.Chmod(policyDir, 0o755)
-		texts := v.Texts()
+		clickAll(t, v, "复制详情")
+		copied := v.Clipboard()
 		if mode == "batch" {
-			var bannerDetail string
-			for _, txt := range texts {
-				if strings.Contains(txt, "已登记、未生效") && strings.Contains(txt, "已完成：") {
-					bannerDetail = txt
-					break
-				}
-			}
 			clickAll(t, v, "关闭")
-			var rowDetail string
-			for _, txt := range v.Texts() {
-				if strings.Contains(txt, "已登记、未生效") && strings.Contains(txt, "已完成：") {
-					rowDetail = txt
-					break
-				}
-			}
-			if bannerDetail == "" || rowDetail != bannerDetail {
-				t.Fatalf("batch 关闭结果栏后技能行详情与结果栏不一致：\nbanner=%q\nrow=%q", bannerDetail, rowDetail)
+			clickAll(t, v, "复制详情")
+			rowCopied := v.Clipboard()
+			if copied == "" || rowCopied != copied {
+				t.Fatalf("batch 关闭结果栏后技能行复制详情与结果栏不一致：\nbanner=%q\nrow=%q", copied, rowCopied)
 			}
 		}
-		return texts
+		return append(v.Texts(), copied)
 	}
 
 	for _, mode := range []string{"single", "shared", "batch"} {
 		t.Run(mode, func(t *testing.T) {
 			texts := triggerPublishFail(t, mode)
-			var detail string
-			for _, txt := range texts {
-				if strings.Contains(txt, "已登记、未生效") && strings.Contains(txt, "已完成：") {
-					detail = txt
-					break
-				}
-			}
-			if detail == "" {
-				t.Fatalf("%s 未渲染含「已完成：」的失败详情：%v", mode, texts)
+			detail := texts[len(texts)-1]
+			if !strings.Contains(detail, "已登记、未生效") || !strings.Contains(detail, "已完成：") {
+				t.Fatalf("%s 未生成含「已完成：」的完整失败详情：%q", mode, detail)
 			}
 			t.Logf("%s full detail: %s", mode, detail)
 			for _, bad := range []string{"。；", "；；", "。。", "denied宿主实际读取档位未确认"} {
@@ -115,8 +98,8 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 			for _, want := range []string{
 				"宿主实际读取：未确认",
 				"（宿主实际读取档位未确认）",
-				"；已完成：",
-				"；未执行：",
+				"已完成：",
+				"未执行：",
 				"请核对权限后重新选择。",
 			} {
 				if !strings.Contains(detail, want) {
@@ -143,18 +126,13 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
-		clickAll(t, v, "确认更改")
+		clickAll(t, v, "确认更改", "关闭")
 		_ = os.Chmod(indexDir, 0o755)
 
-		var detail string
-		for _, txt := range v.Texts() {
-			if strings.Contains(txt, "未能更改档位") {
-				detail = txt
-				break
-			}
-		}
-		if detail == "" {
-			t.Fatalf("未渲染「未能更改档位」失败详情：%v", v.Texts())
+		clickAll(t, v, "复制详情")
+		detail := v.Clipboard()
+		if !strings.Contains(detail, "未完成") {
+			t.Fatalf("未渲染「未完成」失败详情：%q", detail)
 		}
 		for _, bad := range []string{"。；", "；；", "。。"} {
 			if strings.Contains(detail, bad) {

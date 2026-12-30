@@ -14,11 +14,11 @@ import (
 )
 
 var exitStatusOrder = []app.ExitStatus{
+	app.ExitFailed,
+	app.ExitNotRun,
 	app.ExitRemoved,
 	app.ExitPreserved,
 	app.ExitMissing,
-	app.ExitFailed,
-	app.ExitNotRun,
 }
 
 func exitSkillName(m app.SkillReadModel, id p.SkillID, original p.CanonicalPath, fallback string) string {
@@ -613,7 +613,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		}
 		hairline()
 
-		ui.ScrollView().Style(s.MaxHeight(330), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Gap(8)).Children(func() {
 			if rep.Rechecked {
 				for _, lineText := range rep.RecheckSummary {
 					readable(lineText)
@@ -646,18 +646,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			}
 
 			if er.MayRecreate || er.RemovalAuthorizationMayPersist {
-				riskTitle, riskBody := "", ""
-				switch {
-				case er.MayRecreate && er.RemovalAuthorizationMayPersist:
-					riskTitle = "请注意两项风险：旧登记可能重建入口，旧移除授权仍可能生效"
-					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口；旧移除授权尚未结束，仍可能触发移除。"
-				case er.MayRecreate:
-					riskTitle = "请注意风险：旧登记可能重建入口"
-					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口。"
-				case er.RemovalAuthorizationMayPersist:
-					riskTitle = "请注意风险：旧移除授权仍可能生效"
-					riskBody = "旧移除授权尚未结束，仍可能触发移除。"
-				}
+				riskTitle, riskBody := exitRiskCopy(er.Stage, er.MayRecreate, er.RemovalAuthorizationMayPersist)
 				exitCallout(riskTitle, riskBody, true)
 			}
 
@@ -693,6 +682,19 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 						ui.Text(fmt.Sprintf("%s（%d）", label, len(groupItems))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(stFg))
 						for _, entry := range groupItems {
 							item := entry.item
+							key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
+							if st == app.ExitFailed {
+								copyKey := fmt.Sprintf("copy-exit:%d:%s:%s", entry.idx, item.Host, item.Path)
+								var inspectFn func()
+								if item.Host != "" {
+									it := item
+									inspectFn = func() {
+										exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, it, name)
+									}
+								}
+								renderFailureCard(failureCardFromExitItem(item, copyKey, inspectFn))
+								continue
+							}
 							ui.Row().Style(line, s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
 								exitBadge(label, stFg, stBg, stBd)
 								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
@@ -706,7 +708,6 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 										ui.Text(item.Reason).Style(muted, s.BreakAll(true)).Selectable()
 									}
 								})
-								key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
 								exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
 							})
 						}
@@ -728,6 +729,32 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			}, a.RecheckExposure)
 		})
 	})
+}
+
+func exitRiskCopy(stage app.ExitStage, mayRecreate, removalAuth bool) (string, string) {
+	recreateReason := func() string {
+		switch stage {
+		case app.ExitWithdraw:
+			return "撤回阶段中断，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		case app.ExitCommit:
+			return "保存记录时中断，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		default:
+			return "核对阶段发现异常，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		}
+	}
+	switch {
+	case mayRecreate && removalAuth:
+		return "请注意两项风险：后续更新或再次改档可能重建入口，旧移除授权仍可能生效",
+			recreateReason() + "旧移除授权尚未结束，仍可能触发移除。"
+	case mayRecreate:
+		title := "旧登记尚未改写 · 后续更新或再次改档可能重建入口"
+		if stage == app.ExitCommit {
+			title = "保存中断 · 后续更新或再次改档可能重建入口"
+		}
+		return title, recreateReason()
+	default:
+		return "请注意风险：旧移除授权仍可能生效", "旧移除授权尚未结束，仍可能触发移除。"
+	}
 }
 
 func nonEmpty(parts ...string) []string {

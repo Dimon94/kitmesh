@@ -251,12 +251,13 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 		return state.batch != nil && state.batch.showingReport(a.Model().ExposureReport)
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
-			if state.batch == nil || !state.batch.showingReport(rep) {
+			if rep == nil || rep.Exit != nil || len(rep.Outcomes) == 0 {
 				return
 			}
 			blockedSet := state.batch.blockedForOrigin(rep.Origin)
 			skills := map[p.SkillID]bool{}
-			okCount, failCount := 0, 0
+			okCount, failCount, claimSavedCount := 0, 0, 0
+			hasPartialFiles := false
 			var failed, preBlocked []app.ExposureTargetOutcome
 			for _, o := range rep.Outcomes {
 				if blockedSet[batchTargetKey{id: o.ID, host: o.Host}] {
@@ -267,41 +268,82 @@ func batchOutcomeBanner(a *app.App, state *windowState) {
 				if o.Err != nil || len(o.Readback.Issues) > 0 {
 					failCount++
 					failed = append(failed, o)
+					if o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
+						claimSavedCount++
+					}
+					if len(o.Readback.EntryCompleted) > 0 {
+						hasPartialFiles = true
+					}
 				} else {
 					okCount++
 				}
 			}
 			execTotal := okCount + failCount
 			countLabel := batchCountText(len(skills), execTotal)
-			ui.Column().Style(card, s.Padding(12, 14), s.Gap(6), s.BreakAll(true)).Children(func() {
-				ui.Row().Style(line, s.Wrap(true)).Children(func() {
+			redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+			redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+			redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+			okFg := tone(s.Hex("#16794c"), s.Hex("#5fd39a"))
+			okBg := tone(s.Hex("#ecfdf3"), s.Hex("#152c21"))
+			okBd := tone(s.Hex("#9ce0bc"), s.Hex("#24573e"))
+			amberFg := tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))
+			amberBg := tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))
+			amberBd := tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d"))
+
+			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8)).Children(func() {
+				ui.Row().Style(line, s.Wrap(true), s.Gap(8)).Children(func() {
 					switch {
-					case failCount > 0 || (rep.Err != nil && len(preBlocked) == 0):
-						msg := fmt.Sprintf("批量调整部分完成（%s）：成功 %d 处，失败 %d 处。", countLabel, okCount, failCount)
-						if len(preBlocked) > 0 {
-							msg += fmt.Sprintf("另有 %d 处需先处理，未改动。", len(preBlocked))
+					case (failCount > 0 || (rep.Err != nil && len(preBlocked) == 0)) && okCount == 0:
+						ui.Text(fmt.Sprintf("批量调整未生效（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						exitBadge(fmt.Sprintf("成功 0 处 · 失败 %d 处", failCount), redFg, redBg, redBd)
+						switch {
+						case claimSavedCount > 0 && claimSavedCount == failCount:
+							exitBadge("登记已保存", amberFg, amberBg, amberBd)
+						case claimSavedCount > 0:
+							exitBadge(fmt.Sprintf("登记已保存 %d/%d 处", claimSavedCount, failCount), amberFg, amberBg, amberBd)
 						}
-						ui.Text(msg).Role(ui.RoleAlert).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
+					case failCount > 0:
+						ui.Text(fmt.Sprintf("批量调整部分完成（%s）", countLabel)).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						exitBadge(fmt.Sprintf("成功 %d 处", okCount), okFg, okBg, okBd)
+						exitBadge(fmt.Sprintf("失败 %d 处", failCount), redFg, redBg, redBd)
 					case len(preBlocked) > 0:
 						msg := fmt.Sprintf("批量调整已执行（%s）：成功 %d 处；另有 %d 处需先处理，未改动。", countLabel, okCount, len(preBlocked))
-						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1))
+						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 					default:
 						msg := fmt.Sprintf("批量调整已完成：%s 全部生效。", countLabel)
-						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1))
+						ui.Text(msg).Role(ui.RoleStatus).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 					}
+					ui.Box().Style(s.Grow(1))
 					ui.Button("关闭").Key("dismiss-batch-report").Style(s.Radius(7)).OnClick(func() { state.batch.dismissedReport.Set(rep) })
 				})
-				for _, o := range failed {
-					var detail string
-					if o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
-						detail = claimSavedFailureDetail(o)
+				if failCount > 0 {
+					var subParts []string
+					if okCount == 0 {
+						switch {
+						case claimSavedCount > 0 && hasPartialFiles:
+							subParts = append(subParts, "已保存目标档位登记，部分文件已更新但入口未能完成生效。")
+						case claimSavedCount > 0:
+							subParts = append(subParts, "已保存目标档位登记，但磁盘入口未能完成更新。")
+						case hasPartialFiles:
+							subParts = append(subParts, "部分文件已更新，但调整未能完成。")
+						default:
+							subParts = append(subParts, fmt.Sprintf("%d 处改动失败，请按各项提示分别处理后重新选择。", failCount))
+						}
 					} else {
-						detail = joinDetailSections(outcomeErrorDetails(o)...)
+						subParts = append(subParts, fmt.Sprintf("成功 %d 处，失败 %d 处；请按下方失败项提示处理后重新选择。", okCount, failCount))
 					}
-					ui.Row().Style(line, s.Wrap(true)).Children(func() {
-						ui.Text(o.Name+" · "+hostNames([]p.Host{o.Host})+"："+detail).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-						inspectResultButton(a, "inspect-batch-fail:"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
-					})
+					if len(preBlocked) > 0 {
+						subParts = append(subParts, fmt.Sprintf("另有 %d 处需先处理，未改动。", len(preBlocked)))
+					}
+					ui.Text(strings.Join(subParts, " ")).Style(s.FontSize(12), muted)
+				}
+				for i, o := range failed {
+					out := o
+					copyKey := fmt.Sprintf("copy-batch-fail:%d:%s:%s", i, out.Host, out.Dir)
+					inspectFn := func() {
+						inspectResultButton(a, "inspect-batch-fail:"+string(out.Host)+":"+string(out.Dir), out.ID, out.Dir, out.Workspace, out.Host, out.Name)
+					}
+					renderFailureCard(failureCardFromOutcome(out, copyKey, inspectFn))
 				}
 				for _, o := range preBlocked {
 					detail := joinDetailSections(outcomeErrorDetails(o)...)

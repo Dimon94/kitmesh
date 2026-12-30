@@ -337,7 +337,7 @@ exec %q -c %q "$@"
 	}
 
 	clickAll(t, v, "确认批量调整（2 个技能，2 处改动）")
-	if !has("批量调整部分完成（2 个技能，2 处改动）：成功 1 处，失败 1 处。") {
+	if !has("批量调整部分完成（2 个技能，2 处改动）") || !has("成功 1 处") || !has("失败 1 处") {
 		t.Fatalf("部分失败结果条应分列成功 1 处与失败 1 处，不能报成功：%v", v.Texts())
 	}
 	if !has(firstDir) {
@@ -587,7 +587,7 @@ func TestBatchS6ClaimSavedAndIndexWithdrawalUI(t *testing.T) {
 			t.Fatalf("应返回 ClaimSaved=true 且 Err!=nil：%+v", rep)
 		}
 		joined := strings.Join(v.Texts(), " ")
-		for _, want := range []string{"批量调整部分完成", "成功 0 处，失败 1 处", "已登记、未生效", "宿主实际读取：未确认", "入口 失败", betaEntryDir} {
+		for _, want := range []string{"批量调整未生效", "成功 0 处 · 失败 1 处", "已登记、未生效", "宿主实际读取：未确认", "入口 失败", betaEntryDir} {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("发布失败结果缺少 %q：%v", want, v.Texts())
 			}
@@ -681,8 +681,9 @@ func TestBatchS6ClaimSavedAndIndexWithdrawalUI(t *testing.T) {
 		for _, want := range []string{
 			"已登记、未生效",
 			"宿主实际读取：未确认",
-			"已完成：" + betaEntry,
-			"未执行：",
+			"已完成",
+			betaEntry,
+			"未执行",
 			filepath.Join(policyDir, "openai.yaml"),
 		} {
 			if !strings.Contains(failedTexts, want) {
@@ -898,7 +899,7 @@ func TestBatchS6ClaimSavedAndIndexWithdrawalUI(t *testing.T) {
 			t.Fatalf("撤回索引失败应为 ClaimSaved=false 且 Err!=nil：%+v", rep)
 		}
 		joined := strings.Join(v.Texts(), " ")
-		for _, want := range []string{"批量调整部分完成", "成功 0 处，失败 1 处"} {
+		for _, want := range []string{"批量调整未生效", "成功 0 处 · 失败 1 处"} {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("撤回索引失败缺少 %q：%v", want, v.Texts())
 			}

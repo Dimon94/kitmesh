@@ -34,6 +34,7 @@ type targetOutcome struct {
 	exposureTarget
 	origin            string
 	err               string
+	outcome           *app.ExposureTargetOutcome
 	claimSaved        bool
 	compact           bool
 	releaseSummary    string
@@ -357,25 +358,40 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		}
 		if o.err != "" {
 			if o.compact {
-				status := o.name + " · " + hostNames([]p.Host{o.host})
+				redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+				redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+				redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+				badge := "未完成"
 				if o.claimSaved {
-					status += " 已登记、未生效"
-				} else {
-					status += " 未完成"
+					badge = "已登记、未生效"
 				}
-				ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-					ui.Text(status).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.Basis(0), s.BreakAll(true))
-					ui.Text("详情见上方批量结果栏").Style(muted)
+				ui.Row().Style(line, s.Padding(6, 9, 6, left), s.Gap(8)).Children(func() {
+					exitBadge(badge, redFg, redBg, redBd)
+					ui.Text(o.name+" · "+hostNames([]p.Host{o.host})).Role(ui.RoleAlert).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0))
+					ui.Text("详情见上方结果栏").Style(muted)
 				})
 				continue
 			}
-			message := o.err
-			if o.workspace != "" {
-				message = "上次操作 · " + message
-			}
-			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(message).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+			inspectFn := func() {
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+			}
+			copyKey := "copy-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
+			ui.Column().Style(s.Padding(6, 9, 6, left)).Children(func() {
+				if o.outcome != nil {
+					renderFailureCard(failureCardFromOutcome(*o.outcome, copyKey, inspectFn))
+					return
+				}
+				subject := o.name + " · " + hostNames([]p.Host{o.host})
+				if o.workspace != "" {
+					subject = "上次操作 · " + subject
+				}
+				renderFailureCard(failureCardData{
+					statusLabel: "未完成",
+					subject:     subject,
+					reason:      o.err,
+					copyKey:     copyKey,
+					inspect:     inspectFn,
+				})
 			})
 			continue
 		}
@@ -778,7 +794,10 @@ func exposureDialog(a *app.App) editExposure {
 		for _, o := range report.Outcomes {
 			errMsg := ""
 			claimSavedErr := false
+			var outcomePtr *app.ExposureTargetOutcome
 			if o.Err != nil || len(o.Readback.Issues) > 0 {
+				copied := o
+				outcomePtr = &copied
 				if report.Exit == nil && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 					claimSavedErr = true
 					errMsg = o.Name + " · " + hostNames([]p.Host{o.Host}) + "：" + claimSavedFailureDetail(o)
@@ -797,6 +816,7 @@ func exposureDialog(a *app.App) editExposure {
 				},
 				origin:            report.Origin,
 				err:               errMsg,
+				outcome:           outcomePtr,
 				claimSaved:        claimSavedErr,
 				sharedReadable:    o.SharedReadable,
 				ruleApplied:       o.RuleApplied,

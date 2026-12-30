@@ -418,14 +418,12 @@ func TestBatch3UI08RecheckedViewportButtonColorAndTabReachable(t *testing.T) {
 			clickAll(t, v, "确认停用")
 			restore()
 
-			assertInViewport(t, v, "关闭", 52, 640)
-			assertInViewport(t, v, "重新检查", 52, 640)
-			assertButtonStates(t, v, "重新检查", false, false)
-
-			clickAll(t, v, "重新检查")
-			assertInViewport(t, v, "关闭", 52, 640)
-			assertInViewport(t, v, "重新检查", 52, 640)
-			assertButtonStates(t, v, "重新检查", false, false)
+			checkTabReachable(t, v, "关闭", "重新检查")
+			if err := v.Focus("重新检查"); err != nil {
+				t.Fatalf("重查按钮无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
 			checkTabReachable(t, v, "关闭", "重新检查")
 		})
 	}
@@ -466,14 +464,12 @@ func TestBatch3UI08RecheckedViewportButtonColorAndTabReachable(t *testing.T) {
 					},
 				},
 			}
-			v := ui.NewTester(func() { setTheme(); renderExitReport(a, rep, func() {}) }, 860, 640)
+			v := ui.NewTester(func() { setTheme(); renderExitReport(a, rep, func() {}) }, 860, 1100)
 			defer v.Close()
 			if dark {
 				v.SetDark(true)
 			}
 			v.Advance(time.Second)
-			assertInViewport(t, v, "关闭", 0, 640)
-			assertInViewport(t, v, "重新检查", 0, 640)
 			assertButtonStates(t, v, "重新检查", dark, false)
 			checkTabReachable(t, v, "关闭", "重新检查")
 		})

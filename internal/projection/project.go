@@ -103,15 +103,28 @@ func (s *Projection) ApplyProjectChecked(approved p.Impact, current p.Records, e
 		}
 	}
 	var err error
+	var drifted bool
 	var written *CodexConfigSnapshot
 	read := s.readCodex
 	if host == p.Pi {
 		err = s.applyPi(string(approved.Scope.Workspace), approved.Targets, desired)
 		read = s.readPi
 	} else {
-		written, err = s.applyCodex(approved.Targets, desired, expectedCodex)
+		written, drifted, err = s.applyCodex(approved.Targets, desired, expectedCodex)
 	}
 	out := make([]p.Readback, 0, len(approved.Targets))
+	if drifted {
+		for _, t := range approved.Targets {
+			out = append(out, p.Readback{
+				Target: t,
+				Entry:  p.VerificationFailed,
+				Index:  p.NotApplicable,
+				Rule:   p.NotApplicable,
+				Issues: []p.Issue{issue(t.Path, err)},
+			})
+		}
+		return out, nil
+	}
 	verified := err == nil
 	for _, t := range approved.Targets {
 		rb := read(t)
@@ -344,14 +357,14 @@ func (s *Projection) codexPath() string {
 	return filepath.Join(s.locations.Home, ".codex", "config.toml")
 }
 
-func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot) (*CodexConfigSnapshot, error) {
+func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.ExposureLevel, expected *CodexConfigSnapshot) (*CodexConfigSnapshot, bool, error) {
 	path := s.codexPath()
 	before, existed, err := readOptional(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
-		return nil, blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")
+		return nil, true, blocked(path, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")
 	}
 	disabled := make(map[string]bool)
 	for dir := range desired {
@@ -365,15 +378,15 @@ func (s *Projection) applyCodex(targets []p.InstallTarget, desired map[string]p.
 	}
 	after := mergeCodex(string(before), disabled, restore)
 	if strings.TrimSuffix(after, "\n") == strings.TrimSuffix(string(before), "\n") {
-		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, nil
+		return &CodexConfigSnapshot{Path: path, Existed: existed, Data: slices.Clone(before)}, false, nil
 	}
 	if err := codexBackupOnce(path, before, existed); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := replaceFile(path, before, existed, []byte(after)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, nil
+	return &CodexConfigSnapshot{Path: path, Existed: true, Data: []byte(after)}, false, nil
 }
 
 // codexBackupOnce 首次写入前保留单槽备份。原文件不存在时只留空标记，供恢复时删除整份配置。

@@ -443,8 +443,10 @@ func TestCodexConfigSnapshotAndCheckedApply(t *testing.T) {
 	testkit.Write(t, cfg, "# external\n")
 	disable := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled})
 	rbs, written := f.proj.ApplyProjectChecked(disable, p.Records{}, &snap)
-	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) == 0 || read(t, cfg) != "# external\n" {
-		t.Fatalf("外部改动应拒写且不返回快照：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
+	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) != 1 || rbs[0].Issues[0].Path != cfg ||
+		!strings.Contains(rbs[0].Issues[0].Reason, "重新确认") || strings.Contains(rbs[0].Issues[0].Reason, "请重新应用") ||
+		read(t, cfg) != "# external\n" {
+		t.Fatalf("外部改动应仅报漂移拒写且不返回快照：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
 	}
 
 	fresh, err := f.proj.ReadCodexConfig()

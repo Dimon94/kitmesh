@@ -14,6 +14,7 @@ import (
 )
 
 type codexTransition struct {
+	seq      uint64
 	from, to projection.CodexConfigSnapshot
 }
 
@@ -25,6 +26,7 @@ type ExposureReview struct {
 	version       uint64
 	exits         []p.ExitScope
 	codexConfig   *projection.CodexConfigSnapshot
+	codexAfterSeq uint64
 }
 
 // PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
@@ -44,11 +46,13 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
 		}
 		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
+			afterSeq := a.codexWriteSeq.Load()
 			snap, err := a.projector().ReadCodexConfig()
 			if err != nil {
 				return ExposureReview{}, err
 			}
 			review.codexConfig = &snap
+			review.codexAfterSeq = afterSeq
 		}
 		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
 			review.MigrationPath = a.registry.MigrationPath(v)
@@ -139,7 +143,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 		if err == nil {
 			if review.Operation == p.ProjectLevel {
 				var nextChain []codexTransition
-				nextChain, err = a.applyProject(review.Impact, records, review.codexConfig, chain)
+				nextChain, err = a.applyProject(review.Impact, records, review.codexConfig, review.codexAfterSeq, chain)
 				if err == nil {
 					batch.codexChain = nextChain
 				}
@@ -208,7 +212,7 @@ func (a *App) applyExposure(review ExposureReview) error {
 }
 
 // ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。
-func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projection.CodexConfigSnapshot, chain []codexTransition) ([]codexTransition, error) {
+func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projection.CodexConfigSnapshot, afterSeq uint64, chain []codexTransition) ([]codexTransition, error) {
 	projector := a.projector()
 	grouped := map[p.Host][]p.InstallTarget{}
 	for _, t := range impact.Targets {
@@ -223,7 +227,7 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 		if h == p.Codex && codexSnap != nil {
 			cur := *codexSnap
 			for _, step := range chain {
-				if cur.Equal(step.from) {
+				if step.seq > afterSeq && cur.Equal(step.from) {
 					cur = step.to
 				}
 			}
@@ -237,7 +241,8 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 			return nil, projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
 		}
 		if h == p.Codex && expected != nil && written != nil {
-			transition = &codexTransition{from: *expected, to: *written}
+			seq := a.codexWriteSeq.Add(1)
+			transition = &codexTransition{seq: seq, from: *expected, to: *written}
 		}
 		for _, result := range results {
 			t := result.Target

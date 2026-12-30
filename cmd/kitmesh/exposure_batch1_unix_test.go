@@ -415,11 +415,12 @@ func TestBatch1S11WindowCodexTwoLevelsAndConfigDrift(t *testing.T) {
 	testkit.Write(t, configPath, driftedConfig)
 	clickAll(t, v, "确认更改", "关闭")
 
-	if res := a.Model().Exposure; res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), configPath) {
-		t.Fatalf("配置漂移后应失败并提示路径：%+v", res)
+	if res := a.Model().Exposure; res == nil || res.Err == nil || strings.Count(res.Err.Error(), configPath) != 1 || strings.Contains(res.Err.Error(), "请重新应用") {
+		t.Fatalf("配置漂移后应仅报一次路径且无请重新应用：%+v", res)
 	}
-	if !strings.Contains(strings.Join(v.Texts(), " "), configPath) {
-		t.Fatalf("窗口未展示配置漂移错误路径：%v", v.Texts())
+	joinedTexts := strings.Join(v.Texts(), " ")
+	if !strings.Contains(joinedTexts, configPath) || strings.Contains(joinedTexts, "请重新应用") {
+		t.Fatalf("窗口漂移错误提示不符：%v", v.Texts())
 	}
 	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
 		t.Fatalf("漂移后不应覆盖配置：err=%v got=%q", err, string(got))

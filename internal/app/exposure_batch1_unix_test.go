@@ -229,8 +229,8 @@ func TestBatch1S11CodexProjectConfigDriftAndRejection(t *testing.T) {
 	driftedConfig := initialConfig + "\n[mcp_servers.added]\ncommand = \"added-mcp\"\n"
 	testkit.Write(t, configPath, driftedConfig)
 
-	if err := a.ConfirmExposure(review); err == nil || !strings.Contains(err.Error(), configPath) {
-		t.Fatalf("配置在预览后漂移，确认应拒绝并指出配置路径：err=%v", err)
+	if err := a.ConfirmExposure(review); err == nil || strings.Count(err.Error(), configPath) != 1 || strings.Contains(err.Error(), "请重新应用") {
+		t.Fatalf("配置在预览后漂移，确认应仅报一次路径且无请重新应用：err=%v", err)
 	}
 	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
 		t.Fatalf("配置漂移后不应覆盖外部修改：err=%v got=%q", err, string(got))
@@ -478,8 +478,8 @@ func TestBatch1S11CodexDriftEdgesAndQueue(t *testing.T) {
 			t.Fatalf("第一批应成功：%+v", res)
 		}
 		(<-posted)()
-		if res := a.Model().Exposure; res == nil || res.Err == nil || !strings.Contains(res.Err.Error(), cfg) {
-			t.Fatalf("第二批遇到中间真实外改应拒写并指明配置路径：%+v", res)
+		if res := a.Model().Exposure; res == nil || res.Err == nil || strings.Count(res.Err.Error(), cfg) != 1 || strings.Contains(res.Err.Error(), "请重新应用") {
+			t.Fatalf("第二批遇到中间真实外改应仅报一次路径且无请重新应用：%+v", res)
 		}
 		got, err := os.ReadFile(cfg)
 		if err != nil || string(got) != externalEdit || strings.Contains(string(got), "beta/SKILL.md") {
@@ -487,6 +487,68 @@ func TestBatch1S11CodexDriftEdgesAndQueue(t *testing.T) {
 		}
 		if len(a.Model().Records.ProjectClaims) != 1 {
 			t.Fatalf("第二批失败后应仅保留第一批项目例外：%+v", a.Model().Records.ProjectClaims)
+		}
+	})
+
+	t.Run("历史写入不能解释预览后外改", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		root := filepath.Join(l.Home, "a")
+		var items []p.Selection
+		for _, name := range []string{"alpha", "beta"} {
+			dir := filepath.Join(root, ".agents", "skills", name)
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
+			items = append(items, p.Selection{
+				Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+				Host:     p.Codex,
+				Level:    p.Disabled,
+			})
+		}
+		if err := app.Open(l).AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		posted := make(chan func(), 4)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		(<-posted)()
+
+		cfg := filepath.Join(l.Home, ".codex", "config.toml")
+		testkit.Write(t, cfg, "# init\n")
+		preview := func(i int) app.ExposureReview {
+			r, err := a.PreviewExposure([]p.Selection{items[i]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		if err := a.ConfirmExposure(preview(0)); err != nil {
+			t.Fatal(err)
+		}
+		pub := <-posted
+		first, err := os.ReadFile(cfg)
+		if err != nil || !bytes.Contains(first, []byte("alpha/SKILL.md")) {
+			t.Fatal(err)
+		}
+		// alpha 已写入但尚未在 UI 发布；外部先恢复初始配置，再预览 beta，外部又恢复为 alpha 写后字节。
+		testkit.Write(t, cfg, "# init\n")
+		r := preview(1)
+		testkit.Write(t, cfg, string(first))
+		if err := a.ConfirmExposure(r); err != nil {
+			t.Fatal(err)
+		}
+		pub()
+		if err := a.Model().Exposure.Err; err != nil {
+			t.Fatal(err)
+		}
+		(<-posted)()
+		got, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := a.Model().Exposure
+		if res == nil || res.Err == nil || strings.Count(res.Err.Error(), cfg) != 1 || strings.Contains(res.Err.Error(), "请重新应用") ||
+			!bytes.Equal(first, got) || len(a.Model().Records.ProjectClaims) != 1 {
+			t.Fatalf("历史写入被误用于解释预览后外改：err=%v claims=%d beta=%v", res, len(a.Model().Records.ProjectClaims), bytes.Contains(got, []byte("beta/SKILL.md")))
 		}
 	})
 }

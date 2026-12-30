@@ -415,3 +415,144 @@ func TestFollowup396Item3PureDisableBatchConfirmButton(t *testing.T) {
 		}
 	})
 }
+
+func TestFollowup396ReviewP3ErrorPreservationDedupAndPunctuation(t *testing.T) {
+	t.Run("多行错误保留首尾换行且退出界面复制一致", func(t *testing.T) {
+		raw := "\n \tdenied\t  \n"
+		c := &app.ExposureConfirm{Err: errors.New(raw), Exit: &app.ExitDisclosure{Action: app.ExitRelease}}
+		o := app.ExposureTargetOutcome{Err: c.Err}
+		for k, got := range map[string]string{
+			"single-batch": joinDetailSections(outcomeErrorDetails(o)...),
+			"shared":       strings.Join(confirmErrLines(c), "\n"),
+			"exit":         strings.Join(exitBlockedReasons(c), "\n"),
+		} {
+			if got != raw {
+				t.Errorf("%s 丢失首尾换行或空白：want %q got %q", k, raw, got)
+			}
+		}
+		a := app.Open(testkit.New(t))
+		v := ui.NewTester(func() { renderExitPreview(a, nil, c) }, 860, 640)
+		defer v.Close()
+		for _, text := range v.Texts() {
+			if strings.Contains(text, "denied") {
+				if err := v.Click(text); err != nil {
+					t.Fatal(err)
+				}
+				v.Key(ui.Cmd, ui.KeyA)
+				v.Key(ui.Cmd, ui.KeyC)
+				if v.Clipboard() != raw {
+					t.Errorf("退出界面显示或复制丢失首尾换行：text=%q clipboard=%q", text, v.Clipboard())
+				}
+				return
+			}
+		}
+		t.Fatalf("退出界面未找到错误文本：%v", v.Texts())
+	})
+
+	t.Run("精确去重不误删恢复提示与末尾空格不同的路径", func(t *testing.T) {
+		iss := p.Issue{Path: "/tmp/a", Reason: "拒绝"}
+		err := errors.New("/tmp/a：拒绝，下一步请恢复权限")
+		o := app.ExposureTargetOutcome{Err: err, Readback: p.Readback{Issues: []p.Issue{iss}}}
+		c := &app.ExposureConfirm{Err: err}
+		c.Impact.Skipped = []p.Skip{{Issue: iss}}
+		if details := outcomeErrorDetails(o); !strings.Contains(strings.Join(details, "\n"), "下一步请恢复权限") {
+			t.Errorf("outcomeErrorDetails 误删恢复提示：%q", details)
+		}
+		if lines := confirmErrLines(c); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "下一步请恢复权限") {
+			t.Errorf("confirmErrLines 误删恢复提示：%q", lines)
+		}
+		c.Err = nil
+		c.Exit = &app.ExitDisclosure{}
+		for _, path := range []string{"/tmp/a", "/tmp/a "} {
+			c.Exit.Items = append(c.Exit.Items, app.ExitItem{
+				Status: app.ExitFailed,
+				Kind:   app.ExitEntry,
+				Host:   p.Codex,
+				Path:   path,
+				Reason: "拒绝",
+			})
+		}
+		if rows := exitBlockedReasons(c); len(rows) != 2 {
+			t.Errorf("exitBlockedReasons 误合并末尾空格不同的路径：%q", rows)
+		}
+	})
+
+	t.Run("断句边界保留原文且不出现非法分号或新行开头分号", func(t *testing.T) {
+		cases := []struct {
+			reason string
+			forbid []string
+		}{
+			{"denied.", []string{"denied.；"}},
+			{"wait...", []string{"wait...；"}},
+			{"reason:", []string{"reason:；"}},
+			{"原因：", []string{"原因：；"}},
+			{"失败。", []string{"。；", "。。"}},
+			{"失败；", []string{"；；"}},
+			{"失败\n", []string{"\n；"}},
+			{"失败。\n", []string{"。；", "\n；"}},
+			{"失败；\t", []string{"\t；", "；；"}},
+		}
+		for _, tc := range cases {
+			o := app.ExposureTargetOutcome{
+				Name:       "beta",
+				Host:       p.Codex,
+				Level:      p.Direct,
+				ClaimSaved: true,
+				Readback: p.Readback{
+					Issues:       []p.Issue{{Path: "/tmp/demo", Reason: tc.reason}},
+					EntryPending: []string{"p"},
+				},
+			}
+			got := claimSavedFailureDetail(o)
+			if !strings.Contains(got, tc.reason) {
+				t.Errorf("reason=%q 原文被修改：%q", tc.reason, got)
+			}
+			if !strings.Contains(got, "未执行：p") {
+				t.Errorf("reason=%q 缺少未执行段：%q", tc.reason, got)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(got, bad) {
+					t.Errorf("reason=%q 断句边界出现 %q：%q", tc.reason, bad, got)
+				}
+			}
+		}
+	})
+
+	t.Run("路径含换行且登记目录不可写时不拆分路径也不重复错误副本", func(t *testing.T) {
+		l := testkit.New(t)
+		l.ConfigDir = filepath.Join(l.ConfigDir, "A\nB")
+		testkit.SourceHosts(t, l, "codex")
+		levels := map[p.Host]p.ExposureLevel{p.Codex: p.Direct}
+		installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", levels)
+		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", levels)
+
+		state := newWindowState(a)
+		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "批量调整", "Codex", "预览本次批量调整")
+		dir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		clickAll(t, v, "确认批量调整（2 个技能，2 处改动）")
+		_ = os.Chmod(dir, 0o755)
+
+		found := 0
+		for _, txt := range v.Texts() {
+			if strings.Contains(txt, "registry.json") {
+				found++
+				if !strings.Contains(txt, dir) {
+					t.Errorf("含换行的真实路径丢失：%q", txt)
+				}
+				if strings.Contains(txt, "A；B") {
+					t.Errorf("含换行的路径被按行拆分并出现重复副本：%q", txt)
+				}
+			}
+		}
+		if found == 0 {
+			t.Fatalf("未渲染 registry.json 失败详情：%v", v.Texts())
+		}
+	})
+}

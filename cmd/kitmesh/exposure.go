@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
@@ -58,12 +60,19 @@ func joinDetailSections(parts ...string) string {
 	for i, part := range out {
 		if i > 0 {
 			prev := out[i-1]
-			switch {
-			case strings.HasSuffix(prev, "。"), strings.HasSuffix(prev, "！"), strings.HasSuffix(prev, "？"):
-				b.WriteString(" ")
-			case strings.HasSuffix(prev, "；"):
-			default:
-				b.WriteString("；")
+			if !strings.HasSuffix(prev, "\n") && !strings.HasSuffix(prev, "\r") {
+				trimmed := strings.TrimRightFunc(prev, unicode.IsSpace)
+				lastRune, _ := utf8.DecodeLastRuneInString(trimmed)
+				hasTrailingSpace := len(trimmed) < len(prev)
+				switch lastRune {
+				case '。', '！', '？', '：', '…', '.', '!', '?', ';', ':':
+					if !hasTrailingSpace {
+						b.WriteString(" ")
+					}
+				case '；':
+				default:
+					b.WriteString("；")
+				}
 			}
 		}
 		b.WriteString(part)
@@ -71,36 +80,77 @@ func joinDetailSections(parts ...string) string {
 	return b.String()
 }
 
-func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
-	var details []string
-	seen := map[string]bool{}
-	add := func(text string) {
-		if strings.TrimSpace(text) == "" || seen[text] {
+// errorEntries 按 errors.Join 逐条展开错误原文，不按换行拆句也不裁剪首尾空白。
+func errorEntries(err error) []string {
+	if err == nil {
+		return nil
+	}
+	var out []string
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
 			return
 		}
-		seen[text] = true
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range multi.Unwrap() {
+				walk(sub)
+			}
+			return
+		}
+		msg := e.Error()
+		if strings.TrimSpace(msg) != "" {
+			out = append(out, msg)
+		}
+	}
+	walk(err)
+	return out
+}
+
+func addStructuredIssueCovered(covered map[string]bool, path, reason string) {
+	if path != "" && reason != "" {
+		covered[path+"："+reason] = true
+		covered[path+"　"+reason] = true
+		covered[path+": "+reason] = true
+		return
+	}
+	if reason != "" {
+		covered[reason] = true
+		covered["："+reason] = true
+		covered["　"+reason] = true
+		covered[": "+reason] = true
+		return
+	}
+	if path != "" {
+		covered[path] = true
+	}
+}
+
+func appendUniqueErrorEntries(dst []string, err error, covered map[string]bool) []string {
+	for _, msg := range errorEntries(err) {
+		if covered[msg] {
+			continue
+		}
+		covered[msg] = true
+		dst = append(dst, msg)
+	}
+	return dst
+}
+
+func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
+	var details []string
+	covered := map[string]bool{}
+	add := func(text string) {
+		if strings.TrimSpace(text) == "" || covered[text] {
+			return
+		}
+		covered[text] = true
 		details = append(details, text)
 	}
 	for _, iss := range o.Readback.Issues {
 		add(strings.Join(nonEmpty(iss.Path, iss.Reason), "："))
+		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
 	}
-	if o.Err != nil {
-		for _, line := range strings.Split(o.Err.Error(), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			dup := false
-			for _, iss := range o.Readback.Issues {
-				if iss.Reason != "" && strings.Contains(line, iss.Reason) && (iss.Path == "" || strings.Contains(line, iss.Path)) {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				add(line)
-			}
-		}
-	}
+	details = appendUniqueErrorEntries(details, o.Err, covered)
 	if len(details) == 0 {
 		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {
 			add("入口位置：" + o.Target.Path)

@@ -965,7 +965,7 @@ func TestBatchS6ClaimSavedAndIndexWithdrawalUI(t *testing.T) {
 				EntryCompleted: []string{"/tmp/synth/.codex/skills/beta/SKILL.md"},
 				EntryPending:   []string{"/tmp/synth/.codex/skills/beta/.kitmesh-managed.json"},
 			},
-			Err: errors.New(mismatchPath + "　" + issueReason + "\n" + nextStep),
+			Err: errors.Join(errors.New(mismatchPath+"　"+issueReason), errors.New(nextStep)),
 		}
 		detail := claimSavedFailureDetail(outcome)
 		for _, want := range []string{

@@ -279,7 +279,7 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 		if item.Status != app.ExitFailed {
 			continue
 		}
-		k := dedupKey{strings.TrimSpace(item.Path), strings.TrimSpace(item.Reason)}
+		k := dedupKey{item.Path, item.Reason}
 		if idx, exists := indexByKey[k]; exists {
 			if failed[idx].Host == "" && item.Host != "" {
 				failed[idx] = item
@@ -292,30 +292,14 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	reasons := make([]string, 0, len(failed)+1)
 	covered := map[string]bool{}
 	for _, item := range failed {
-		path := strings.TrimSpace(item.Path)
-		reason := strings.TrimSpace(item.Reason)
-		if path != "" && reason != "" {
-			covered[path+"："+reason] = true
-			covered[path+": "+reason] = true
-		}
-		if reason != "" {
-			covered[reason] = true
-		}
+		addStructuredIssueCovered(covered, item.Path, item.Reason)
 		detail := strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "：")
 		if strings.TrimSpace(detail) != "" {
+			covered[detail] = true
 			reasons = append(reasons, detail)
 		}
 	}
-	if c.Err != nil {
-		for _, raw := range strings.Split(c.Err.Error(), "\n") {
-			key := strings.TrimSpace(raw)
-			if key == "" || covered[key] {
-				continue
-			}
-			covered[key] = true
-			reasons = append(reasons, raw)
-		}
-	}
+	reasons = appendUniqueErrorEntries(reasons, c.Err, covered)
 	if len(reasons) == 0 {
 		reasons = append(reasons, "当前缺少可确认的退出凭据，已保留原有记录与入口。")
 	}

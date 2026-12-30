@@ -268,7 +268,10 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 POSIX 进程替身在查询期间改动索引")
 	}
-	for _, name := range []string{"不变", "删除链接", "改指链接", "修改数据行", "首条归属损坏", "后续归属损坏"} {
+	for _, name := range []string{
+		"不变", "删除链接", "改指链接", "修改数据行", "首条归属损坏", "后续归属损坏",
+		"删除归属标记", "换成另一技能的归属标记", "修改命中正文",
+	} {
 		t.Run(name, func(t *testing.T) {
 			l := testkit.New(t)
 			helper := filepath.Join(l.Home, "app", "skill-search")
@@ -285,6 +288,8 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 			data := filepath.Join(index, "index.json")
 			alpha := filepath.Join(filepath.Dir(index), "alpha", "SKILL.md")
 			beta := filepath.Join(filepath.Dir(index), "beta", "SKILL.md")
+			alphaMarker := filepath.Join(filepath.Dir(alpha), ".kitmesh-managed.json")
+			betaMarker := filepath.Join(filepath.Dir(beta), ".kitmesh-managed.json")
 			outcome, path, reason := p.IndexQueryMismatch, link, "索引产物缺失"
 			action := ""
 			switch name {
@@ -302,18 +307,29 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 				action = fmt.Sprintf("printf '%%s' '%s' > index.json", row)
 				path, reason = data, "索引数据"
 			case "首条归属损坏", "后续归属损坏":
-				matched := alpha
+				path, reason = alphaMarker, "归属"
 				if name == "后续归属损坏" {
-					matched = beta
+					path = betaMarker
 				}
-				path, reason = filepath.Join(filepath.Dir(matched), ".kitmesh-managed.json"), "归属"
 				action = fmt.Sprintf("printf '{}' > '%s'", path)
+			case "删除归属标记":
+				path, reason = alphaMarker, "归属"
+				action = fmt.Sprintf("/bin/rm '%s'", path)
+			case "换成另一技能的归属标记":
+				path, reason = alphaMarker, "归属"
+				action = fmt.Sprintf("/bin/cp '%s' '%s'", betaMarker, path)
+			case "修改命中正文":
+				path, reason = beta, "正文"
+				action = fmt.Sprintf("printf '查询期间改动正文\n' > '%s'", path)
 			}
 			scriptProbe(t, helper, fmt.Sprintf("set -e\n%s\nprintf '%%s\\n' '%s' '%s'", action, alpha, beta))
 			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
 			queryResult(t, r, outcome, path, reason)
 			if outcome != p.Verified && !strings.Contains(r.Next, "重新核对") {
 				t.Fatalf("查询后变化应提示重新核对：%+v", r)
+			}
+			if (path == alphaMarker || path == betaMarker) && !strings.Contains(r.Next, "恢复") {
+				t.Fatalf("命中技能归属异常应提示恢复：%+v", r)
 			}
 			if name == "删除链接" {
 				repeat := f.projector.VerifyIndexQuery(t.Context(), p.Claude)

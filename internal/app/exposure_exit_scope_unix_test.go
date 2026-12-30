@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -144,11 +147,14 @@ func TestBatch3ExitDriftInvalidatesBeforeWrites(t *testing.T) {
 }
 
 func TestBatch3ReleasePublishesEmptyUsageAfterReadback(t *testing.T) {
-	for _, damaged := range []bool{false, true} {
-		t.Run(fmt.Sprintf("damaged-history=%v", damaged), func(t *testing.T) {
+	for _, state := range []string{"健康", "损坏", "不可读"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "不可读" && os.Geteuid() == 0 {
+				t.Skip("root 不受文件读取权限限制")
+			}
 			l := testkit.New(t)
 			testkit.SourceHosts(t, l, "codex")
-			_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
 			a := app.Open(l)
 			history := loadreport.NewHistory(l)
 			load := func() []p.LoadSnapshot {
@@ -159,7 +165,45 @@ func TestBatch3ReleasePublishesEmptyUsageAfterReadback(t *testing.T) {
 				}
 				return rows
 			}
+			path := filepath.Join(support(l), "load-history.json")
 			before := load()
+			if len(before) != 1 || len(before[0].Skills) != 1 || before[0].Skills[0].Level != p.Indexed || before[0].IndexTokens == 0 {
+				t.Fatalf("全停前应有一条完整按需记录：%+v", before)
+			}
+			startup := func(name string, at time.Time) {
+				testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", name+".jsonl"),
+					fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", at.UTC().Format(time.RFC3339Nano)))
+			}
+			if state == "健康" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				before[0].At = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+				if err := history.Append(before); err != nil {
+					t.Fatal(err)
+				}
+				startup("before-stop", before[0].At.Add(time.Minute))
+			}
+			if state == "损坏" {
+				testkit.Write(t, path, "无法读取的历史")
+			}
+			oldBytes := readFile(t, path)
+			checkHistoryLimit := func() {
+				t.Helper()
+				if v := a.Model().Load; v == nil || v.Err == nil || v.Report.HasData() {
+					t.Fatalf("用法文件受限时应撤下报表并报告错误：%+v", v)
+				}
+				if state == "不可读" {
+					info, err := os.Stat(path)
+					if err != nil || info.Mode().Perm() != 0 {
+						t.Fatalf("停用或解除改变了用法文件的访问权限：%v %v", info, err)
+					}
+					chmodPath(t, path, 0600)
+				}
+				if !bytes.Equal(oldBytes, readFile(t, path)) {
+					t.Fatal("停用或解除时覆盖了受限历史")
+				}
+			}
 			confirm := func(action app.ExitAction) {
 				t.Helper()
 				c := a.PreviewExit("alpha", sk.ID, action, "")
@@ -169,27 +213,190 @@ func TestBatch3ReleasePublishesEmptyUsageAfterReadback(t *testing.T) {
 				if err := a.ConfirmExposurePlan(c.ID); err != nil {
 					t.Fatal(err)
 				}
+				r := a.Model().ExposureReport
+				if r == nil || r.Err != nil || r.Exit == nil || r.Exit.Stage != app.ExitComplete || r.Exit.Disclosure.Action != action {
+					t.Fatalf("本机退出结果没有照实报告：%+v", r)
+				}
+			}
+			if state == "不可读" {
+				chmodPath(t, path, 0)
+				t.Cleanup(func() { _ = os.Chmod(path, 0600) })
 			}
 			confirm(app.ExitStopAll)
-			afterStop := load()
-			if len(before) != len(afterStop) || len(afterStop[len(afterStop)-1].Skills) != 1 {
-				t.Fatal("全停改变了用法历史")
-			}
-			path := filepath.Join(support(l), "load-history.json")
-			if damaged {
-				testkit.Write(t, path, "无法读取的历史")
-			}
-			confirm(app.ExitRelease)
-			if damaged {
-				if got := string(readFile(t, path)); got != "无法读取的历史" || a.Model().Load.Err == nil {
-					t.Fatalf("解除覆盖了受限历史：%q", got)
+			if state != "健康" {
+				checkHistoryLimit()
+				if state == "不可读" {
+					chmodPath(t, path, 0)
 				}
+				confirm(app.ExitRelease)
+				checkHistoryLimit()
 				return
 			}
-			after := load()
-			if len(after) != len(before)+1 || len(after[len(after)-1].Skills) != 0 ||
-				!slices.Equal(before[0].Skills, after[0].Skills) || a.Model().Load == nil {
-				t.Fatalf("解除后未即时发布空用法：%+v", after)
+
+			afterStop := load()
+			if len(afterStop) != len(before)+1 || !reflect.DeepEqual(before, afterStop[:len(before)]) {
+				t.Fatalf("全停应保留每条旧记录并只追加一条：%+v", afterStop)
+			}
+			stopped := afterStop[len(afterStop)-1]
+			wantStopped := before[0].Skills[0]
+			wantStopped.Level = p.Disabled
+			health := projection.New(l, "").InspectIndex(p.Codex, p.StaticIndex)
+			if stopped.Host != p.Codex || !slices.Equal(stopped.Skills, []p.SkillUsage{wantStopped}) || stopped.IndexTokens != 0 ||
+				health.Rows != (p.Count{Known: true}) {
+				t.Fatalf("全停应保留停用技能，实际索引无技能行且用法不计索引开销：%+v，%+v", stopped, health)
+			}
+			stoppedBytes := readFile(t, path)
+			startup("after-stop", stopped.At.Add(time.Nanosecond))
+			a.RefreshLoadReport()
+			a = app.Open(l)
+			if !bytes.Equal(stoppedBytes, readFile(t, path)) {
+				t.Fatal("全停后重复刷新或重开改变了历史")
+			}
+			report := openedLoad(t, a)
+			actual := 0
+			for _, day := range report.Days {
+				actual += day.Actual
+			}
+			if len(report.Hosts) != 1 || report.Hosts[0].Startups != (p.Count{Known: true, Value: 2}) ||
+				report.Hosts[0].Actual != 0 || report.Hosts[0].Baseline != 0 ||
+				actual != before[0].IndexTokens || report.Baseline != before[0].Skills[0].Tokens {
+				t.Fatalf("两次启动应分别按旧按需档位和停用计算：%+v", report)
+			}
+
+			confirm(app.ExitRelease)
+			afterRelease := load()
+			if len(afterRelease) != len(afterStop)+1 || !reflect.DeepEqual(afterStop, afterRelease[:len(afterStop)]) || a.Model().Load == nil {
+				t.Fatalf("解除应保留全停前后的记录并立即新增一条用法：%+v", afterRelease)
+			}
+			empty := afterRelease[len(afterRelease)-1]
+			if empty.Host != p.Codex || len(empty.Skills) != 0 || empty.IndexTokens != 0 {
+				t.Fatalf("解除最后一项应写入真实空用法：%+v", empty)
+			}
+		})
+	}
+}
+
+func TestS26StopHostVerifiesWithdrawnArtifacts(t *testing.T) {
+	for _, host := range []p.Host{p.Claude, p.Codex, p.Pi, p.Antigravity} {
+		t.Run(string(host), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(host))
+			_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{host: p.Indexed})
+			a := app.Open(l)
+			hist := loadreport.NewHistory(l)
+			old, err := hist.Load()
+			if err != nil || len(old) != 1 || old[0].IndexTokens == 0 {
+				t.Fatalf("缺少宿主的旧按需快照：%+v %v", old, err)
+			}
+			plan := a.PreviewExit("alpha", sk.ID, app.ExitStopHost, host)
+			if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != 1 {
+				t.Fatalf("单停预览缺少宿主目标：%+v", plan)
+			}
+			target := plan.Impact.Targets[0]
+			rule := filepath.Join(l.Home, ".gemini", "GEMINI.md")
+			var oldRule []byte
+			if host == p.Antigravity {
+				oldRule = readFile(t, rule)
+			}
+			if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(target.Path); !os.IsNotExist(err) {
+				t.Fatalf("单停后入口仍在：%s %v", target.Path, err)
+			}
+			rows, err := hist.Load()
+			if err != nil || len(rows) != 2 || rows[1].Host != host || rows[1].IndexTokens != 0 ||
+				len(rows[1].Skills) != 1 || rows[1].Skills[0].Name != "alpha" || rows[1].Skills[0].Level != p.Disabled {
+				t.Fatalf("单停应立即核实为停用且保留技能：%+v %v", rows, err)
+			}
+
+			if host == p.Pi && os.Geteuid() == 0 {
+				return
+			}
+			stale := old[0]
+			stale.At = time.Now()
+			if err := hist.Append([]p.LoadSnapshot{stale}); err != nil {
+				t.Fatal(err)
+			}
+			historyPath := filepath.Join(support(l), "load-history.json")
+			before := readFile(t, historyPath)
+			switch host {
+			case p.Antigravity:
+				testkit.Write(t, rule, string(oldRule))
+			case p.Pi:
+				root := filepath.Dir(target.Path)
+				chmodPath(t, root, 0)
+				t.Cleanup(func() { _ = os.Chmod(root, 0755) })
+			default:
+				testkit.Write(t, filepath.Join(target.Path, "SKILL.md"), skill("alpha"))
+			}
+			a.RefreshLoadReport()
+			if !bytes.Equal(before, readFile(t, historyPath)) {
+				t.Fatal("入口有残留、规则未撤或目录读不清时误记为已核实停用")
+			}
+		})
+	}
+}
+
+func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录写入权限限制")
+	}
+	for _, level := range []p.ExposureLevel{p.Direct, p.Indexed} {
+		t.Run(string(level), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex", "pi")
+			_, alpha, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Pi: level})
+			a, _, _ := batch1InstallPersonal(t, l, "beta", map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+			hist := loadreport.NewHistory(l)
+			before, err := hist.Load()
+			if err != nil || len(before) != 2 {
+				t.Fatalf("需要两条只包含 alpha 的旧宿主快照：%+v %v", before, err)
+			}
+			for _, row := range before {
+				if len(row.Skills) != 1 || row.Skills[0].Name != "alpha" {
+					t.Fatalf("初始快照不符：%+v", row)
+				}
+			}
+			plan := a.PreviewExit("alpha", alpha.ID, app.ExitStopAll, "")
+			if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != 2 {
+				t.Fatalf("全停预览缺少目标：%+v", plan)
+			}
+			piPath := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
+			codexPath := filepath.Join(l.Home, ".codex", "skills", "alpha")
+			oldEntry := readFile(t, filepath.Join(piPath, "SKILL.md"))
+			oldMarker := readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))
+			chmodPath(t, piPath, 0500)
+			t.Cleanup(func() { _ = os.Chmod(piPath, 0755) })
+			if err := a.ConfirmExposurePlan(plan.ID); err == nil {
+				t.Fatal("Pi 撤回失败却仍报告全停成功")
+			}
+			result := a.Model().ExposureReport
+			if result == nil || result.Exit == nil || result.Exit.Stage != app.ExitWithdraw {
+				t.Fatalf("未覆盖部分撤回：%+v", result)
+			}
+			exitItem(t, result.Exit.Items, app.ExitRemoved, p.Codex, codexPath)
+			exitItem(t, result.Exit.Items, app.ExitFailed, p.Pi, piPath)
+			if !bytes.Equal(oldEntry, readFile(t, filepath.Join(piPath, "SKILL.md"))) ||
+				!bytes.Equal(oldMarker, readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))) {
+				t.Fatal("Pi 的旧入口或标记没有保留")
+			}
+			after, err := hist.Load()
+			if err != nil || len(after) < len(before) || !reflect.DeepEqual(before, after[:len(before)]) {
+				t.Fatalf("部分全停更改旧快照：%+v %v", after, err)
+			}
+			if level == p.Direct {
+				if len(after) != 3 || after[2].Host != p.Pi || after[2].IndexTokens != 0 ||
+					len(after[2].Skills) != 2 || after[2].Skills[0].Name != "alpha" || after[2].Skills[0].Level != p.Direct ||
+					after[2].Skills[1].Name != "beta" || after[2].Skills[1].Level != p.Direct {
+					t.Fatalf("Pi 完好的旧档应与已核实的 beta 同时计入，Codex 保留旧记录：%+v", after)
+				}
+			} else {
+				table := filepath.Join(filepath.Dir(piPath), "kitmesh-skill-index", "catalog.tsv")
+				data, err := os.ReadFile(table)
+				if err != nil && !os.IsNotExist(err) || bytes.Contains(data, []byte(piPath)) || len(after) != len(before) {
+					t.Fatalf("Pi 旧按需入口已失去索引行，两宿主都应保留旧记录：%+v %q %v", after, data, err)
+				}
 			}
 		})
 	}

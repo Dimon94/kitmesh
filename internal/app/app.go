@@ -111,13 +111,19 @@ type App struct {
 	inFlight, scanning                 *operation
 	previewReads                       sync.WaitGroup
 	readFile                           p.Reader[readmodel.Reading]
-	writeExposure                      func(ExposureReview) error
+	writeExposure                      func(ExposureReview) ([]p.Readback, bool, error)
 	exposureTail                       *exposureBatch
 	exposureVersion, publishedExposure uint64
 	codexReplaceMu                     sync.Mutex
 	codexWriteSeq                      atomic.Uint64
 	piReplaceMu                        sync.Mutex
 	piWriteSeq                         atomic.Uint64
+	loadMu                             sync.Mutex
+	loadVersion                        atomic.Uint64
+	loadBlocked                        atomic.Bool
+	loadContext                        context.Context
+	cancelLoad                         context.CancelFunc
+	loadStarts                         []p.StartupRecord
 	nextPreview                        PreviewID
 	afterScan                          []func()
 }
@@ -132,14 +138,14 @@ func Open(locations p.Locations) *App {
 // OpenWithPost 用桌面事件循环投递结果。无事件循环时同步完成。
 func OpenWithPost(locations p.Locations, post func(func())) *App {
 	g := git.New(locations)
+	loadContext, cancelLoad := context.WithCancel(context.Background())
 	a := &App{
-		locations: locations, registry: registry.New(locations),
+		locations: locations, registry: registry.New(locations), loadContext: loadContext, cancelLoad: cancelLoad,
 		git: g, audit: audit.New(locations), inspectCheckout: g.Inspect, fetch: g.Fetch, history: g.History, now: time.Now,
 	}
 	a.updates = updaterun.New(locations, a.registry, g, a.projector(), a.recordUpdate)
 	a.post = post
 	a.readFile, a.writeExposure = readmodel.Reader, a.applyExposure
-	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
 	a.Rescan()
 	return a
 }
@@ -215,15 +221,21 @@ func (a *App) commitProject(change registry.Change) error {
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
 func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
-	read := func(ctx context.Context) (Scan, CheckView) {
+	current := a.model.Peek()
+	refreshUsage := !current.Loaded || current.Blocked != nil
+	read := func(ctx context.Context) (Scan, CheckView, loadUpdate) {
 		next := a.scanForDisplay(ctx, load)
 		view := a.inspect(ctx, next)
 		if prepare != nil && ctx.Err() == nil {
 			prepare(&next, &view)
 		}
-		return next, view
+		var usage loadUpdate
+		if refreshUsage && ctx.Err() == nil {
+			usage = a.readLoadHistory(ctx, &next, nil, false)
+		}
+		return next, view, usage
 	}
-	publish := func(next Scan, view CheckView) {
+	publish := func(next Scan, view CheckView, usage loadUpdate) {
 		if a.exiting {
 			return
 		}
@@ -238,6 +250,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			m.Inspection = nil
 		}
 		m.CheckView = view
+		a.applyLoadUpdate(&m, usage)
 		a.publish(m)
 		for _, publish := range a.afterScan {
 			publish()
@@ -259,11 +272,11 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 	go func() {
 		defer close(op.done)
 		defer cancel()
-		next, view := read(ctx)
+		next, view, usage := read(ctx)
 		if ctx.Err() == nil {
 			a.post(func() {
 				a.scanning = nil
-				publish(next, view)
+				publish(next, view, usage)
 			})
 		}
 	}()
@@ -279,6 +292,7 @@ func (a *App) SelectScope(scope Scope) {
 }
 
 func (a *App) publish(m SkillReadModel) {
+	a.loadBlocked.Store(m.Blocked != nil)
 	m.Library = readmodel.Browse(m.Catalog, m.Query, a.expanded)
 	if m.Query == "" {
 		m.Library = m.Library.Layer(m.ActiveScope() == Projects)

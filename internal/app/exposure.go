@@ -147,6 +147,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 			records, err, chain = previous.records, previous.blocked, previous.codexChain
 		}
 		batch.codexChain = chain
+		var report *ExposureOutcomeReport
 		if err == nil {
 			if review.Operation == p.ProjectLevel {
 				var nextChain []codexTransition
@@ -157,7 +158,17 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 			} else {
 				execution := review
 				execution.records = records
-				err = a.writeExposure(execution)
+				var readbacks []p.Readback
+				var withdrew bool
+				readbacks, withdrew, err = a.writeExposure(execution)
+				report = &ExposureOutcomeReport{withdrew: withdrew}
+				for _, r := range readbacks {
+					t := r.Target
+					report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
+						ID: t.Claim.ID, Host: t.Claim.Host, Level: t.Claim.Level, Target: t, Readback: r,
+						Err: readbackError(r), RuleApplied: t.Work.AppendRule && r.Rule == p.Verified,
+					})
+				}
 			}
 		}
 		ctx := context.Background()
@@ -165,6 +176,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 		batch.records, batch.blocked = scan.Records, scan.Blocked
 		view := a.inspect(ctx, scan)
 		err = errors.Join(err, scan.Blocked)
+		usage := a.loadAfterExposure(review.Operation, report, records, &scan)
 		publish := func() {
 			if a.exiting {
 				return
@@ -179,6 +191,7 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 				current.retainUpdates(scan, view)
 				current.Scan, current.CheckView = scan, view
 			}
+			a.applyLoadUpdate(&current, usage)
 			current.Exposure = &ExposureResult{Origin: review.Origin, Impact: review.Impact, Err: err}
 			a.publish(current)
 			a.checkOnOpen()
@@ -197,13 +210,13 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 	return nil
 }
 
-func (a *App) applyExposure(review ExposureReview) error {
-	readbacks, _ := a.applyPersonalTargets(context.Background(), review.Impact, review.exits, review.records)
-	return exposureErrors(readbacks)
+func (a *App) applyExposure(review ExposureReview) ([]p.Readback, bool, error) {
+	readbacks, withdrew, _ := a.applyPersonalTargets(context.Background(), review.Impact, review.exits, review.records)
+	return readbacks, withdrew, exposureErrors(readbacks)
 }
 
 // applyPersonalTargets 按各槽阶段提交，发布新入口前须有已核实的登记。结果沿用披露顺序。
-func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits []p.ExitScope, records p.Records) ([]p.Readback, error) {
+func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits []p.ExitScope, records p.Records) ([]p.Readback, bool, error) {
 	projector := a.projector()
 	batch := projection.NewExitBatch(records, exits)
 	batch.WatchIndex(approved.Targets)
@@ -213,10 +226,12 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		positions[t.Path] = i
 	}
 	var removed []string
+	withdrew := false
 	for _, exit := range exits {
 		for i, t := range exit.Targets {
 			one := p.ExitScope{Scope: exit.Scope, ID: exit.ID, Claims: exit.Claims[i : i+1], Targets: exit.Targets[i : i+1]}
 			w, err := a.commitNextExit(projector, one, &batch)
+			withdrew = withdrew || len(w.Removed) > 0
 			r := p.Readback{Target: t, Entry: p.Verified, Index: p.NotApplicable, Rule: p.NotApplicable}
 			if err == nil {
 				removed = append(removed, w.Removed...)
@@ -250,7 +265,9 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		if err := a.registry.VerifyCurrent(); err != nil {
 			r = a.claimSaveFailure(p.Readback{Target: t}, err)
 		} else {
-			r = projector.WithdrawIndexChange(ctx, t, &batch)
+			var indexWritten bool
+			r, indexWritten = projector.WithdrawIndexChange(ctx, t, &batch)
+			withdrew = withdrew || indexWritten
 			if len(r.Issues) == 0 {
 				committed, err := a.registry.Commit(registry.SetExposure([]p.Claim{t.Claim}))
 				if err == nil {
@@ -287,7 +304,7 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		}
 		results[i] = r
 	}
-	return results, commitErr
+	return results, withdrew, commitErr
 }
 
 func (a *App) claimSaveFailure(r p.Readback, err error) p.Readback {

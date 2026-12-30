@@ -3,7 +3,9 @@ package loadreport
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,19 +28,23 @@ func StartupTokens(name, description string) int {
 
 // Startups 只读三种本机会话格式，每个文件取首个不早于 since 的合格启动时间。Antigravity 不扫描。
 func Startups(home string, since time.Time) []personal.StartupRecord {
+	return StartupsContext(context.Background(), home, since)
+}
+
+func StartupsContext(ctx context.Context, home string, since time.Time) []personal.StartupRecord {
 	var records []personal.StartupRecord
-	for _, file := range sessionFiles(filepath.Join(home, ".claude", "projects"), since, false) {
-		if at, ok := firstLine(file, since, claudeStart); ok {
+	for _, file := range sessionFiles(ctx, filepath.Join(home, ".claude", "projects"), since, false) {
+		if at, ok := firstLine(ctx, file, since, claudeStart); ok {
 			records = append(records, personal.StartupRecord{Host: personal.Claude, At: at})
 		}
 	}
-	for _, file := range sessionFiles(filepath.Join(home, ".codex", "sessions"), since, true) {
-		if at, ok := firstLine(file, since, codexStart); ok {
+	for _, file := range sessionFiles(ctx, filepath.Join(home, ".codex", "sessions"), since, true) {
+		if at, ok := firstLine(ctx, file, since, codexStart); ok {
 			records = append(records, personal.StartupRecord{Host: personal.Codex, At: at})
 		}
 	}
-	for _, file := range sessionFiles(filepath.Join(home, ".pi", "agent", "sessions"), since, false) {
-		if at, ok := piStart(file, since); ok {
+	for _, file := range sessionFiles(ctx, filepath.Join(home, ".pi", "agent", "sessions"), since, false) {
+		if at, ok := piStart(ctx, file, since); ok {
 			records = append(records, personal.StartupRecord{Host: personal.Pi, At: at})
 		}
 	}
@@ -46,9 +52,12 @@ func Startups(home string, since time.Time) []personal.StartupRecord {
 }
 
 // sessionFiles 列出修改时间不早于 since 的 jsonl。deep 为假时只看 root 下一层目录中的文件。
-func sessionFiles(root string, since time.Time, deep bool) []string {
+func sessionFiles(ctx context.Context, root string, since time.Time, deep bool) []string {
 	var files []string
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return fs.SkipAll
+		}
 		if err != nil {
 			return nil
 		}
@@ -63,7 +72,7 @@ func sessionFiles(root string, since time.Time, deep bool) []string {
 		if filepath.Ext(path) != ".jsonl" || (!deep && parts != 2) {
 			return nil
 		}
-		if info, err := d.Info(); err == nil && !info.ModTime().Before(since) {
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() && !info.ModTime().Before(since) {
 			files = append(files, path)
 		}
 		return nil
@@ -108,17 +117,45 @@ func sessionStart(e event) string {
 }
 
 // firstLine 逐行读取，跳过损坏行和窗口外事件，找到首个合格事件即停止。
-func firstLine(path string, since time.Time, start func(event) string) (time.Time, bool) {
-	f, err := os.Open(path)
+type sessionReader struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r sessionReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.file.Read(p)
+}
+
+func openSession(ctx context.Context, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|sessionOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fs.ErrInvalid
+	}
+	return f, nil
+}
+
+func firstLine(ctx context.Context, path string, since time.Time, start func(event) string) (time.Time, bool) {
+	f, err := openSession(ctx, path)
 	if err != nil {
 		return time.Time{}, false
 	}
 	defer f.Close()
-	return scan(bufio.NewReader(f), since, start)
+	return scan(ctx, bufio.NewReader(sessionReader{ctx, f}), since, start)
 }
 
-func scan(r *bufio.Reader, since time.Time, start func(event) string) (time.Time, bool) {
-	for {
+func scan(ctx context.Context, r *bufio.Reader, since time.Time, start func(event) string) (time.Time, bool) {
+	for ctx.Err() == nil {
 		line, err := r.ReadBytes('\n')
 		if at, ok := parse(line, since, start); ok {
 			return at, true
@@ -127,6 +164,7 @@ func scan(r *bufio.Reader, since time.Time, start func(event) string) (time.Time
 			return time.Time{}, false
 		}
 	}
+	return time.Time{}, false
 }
 
 func parse(line []byte, since time.Time, start func(event) string) (time.Time, bool) {
@@ -142,10 +180,15 @@ func parse(line []byte, since time.Time, start func(event) string) (time.Time, b
 }
 
 // piStart 要求文件含 available_skills 标记，再取首个 session 时间。
-func piStart(path string, since time.Time) (time.Time, bool) {
-	data, err := os.ReadFile(path)
+func piStart(ctx context.Context, path string, since time.Time) (time.Time, bool) {
+	f, err := openSession(ctx, path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(sessionReader{ctx, f})
 	if err != nil || !bytes.Contains(data, []byte("<available_skills>")) {
 		return time.Time{}, false
 	}
-	return scan(bufio.NewReader(bytes.NewReader(data)), since, sessionStart)
+	return scan(ctx, bufio.NewReader(bytes.NewReader(data)), since, sessionStart)
 }

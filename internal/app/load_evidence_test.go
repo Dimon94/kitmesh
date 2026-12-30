@@ -17,10 +17,16 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
-func loadOriginal(t *testing.T, l p.Locations, name string, tokens int, targets map[p.Host]p.ExposureLevel) string {
+func usageSource(t *testing.T, l p.Locations, name string, tokens int) string {
 	t.Helper()
 	dir := filepath.Join(l.Home, "local", name)
 	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: "+name+"\ndescription: "+strings.Repeat("x", 4*tokens-len(name)-1)+"\n---\n")
+	return dir
+}
+
+func loadOriginal(t *testing.T, l p.Locations, name string, tokens int, targets map[p.Host]p.ExposureLevel) {
+	t.Helper()
+	dir := usageSource(t, l, name, tokens)
 	o, err := discovery.OriginalAt(p.CanonicalPath(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +39,6 @@ func loadOriginal(t *testing.T, l p.Locations, name string, tokens int, targets 
 	if _, err := r.Commit(registry.RegisterOriginals([]p.Registration{item})); err != nil {
 		t.Fatal(err)
 	}
-	return dir
 }
 
 func openedLoad(t *testing.T, a *app.App) loadreport.Report {
@@ -128,9 +133,22 @@ func TestLoadEvidenceS25Reopen(t *testing.T) {
 
 func TestLoadEvidenceS27(t *testing.T) {
 	l := testkit.New(t)
-	dir := loadOriginal(t, l, "demo", 400, map[p.Host]p.ExposureLevel{p.Antigravity: p.Direct})
-	loadOriginal(t, l, "manual", 600, map[p.Host]p.ExposureLevel{p.Antigravity: p.ManualOnly})
+	testkit.SourceHosts(t, l, "antigravity")
+	dir := usageSource(t, l, "demo", 400)
 	a := app.Open(l)
+	for _, target := range []struct {
+		dir   string
+		level p.ExposureLevel
+	}{{dir, p.Direct}, {usageSource(t, l, "manual", 600), p.ManualOnly}} {
+		a.PreviewSource(target.dir)
+		a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Antigravity: target.level})
+		a.ConfirmInstall(a.Model().Preview.Review.ID)
+		if v := a.Model().Preview; v == nil || v.Err != nil || v.Result == nil || len(v.Result.Readbacks) != 1 || !app.Installed(v.Result.Readbacks[0]) {
+			t.Fatalf("合成入口安装未核实：%+v", v)
+		}
+		a.CancelPreview()
+	}
+	a.RefreshLoadReport()
 	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
 	r := openedLoad(t, a)
 	if !r.HasData() || len(r.Hosts) != 1 || r.Hosts[0].Host != p.Antigravity || r.Hosts[0].Startups.Known || r.Hosts[0].Baseline != 1000 || r.Hosts[0].Actual != 400 || r.Hosts[0].Saved() != 600 || r.Saved != 0 || r.Baseline != 0 || r.Ratio() != 0 || len(r.Days) != 30 {

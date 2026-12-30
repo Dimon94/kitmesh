@@ -57,16 +57,16 @@ func TestExposureQueueAndDiskFailure(t *testing.T) {
 	started := make(chan string, 3)
 	release := make(chan struct{})
 	failure := errors.New("写入失败")
-	a.writeExposure = func(review ExposureReview) error {
+	a.writeExposure = func(review ExposureReview) ([]p.Readback, bool, error) {
 		started <- review.Origin
 		if review.Origin == "one" {
 			<-release
 			if err := os.WriteFile(path, []byte("---\nname: alpha\ndescription: 磁盘内容\n---\n正文"), 0644); err != nil {
-				return err
+				return nil, false, err
 			}
-			return failure
+			return nil, false, failure
 		}
-		return nil
+		return nil, false, nil
 	}
 	submit := func(name string) {
 		review := ExposureReview{Origin: name, Impact: p.Impact{Targets: []p.InstallTarget{{Claim: p.Claim{ID: p.SkillID{RelativeDir: name}}}}}}

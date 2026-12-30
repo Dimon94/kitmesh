@@ -27,7 +27,7 @@ func committedExposureFixture(t *testing.T) (scopedIndexFixture, p.Selection, p.
 	target := plan.Impact.Targets[0]
 	batch := projection.NewExitBatch(f.app.Model().Records, nil)
 	batch.WatchIndex(plan.Impact.Targets)
-	r := projection.New(f.loc, "").WithdrawIndexChange(context.Background(), target, &batch)
+	r, _ := projection.New(f.loc, "").WithdrawIndexChange(context.Background(), target, &batch)
 	if len(r.Issues) != 0 {
 		t.Fatal(r.Issues)
 	}

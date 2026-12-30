@@ -264,13 +264,16 @@ func (s *Projection) inspectTarget(t p.InstallTarget) error {
 
 // InspectInstallation 只读取磁盘。读回不启动宿主，也不要求宿主进程仍可用。
 func (s *Projection) InspectInstallation(t p.InstallTarget) p.Readback {
+	return s.InspectInstallationContext(context.Background(), t)
+}
+
+func (s *Projection) InspectInstallationContext(ctx context.Context, t p.InstallTarget) p.Readback {
 	r := readback(t)
 	if err := s.inspectTarget(t); err != nil {
 		fail(&r, &r.Entry, t.Path, err)
 		return r
 	}
-	// App 的安装轮次不调用读回，只有测试与后续独立核对使用，没有可传入的本轮取消上下文。
-	origins := sources{context.Background(), make(map[p.CanonicalPath]p.ScanResult)}
+	origins := sources{ctx, make(map[p.CanonicalPath]p.ScanResult)}
 	entry, err := origins.entry(t.Original, t.Root, t.Claim.ID)
 	if err == nil {
 		var files entryFiles

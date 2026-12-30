@@ -4,13 +4,19 @@ package app_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -40,15 +46,6 @@ func (f scopedIndexFixture) choose(t *testing.T, oneHost p.Host, oneLevel, twoLe
 		batch2Selection(t, f.app, f.one.ID, f.oneOriginal.Path, oneHost, oneLevel),
 		batch2Selection(t, f.app, f.two.ID, f.twoOriginal.Path, p.Antigravity, twoLevel),
 	}
-}
-
-func planScopedIndex(t *testing.T, a *app.App, items []p.Selection, count int) *app.ExposureConfirm {
-	t.Helper()
-	plan := a.PreviewExposurePlan("S6", items)
-	if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != count {
-		t.Fatalf("目标披露不符，预期 %d 项：%+v", count, plan)
-	}
-	return plan
 }
 
 func TestS6IndexScope(t *testing.T) {
@@ -174,4 +171,131 @@ func TestS6IndexScope(t *testing.T) {
 			t.Fatalf("待撤指引仍在：%v", err)
 		}
 	})
+}
+
+func TestLoadExposureS25SessionFIFODoesNotBlockPublishing(t *testing.T) {
+	for _, confirmation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("confirmation=%t", confirmation), func(t *testing.T) {
+			l, _, sk, orig, _ := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+			posted := make(chan func(), 8)
+			post := func(f func()) { posted <- f }
+			publish := func() {
+				t.Helper()
+				select {
+				case f := <-posted:
+					f()
+				case <-time.After(3 * time.Second):
+					t.Fatal("会话管道阻止了列表或确认结果的发布")
+				}
+			}
+			var a *app.App
+			if confirmation {
+				a = app.OpenWithPost(l, post)
+				publish()
+			}
+			dir := filepath.Join(l.Home, ".codex", "sessions")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(dir, "blocked.jsonl"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if confirmation {
+				plan := planScopedIndex(t, a, []p.Selection{batch2Selection(t, a, sk.ID, orig.Path, p.Codex, p.Direct)}, 1)
+				if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a = app.OpenWithPost(l, post)
+			}
+			publish()
+			if !a.Model().Loaded || confirmation && (a.Model().ExposureReport == nil || a.Model().ExposureReport.Err != nil) {
+				t.Fatalf("会话管道影响了技能列表或确认结果：%+v", a.Model().ExposureReport)
+			}
+			if confirmation {
+				rows := readUsageHistory(t, loadreport.NewHistory(l))
+				if len(rows) != 2 || rows[1].Skills[0].Level != p.Direct {
+					t.Fatalf("确认发布前应完成快照写入：%+v", rows)
+				}
+			}
+			done := make(chan struct{})
+			go func() { a.TerminateInFlight(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("会话管道阻止了退出")
+			}
+		})
+	}
+}
+
+func TestLoadExposureS25SameLevelIndexRepairKeepsHistoryUntilVerified(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要可限制的文件权限")
+	}
+	l, _, sk, orig, table := indexModeFixture(t, p.StaticIndex, p.Antigravity, p.ManualOnly)
+	a := app.Open(l)
+	history := loadreport.NewHistory(l)
+	previous := readUsageHistory(t, history)
+	if len(previous) != 1 || len(previous[0].Skills) != 1 || previous[0].Skills[0].Level != p.ManualOnly {
+		t.Fatalf("缺少原仅手动用法：%+v", previous)
+	}
+	historyPath := usageHistoryPath(l)
+	oldHistory := readFile(t, historyPath)
+	rule := filepath.Join(l.Home, ".gemini", "GEMINI.md")
+	const userRule = "个人指引\n"
+	testkit.Write(t, rule, userRule)
+	chmodPath(t, rule, 0444)
+	t.Cleanup(func() { chmodPath(t, rule, 0644) })
+
+	item := batch2Selection(t, a, sk.ID, orig.Path, p.Antigravity, p.Indexed)
+	plan := planScopedIndex(t, a, []p.Selection{item}, 1)
+	if err := a.ConfirmExposurePlan(plan.ID); err == nil || !strings.Contains(err.Error(), rule) {
+		t.Fatalf("首次改档应在写指引时中断：%v", err)
+	}
+	exposureClaim(t, a, item, p.Indexed)
+	if !bytes.Equal(oldHistory, readFile(t, historyPath)) {
+		t.Fatal("首次改档为未核实的档位写入了历史")
+	}
+
+	registryBytes := batch1RegistryBytes(t, l)
+	if err := os.Remove(table); err != nil {
+		t.Fatal(err)
+	}
+	repair := planScopedIndex(t, a, []p.Selection{item}, 1)
+	target := repair.Impact.Targets[0]
+	if !target.Work.AddIndexRow || !target.Work.AppendRule || len(target.Work.EntryFiles) != 0 {
+		t.Fatalf("重选同档应只补索引行和指引：%+v", target.Work)
+	}
+	view := a.Model().Load
+	if err := a.ConfirmExposurePlan(repair.ID); err == nil || !strings.Contains(err.Error(), rule) {
+		t.Fatalf("同档修复应在写指引时中断：%v", err)
+	}
+	report := a.Model().ExposureReport
+	if report == nil || len(report.Outcomes) != 1 || report.Outcomes[0].Readback.Index != p.VerificationFailed ||
+		!bytes.Contains(readFile(t, table), []byte(filepath.Join(target.Path, "SKILL.md"))) ||
+		!bytes.Equal(registryBytes, batch1RegistryBytes(t, l)) || string(readFile(t, rule)) != userRule {
+		t.Fatalf("同档修复未到达已写索引行但指引仍缺失的阶段：%+v", report)
+	}
+	if a.Model().Load != view || !bytes.Equal(oldHistory, readFile(t, historyPath)) {
+		t.Fatal("不完整的同档修复改动了原用法")
+	}
+	a.RefreshLoadReport()
+	if !bytes.Equal(oldHistory, readFile(t, historyPath)) {
+		t.Fatal("重查把未核实的宿主用法写入历史")
+	}
+
+	chmodPath(t, rule, 0644)
+	health := projection.New(l, "").SyncIndex(p.Antigravity, a.Model().Records)
+	if health.State != p.IndexHealthy || len(health.Issues) != 0 {
+		t.Fatalf("补齐指引失败：%+v", health)
+	}
+	a.RefreshLoadReport()
+	rows := readUsageHistory(t, history)
+	if len(rows) != 2 || !rows[0].At.Equal(previous[0].At) || rows[0].Host != previous[0].Host ||
+		rows[0].IndexTokens != previous[0].IndexTokens || !slices.Equal(rows[0].Skills, previous[0].Skills) ||
+		rows[1].Host != p.Antigravity || rows[1].IndexTokens == 0 || len(rows[1].Skills) != 1 ||
+		rows[1].Skills[0].Level != p.Indexed {
+		t.Fatalf("恢复后的刷新应保留旧记录并追加核实的按需用法：%+v", rows)
+	}
 }

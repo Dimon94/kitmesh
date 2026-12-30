@@ -30,38 +30,6 @@ func sourceHostsWithGit(t *testing.T, l p.Locations, hosts ...string) {
 	}
 }
 
-func batch2Selection(t *testing.T, a *app.App, id p.SkillID, dir p.CanonicalPath, host p.Host, level p.ExposureLevel) p.Selection {
-	t.Helper()
-	m := a.Model()
-	var row p.Row
-	for _, s := range m.Catalog.Skills {
-		if s.Workspace == "" && s.ID == id {
-			row = s.Row
-			break
-		}
-	}
-	if row.RowID == "" {
-		t.Fatalf("未找到技能行 id=%+v", id)
-	}
-	var orig p.Original
-	for _, o := range m.Records.Originals {
-		if o.Path == dir {
-			orig = o
-			break
-		}
-	}
-	if orig.Path == "" {
-		t.Fatalf("未找到原件登记 dir=%s", dir)
-	}
-	return p.Selection{
-		Location: p.Location{RowID: row.RowID, Dir: row.Dir, DirectoryID: row.DirectoryID},
-		ID:       id,
-		Original: orig,
-		Host:     host,
-		Level:    level,
-	}
-}
-
 func TestBatch2S3TakeoverAndRoutes(t *testing.T) {
 	t.Run("普通未接管取消零写与一次性确认接管", func(t *testing.T) {
 		l := testkit.New(t)

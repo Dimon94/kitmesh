@@ -352,6 +352,7 @@ func (a *App) compareCopies(ctx context.Context, s Scan) copyBatch {
 func (a *App) TerminateInFlight() {
 	a.WindowClosed()
 	a.exiting = true
+	a.cancelLoad()
 	if a.scanning != nil {
 		a.scanning.cancel()
 	}

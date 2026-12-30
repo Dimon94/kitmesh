@@ -32,24 +32,6 @@ func batch1RegistryBytes(t *testing.T, l p.Locations) []byte {
 	return data
 }
 
-func batch1InstallPersonal(t *testing.T, l p.Locations, name string, levels map[p.Host]p.ExposureLevel) (*app.App, p.Skill, p.Original) {
-	t.Helper()
-	dir := filepath.Join(l.Home, name)
-	testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill(name))
-	a := app.Open(l)
-	a.PreviewSource(dir)
-	a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, levels)
-	a.ConfirmInstall(a.Model().Preview.Review.ID)
-	a.CancelPreview()
-	m := a.Model()
-	i := slices.IndexFunc(m.Catalog.Skills, func(s p.Skill) bool { return s.Dir == p.CanonicalPath(dir) })
-	j := slices.IndexFunc(m.Records.Originals, func(o p.Original) bool { return o.Path == p.CanonicalPath(dir) })
-	if i < 0 || j < 0 {
-		t.Fatalf("安装后缺少个人原件：%s %+v %+v", dir, m.Catalog.Skills, m.Records.Originals)
-	}
-	return a, m.Catalog.Skills[i], m.Records.Originals[j]
-}
-
 // S2：空根、不可写与失效宿主均拒绝改档并说明位置，恢复后只读重查仅刷新资格。
 func TestBatch1S2UnqualifiedAndReadOnlyRecovery(t *testing.T) {
 	if os.Geteuid() == 0 {

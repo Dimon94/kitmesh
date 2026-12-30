@@ -404,3 +404,73 @@ func assertCodexToggle(t *testing.T, f projectFixture, configPath, user, disable
 		t.Errorf("恢复后应与原文逐字节一致 %q", got)
 	}
 }
+
+func TestCodexConfigSnapshotAndCheckedApply(t *testing.T) {
+	f := newProjectFixture(t)
+	cfg := filepath.Join(f.l.Home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(f.l.Home, "other.toml")
+	testkit.Write(t, target, "# other\n")
+
+	// 符号链接与目录在读取快照阶段即被拒绝并说明路径和恢复动作。
+	if err := os.Symlink(target, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.proj.ReadCodexConfig(); err == nil || !strings.Contains(err.Error(), cfg) || !strings.Contains(err.Error(), "普通文件") {
+		t.Fatalf("符号链接应被 ReadCodexConfig 拒绝：%v", err)
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.proj.ReadCodexConfig(); err == nil || !strings.Contains(err.Error(), cfg) || !strings.Contains(err.Error(), "普通文件") {
+		t.Fatalf("目录应被 ReadCodexConfig 拒绝：%v", err)
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 普通文件快照匹配时返回写入后的精确快照，外部改动时拒绝覆盖。
+	testkit.Write(t, cfg, "# base\n")
+	snap, err := f.proj.ReadCodexConfig()
+	if err != nil || !snap.Existed || string(snap.Data) != "# base\n" {
+		t.Fatalf("ReadCodexConfig = %+v, %v", snap, err)
+	}
+	testkit.Write(t, cfg, "# external\n")
+	disable := f.impact(f.a, p.Codex, map[string]p.ExposureLevel{"alpha": p.Disabled})
+	rbs, written := f.proj.ApplyProjectChecked(disable, p.Records{}, &snap, nil)
+	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) != 1 || rbs[0].Issues[0].Path != cfg ||
+		!strings.Contains(rbs[0].Issues[0].Reason, "重新确认") || strings.Contains(rbs[0].Issues[0].Reason, "请重新应用") ||
+		read(t, cfg) != "# external\n" {
+		t.Fatalf("外部改动应仅报漂移拒写且不返回快照：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
+	}
+
+	// 晚漂移：读取通过但在 replaceFile 最终替换前外部改写，应显式识别漂移且不叠加写后读回报错。
+	fresh, err := f.proj.ReadCodexConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbs, written = f.proj.ApplyProjectChecked(disable, p.Records{}, &fresh, func(commit func() error) error {
+		testkit.Write(t, cfg, "# late-external\n")
+		return commit()
+	})
+	if written != nil || len(rbs) != 1 || len(rbs[0].Issues) != 1 || rbs[0].Issues[0].Path != cfg ||
+		!strings.Contains(rbs[0].Issues[0].Reason, "重新确认") || strings.Contains(rbs[0].Issues[0].Reason, "请重新应用") ||
+		read(t, cfg) != "# late-external\n" {
+		t.Fatalf("替换前晚漂移应仅报一次漂移且保留外改：rbs=%+v written=%+v cfg=%q", rbs, written, read(t, cfg))
+	}
+
+	fresh, err = f.proj.ReadCodexConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbs, written = f.proj.ApplyProjectChecked(disable, p.Records{}, &fresh, nil)
+	allVerified(t, rbs, 1)
+	if written == nil || !written.Existed || string(written.Data) != read(t, cfg) {
+		t.Fatalf("验证通过后应返回精确写入快照：written=%+v disk=%q", written, read(t, cfg))
+	}
+}

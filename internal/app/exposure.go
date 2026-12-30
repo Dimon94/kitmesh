@@ -9,8 +9,14 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
+
+type codexTransition struct {
+	seq      uint64
+	from, to projection.CodexConfigSnapshot
+}
 
 // ExposureReview 按技能保留预览时的旧主张，供撤回时核对。
 type ExposureReview struct {
@@ -19,6 +25,8 @@ type ExposureReview struct {
 	MigrationPath string
 	version       uint64
 	exits         []p.ExitScope
+	codexConfig   *projection.CodexConfigSnapshot
+	codexAfterSeq uint64
 }
 
 // PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
@@ -36,6 +44,17 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 				return ExposureReview{}, fmt.Errorf("%s 无法在 %s 中设置此项目档位。%s请重新扫描后再选择。", loc.Dir, item.Host, support.Limit)
 			}
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
+		}
+		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
+			a.codexReplaceMu.Lock()
+			afterSeq := a.codexWriteSeq.Load()
+			snap, err := a.projector().ReadCodexConfig()
+			a.codexReplaceMu.Unlock()
+			if err != nil {
+				return ExposureReview{}, err
+			}
+			review.codexConfig = &snap
+			review.codexAfterSeq = afterSeq
 		}
 		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
 			review.MigrationPath = a.registry.MigrationPath(v)
@@ -86,9 +105,10 @@ func (r *ExposureReview) Includes(id p.SkillID, dir p.CanonicalPath, project boo
 }
 
 type exposureBatch struct {
-	done    chan struct{}
-	records p.Records
-	blocked error
+	done       chan struct{}
+	records    p.Records
+	blocked    error
+	codexChain []codexTransition
 }
 
 func (a *App) ConfirmExposure(review ExposureReview) error {
@@ -115,14 +135,20 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 		defer close(batch.done)
 		records := m.Records
 		var err error
+		var chain []codexTransition
 		if previous != nil {
 			<-previous.done
-			// 共用宿主配置。上一批可能已写入但窗口尚未发布，须沿用该批的磁盘读回。
-			records, err = previous.records, previous.blocked
+			// 共用宿主配置。上一批可能已写入但窗口尚未发布，须沿用该批的磁盘读回与已验证配置变更链。
+			records, err, chain = previous.records, previous.blocked, previous.codexChain
 		}
+		batch.codexChain = chain
 		if err == nil {
 			if review.Operation == p.ProjectLevel {
-				err = a.applyProject(review.Impact, records)
+				var nextChain []codexTransition
+				nextChain, err = a.applyProject(review.Impact, records, review.codexConfig, review.codexAfterSeq, chain)
+				if err == nil {
+					batch.codexChain = nextChain
+				}
 			} else {
 				err = a.writeExposure(review)
 			}
@@ -188,7 +214,7 @@ func (a *App) applyExposure(review ExposureReview) error {
 }
 
 // ApplyProject 逐宿主绑定实际入口。整次确认的所有目标读回通过后，才一次提交项目登记。
-func (a *App) applyProject(impact p.Impact, records p.Records) error {
+func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projection.CodexConfigSnapshot, afterSeq uint64, chain []codexTransition) ([]codexTransition, error) {
 	projector := a.projector()
 	grouped := map[p.Host][]p.InstallTarget{}
 	for _, t := range impact.Targets {
@@ -196,14 +222,39 @@ func (a *App) applyProject(impact p.Impact, records p.Records) error {
 		grouped[h] = append(grouped[h], t)
 	}
 	var claims []p.ProjectClaim
+	var transition *codexTransition
 	for _, h := range slices.Sorted(maps.Keys(grouped)) {
 		impact.Scope.Host, impact.Targets = h, grouped[h]
-		results := projector.ApplyProject(impact, records)
+		var expected *projection.CodexConfigSnapshot
+		var writeSeq uint64
+		var wrapRename func(func() error) error
+		if h == p.Codex && codexSnap != nil {
+			cur := *codexSnap
+			for _, step := range chain {
+				if step.seq > afterSeq && cur.Equal(step.from) {
+					cur = step.to
+				}
+			}
+			expected = &cur
+			wrapRename = func(commit func() error) error {
+				a.codexReplaceMu.Lock()
+				defer a.codexReplaceMu.Unlock()
+				if err := commit(); err != nil {
+					return err
+				}
+				writeSeq = a.codexWriteSeq.Add(1)
+				return nil
+			}
+		}
+		results, written := projector.ApplyProjectChecked(impact, records, expected, wrapRename)
 		if err := exposureErrors(results); err != nil {
-			return projectFailure(claims, err)
+			return nil, projectFailure(claims, err)
 		}
 		if len(results) != len(impact.Targets) {
-			return projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
+			return nil, projectFailure(claims, fmt.Errorf("%s 的项目入口读回不完整。请重新扫描。", h))
+		}
+		if h == p.Codex && expected != nil && written != nil && writeSeq > 0 {
+			transition = &codexTransition{seq: writeSeq, from: *expected, to: *written}
 		}
 		for _, result := range results {
 			t := result.Target
@@ -212,9 +263,13 @@ func (a *App) applyProject(impact p.Impact, records p.Records) error {
 	}
 	_, err := a.registry.Commit(registry.SetProjectExposure(claims))
 	if err != nil {
-		return projectFailure(claims, err)
+		return nil, projectFailure(claims, err)
 	}
-	return nil
+	nextChain := slices.Clone(chain)
+	if transition != nil {
+		nextChain = append(nextChain, *transition)
+	}
+	return nextChain, nil
 }
 
 func projectFailure(applied []p.ProjectClaim, err error) error {

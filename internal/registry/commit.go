@@ -97,7 +97,7 @@ func (d *document) apply(c Change, support string) error {
 		path = c.add.Path
 	}
 	managedPaths := managedOriginalPaths(d.Other)
-	if retainedCheckout(support, path) || isManagedOriginalPath(managedPaths, path) {
+	if (rootRecord{Path: path}).isOriginal(support, managedPaths) {
 		return fmt.Errorf("%s 属于个人原件。请选择手动项目文件夹。", path)
 	}
 	for i, raw := range d.Roots {
@@ -108,7 +108,7 @@ func (d *document) apply(c Change, support string) error {
 		if !pathmatch.Directory(string(root.Path), string(path)) {
 			continue
 		}
-		if root.Local != nil || retainedCheckout(support, root.Path) || isManagedOriginalPath(managedPaths, root.Path) {
+		if root.isOriginal(support, managedPaths) {
 			return fmt.Errorf("%s 已登记为个人原件。请选择手动项目文件夹。", path)
 		}
 		if c.add != nil {
@@ -201,7 +201,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		}
 		migrateFrom = version
 	} else if change.exposure != nil {
-		version, err := doc.expose(*change.exposure, r.home)
+		version, err := doc.expose(*change.exposure, r.home, support)
 		if err == ErrNoChange {
 			return empty, r.noChange()
 		} else if err != nil {

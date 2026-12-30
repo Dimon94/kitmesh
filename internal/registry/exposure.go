@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -28,6 +29,7 @@ type exposureChange struct {
 	mode       p.IndexMode
 	exit       *p.ExitScope
 	withdrawal p.Withdrawal
+	recordOnly bool
 }
 
 // SetExposure 只改已接管技能的所选宿主槽，启用时清除 previousLevel。
@@ -53,8 +55,15 @@ func FinishExit(approved p.ExitScope, result p.Withdrawal) Change {
 	return Change{exposure: &exposureChange{exit: &approved, withdrawal: result}}
 }
 
+// FinishRecordOnlyExit 清除失联技能的管理关系、主张和唯一目录锚点。
+func FinishRecordOnlyExit(approved p.ExitScope, result p.Withdrawal) Change {
+	change := FinishExit(approved, result)
+	change.exposure.recordOnly = true
+	return change
+}
+
 // expose 在需要 v3 字段时沿用首装的升级路径，返回迁移来源版本。
-func (d *document) expose(e exposureChange, home string) (int, error) {
+func (d *document) expose(e exposureChange, home, support string) (int, error) {
 	s, err := prepareInstall(d.Other)
 	if err != nil {
 		return 0, err
@@ -62,7 +71,16 @@ func (d *document) expose(e exposureChange, home string) (int, error) {
 	var changed bool
 	switch {
 	case e.exit != nil:
-		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots, home)
+		m := s.byID[e.exit.ID]
+		if e.recordOnly {
+			if err := s.ownsLostAnchor(e.exit.ID, m.CheckoutRoot); err != nil {
+				return 0, err
+			}
+		}
+		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots, home, e.recordOnly)
+		if err == nil && e.exit.Release {
+			err = d.finishExitOriginal(*e.exit, m, s.byID, support, e.recordOnly)
+		}
 	case e.claims != nil:
 		changed, err = s.setClaims(e.claims, false)
 	case e.projects != nil:
@@ -269,8 +287,11 @@ func (s *installRecords) setMode(host p.Host, mode p.IndexMode) (bool, error) {
 	return true, err
 }
 
-func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value, home string) (bool, error) {
+func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value, home string, recordOnly bool) (bool, error) {
 	id := scope.ID
+	if recordOnly && (!scope.Release || len(scope.Targets) != 0) {
+		return false, errors.New("仅移除记录须核实原件仍失联且无待撤目标。请重新检查。")
+	}
 	if scope.Scope.Workspace != "" {
 		return false, fmt.Errorf("%s 是项目范围。请在项目设置中调整。", scope.Scope.Workspace)
 	}
@@ -326,12 +347,17 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		case managed.Handoff != nil:
 			return false, fmt.Errorf("%s 有待交接的分发记录。请先完成交接后再解除。", id.Source)
 		}
-		if _, err := os.Lstat(string(managed.CheckoutRoot)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(id.RelativeDir), "SKILL.md")); errors.Is(err, os.ErrNotExist) {
+			if len(managed.Links) > 0 {
+				return false, fmt.Errorf("%s 仍留有旧链接移除授权。请先处理交接。", managed.CheckoutRoot)
+			}
 			if err := lostRelease(managed.CheckoutRoot, len(owned), disabled, len(scope.Targets), roots); err != nil {
 				return false, err
 			}
 		} else if err != nil {
 			return false, fmt.Errorf("无法核实原件 %s。请检查权限后重新预览。%w", managed.CheckoutRoot, err)
+		} else if recordOnly {
+			return false, fmt.Errorf("原件 %s 已可定位。请按当前原件重新选择。", managed.CheckoutRoot)
 		}
 	} else if len(approved) == 0 {
 		return false, errors.New("没有选中要停用的宿主。请重新预览后确认。")
@@ -368,8 +394,48 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 	return true, nil
 }
 
-// lostRelease 只在原件失联时调用。唯一锚点、全部主张已停用且无待撤产物，才允许只去登记。
-func lostRelease(root p.CanonicalPath, claims int, disabled bool, targets int, roots []jsontext.Value) error {
+// CheckLostExit 与提交共用失联约束。实物和待交接证据由退出调用方核对。
+func CheckLostExit(records p.Records, scope p.ExitScope, managed p.ManagedSkill) error {
+	original := exitOriginalPath(managed.CheckoutRoot, scope.ID)
+	if !slices.ContainsFunc(records.Originals, func(o p.Original) bool {
+		return o.Path == original && (!absolute(string(scope.ID.Source)) || o.Anchor != nil)
+	}) {
+		return fmt.Errorf("%s 缺少可核实的个人原件登记。请核对登记后重查。", original)
+	}
+	if len(managed.SharedLinks) != 0 {
+		return fmt.Errorf("%s 仍留有旧链接移除授权。请先处理交接。", managed.CheckoutRoot)
+	}
+	for _, other := range records.Managed {
+		if other.ID != managed.ID && exitAnchorUnder(managed.CheckoutRoot, other.CheckoutRoot) {
+			return fmt.Errorf("%s 的目录锚点还用于其他受管技能。请恢复原路径后重查。", managed.CheckoutRoot)
+		}
+	}
+	roots := slices.Clone(records.Originals)
+	for _, r := range records.ProjectRoots {
+		roots = append(roots, p.Original{RegisteredRoot: r})
+	}
+	return checkLostExit(managed.CheckoutRoot, len(scope.Claims), !slices.ContainsFunc(scope.Claims, func(c p.Claim) bool {
+		return c.Level != p.Disabled
+	}), len(scope.Targets), roots)
+}
+
+func lostRelease(root p.CanonicalPath, claims int, disabled bool, targets int, rawRoots []jsontext.Value) error {
+	var roots []p.Original
+	for _, raw := range rawRoots {
+		var r rootRecord
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		o := p.Original{RegisteredRoot: p.RegisteredRoot{Path: r.Path}}
+		if r.Local != nil {
+			o.Anchor = new(r.Local.value())
+		}
+		roots = append(roots, o)
+	}
+	return checkLostExit(root, claims, disabled, targets, roots)
+}
+
+func checkLostExit(root p.CanonicalPath, claims int, disabled bool, targets int, roots []p.Original) error {
 	switch {
 	case claims == 0:
 		return fmt.Errorf("原件 %s 已失联且没有主张。请重新读取后核对。", root)
@@ -378,31 +444,36 @@ func lostRelease(root p.CanonicalPath, claims int, disabled bool, targets int, r
 	case targets > 0:
 		return fmt.Errorf("原件 %s 已失联，仍有待撤产物。请先撤回后再解除。", root)
 	}
-	var anchors []directoryAnchor
+	var anchors []p.DirectoryAnchor
 	var matched int
-	for _, raw := range roots {
-		var r rootRecord
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return err
-		}
-		if r.Path == root || strings.HasPrefix(string(r.Path), string(root)+string(os.PathSeparator)) {
+	for _, r := range roots {
+		if exitAnchorUnder(root, r.Path) {
 			matched++
-			if r.Local != nil {
-				anchors = append(anchors, *r.Local)
+			if r.Anchor != nil {
+				anchors = append(anchors, *r.Anchor)
 			}
 		}
 	}
-	for _, raw := range roots {
-		var r rootRecord
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return err
-		}
-		if r.Local != nil && r.Path != root && slices.ContainsFunc(anchors, func(a directoryAnchor) bool { return a.value() == r.Local.value() }) {
+	for _, r := range roots {
+		if r.Anchor != nil && !exitAnchorUnder(root, r.Path) && slices.Contains(anchors, *r.Anchor) {
 			matched++
 		}
 	}
 	if matched != 1 {
 		return fmt.Errorf("原件 %s 已失联，登记锚点不唯一。请核对原件登记后重新选择。", root)
+	}
+	return nil
+}
+
+func exitAnchorUnder(root, path p.CanonicalPath) bool {
+	return path == root || strings.HasPrefix(string(path), string(root)+string(os.PathSeparator))
+}
+
+func (s *installRecords) ownsLostAnchor(id p.SkillID, root p.CanonicalPath) error {
+	for otherID, m := range s.byID {
+		if otherID != id && exitAnchorUnder(root, m.CheckoutRoot) {
+			return fmt.Errorf("%s 的目录锚点还用于其他受管技能。请恢复原路径后重查。", root)
+		}
 	}
 	return nil
 }

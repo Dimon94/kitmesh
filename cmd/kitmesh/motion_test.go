@@ -166,7 +166,7 @@ func TestInstallAndExposureFeedback(t *testing.T) {
 			publish()
 			click("返回列表")
 			click("alpha · Codex")
-			click("确认更改")
+			click("确认停用")
 			view.Advance(delay)
 			if view.HasExactText("正在更改 alpha · Codex") != (delay >= uimotion.DelayShow) {
 				t.Fatal(view.Texts())

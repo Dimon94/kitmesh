@@ -29,6 +29,7 @@ Scan Result 本体、Skill Read Model、Git Fact、Checkout Git State、Eligible
 Registry v3 的接管记录沿用 repo://docs/adr/0012-unified-managed-projection-and-static-skill-index.md §3。可选字段 `externalHandoff` 保存 `host`、规范化绝对路径 `entryPath`、`distributor`（`magpie`）、核对时的旧记录标识 `entryID` 与 ISO 8601 停发读回时间 `stoppedAt`。旧 v3 缺字段表示无交接。该字段随接管记录解除而删除，不保存旧库授权、实时分发状态或写入许可。
 
 - Project Scan Root：`{canonicalPath, asFoundPath}`，JSON 数组序即添加/显示顺序。可用性与合法性每次扫描实时派生，不落盘。路径不存在或被移动：记录保留、扫描时派生不可用、事实恢复自动复活、只能由用户显式删除；不做自动删除与移动追踪改写。被否决：持久可用性标志与 addedAt（派生态落盘即第二真相，时间戳无消费者）。
+- Go v3 保留已解除管理的外部 Git 原件登记。解除在同次提交中为旧接管记录指向的精确原件根写入可选 `releasedGitOriginal`，值为 `{skillSourceKey, repositoryRelativePath}`。该根继续供个人扫描和重新发现使用。接管须核对相同的规范目录与技能身份，成功时在同次提交清除标记。普通读写不回填旧根。已经缺少旧管理记录和标记的路径沿用原分类，因为仅凭路径无法判定是否由用户登记为项目根。
 - 人工来源映射：键 `Installation Canonical Path` → `{skillSourceKey, repositoryRelativePath}`。零时间戳、零元数据（ADR-0002 §8 无映射历史）；有效/失效永不落盘（ADR-0002 §7 完全派生）。
 - Checkout Observation：严格五项——`result`（success/failure）、`completedAt`、成功时 `remoteTipSHA`、身份摘要（Checkout Canonical Path、git 共同目录标识、规范化 remote URL、branch 名、upstream ref 名）。被否决：持久失败原因 code——fetch 类失败实测 exit 均为 128、子类不可分（ADR-0006 Context），单值 code 不携带超出 `result=failed` 的信息；原始 stderr 被敏感边界禁止（§16）。
 - 访问语义：只存规范化绝对路径；不引入 security-scoped bookmark（沙箱关闭，未来启用时立新 ADR）、不复制用户文件、不缓存权限凭证。

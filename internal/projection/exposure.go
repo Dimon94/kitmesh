@@ -122,6 +122,7 @@ func (s *Projection) PreviewExposureContext(ctx context.Context, selection p.Sel
 		seen[strings.ToLower(t.Path)] = true
 		impact.Targets = append(impact.Targets, t)
 	}
+	s.previewExitBatch(impact.Targets, records)
 	return impact, nil
 }
 
@@ -184,7 +185,10 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 			}
 		}
 		t.Work.EntryFiles, err = removeEntry(t, false)
-		return t, err
+		if err != nil {
+			return t, err
+		}
+		return t, nil
 	}
 	files, err := filesFor(t, entry)
 	if err != nil {
@@ -237,41 +241,13 @@ func (x *exposureRun) previewRelease(impact *p.Impact, item p.Selection, records
 	}
 }
 
-// releaseTarget 按实物核对一个主张撤下后的残留：入口文件、索引行，以及末位按需消费者撤后的规则。
-// 预览与 Withdraw 的执行点共用此核对，后者据此发现预览之后才出现的残留。
+// releaseTarget 按实物核对一个主张撤下后的残留。
 func (s *Projection) releaseTarget(c p.Claim, o p.Original, m p.ManagedSkill, records p.Records) (p.InstallTarget, bool, *p.Issue) {
-	profile := p.Profile{Host: c.Host, Root: s.hostRoot(c.Host)}
-	if c.Host == p.Antigravity {
-		profile.RulePath = filepath.Join(s.locations.Home, ".gemini/GEMINI.md")
-	}
-	t := choice(c, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
-	files, err := removeEntry(t, false)
+	t, _, err := s.prepareExitTarget(c, o, m, records, exitRuleCurrent)
 	if err != nil {
 		return t, true, new(issue(t.Path, err))
 	}
-	disk, err := s.readIndex(t)
-	if err != nil {
-		return t, true, new(issue(t.IndexPath, err))
-	}
-	_, hasRow := disk.rows[filepath.Join(t.Path, "SKILL.md")]
-	hasRule := false
-	// 规则按宿主判定：本技能撤后该宿主再无按需消费者时，残留规则须一并撤回，不看本条现档位。
-	others := slices.ContainsFunc(indexed(records, c.Host), func(o p.ManagedSkill) bool { return o.ID != m.ID })
-	if profile.RulePath != "" && !others {
-		on := c
-		on.Level = p.Indexed
-		ruled := choice(on, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[c.Host])
-		t.RulePath, t.Guidance, t.Undo = ruled.RulePath, ruled.Guidance, ruled.Undo
-		if _, hasRule, err = ruleRead(t.RulePath, t.Guidance); err != nil {
-			// 规则不明也列为目标，使失联原件不能只去登记。
-			t.Work.RuleIssue = new(issue(t.RulePath, err))
-			hasRule = true
-		}
-	}
-	t.Work.EntryFiles = files
-	t.Work.AddIndexRow = hasRow
-	t.Work.AppendRule = hasRule
-	return t, len(files) > 0 || hasRow || hasRule, nil
+	return t, len(t.Work.EntryFiles) > 0 || t.Work.AddIndexRow || t.Work.AppendRule, nil
 }
 
 type entryPlan struct {
@@ -725,10 +701,19 @@ func currentClaims(records p.Records, approved p.ExitScope) bool {
 	return !approved.Release || len(owned) == len(approved.Claims)
 }
 
-// Withdraw 按已确认的旧范围逐宿主撤回：先按撤后主张重建该宿主索引并在末位消费者时撤规则，
+// Withdraw 按已确认的旧范围逐宿主撤回：只撤已核实的宿主索引行和独占规则段，
 // 再删入口。该宿主任一步失败后，余下入口记为未执行；重查时按实物重新核对，不沿用旧观察。
 // 项目范围不经此入口，非空 Scope.Workspace 全部记为未执行且零写入。
 func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
+	return s.withdraw(approved, false, false, nil, nil)
+}
+
+// WithdrawReviewed 在同一退出确认中遇到失败即停止，保留其余宿主的未执行回执。
+func (s *Projection) WithdrawReviewed(approved p.ExitScope, recordOnly bool) p.Withdrawal {
+	return s.withdraw(approved, true, recordOnly, nil, nil)
+}
+
+func (s *Projection) withdraw(approved p.ExitScope, reviewed, recordOnly bool, batch *ExitBatch, written map[string]string) p.Withdrawal {
 	var w p.Withdrawal
 	for _, kept := range approved.Preserved {
 		w.Preserved = append(w.Preserved, kept.Path)
@@ -738,7 +723,8 @@ func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
 	var err error
 	if approved.Scope.Workspace != "" {
 		failed, err = string(approved.Scope.Workspace), errors.New("这是项目范围，不经个人撤回。请从项目设置调整。")
-	} else if records, err = registry.New(s.locations).Load(); err == nil && !currentClaims(records, approved) {
+	} else if records, err = registry.New(s.locations).Load(); err == nil &&
+		(!currentClaims(records, approved) || batch != nil && !batch.matches(records)) {
 		err = errors.New("主张在确认后已变化。未执行撤回，请重新预览后确认。")
 	}
 	if err != nil {
@@ -748,55 +734,65 @@ func (s *Projection) Withdraw(approved p.ExitScope) p.Withdrawal {
 		}
 		return w
 	}
+	if recordOnly {
+		s.verifyRecordOnlyExit(&w, approved, records)
+		return w
+	}
+	m, owned := managed(records, approved.ID)
+	if !owned {
+		w.Failed = append(w.Failed, p.Issue{Path: string(approved.ID.Source), Reason: "该技能未接管或已解除。请重新选择。"})
+		return w
+	}
+	patches := make([]exitTargetPatch, len(approved.Targets))
+	for i, t := range approved.Targets {
+		rule := exitRuleCurrent
+		if t.Work.KeepExitRule {
+			rule = exitRuleKeep
+		}
+		now, patch, err := s.prepareExitTarget(t.Claim, t.Original, m, records, rule)
+		if err == nil && (t.Path != now.Path || t.Work.ExitDigest != "" &&
+			(t.Work.ExitDigest != now.Work.ExitDigest || !slices.Equal(t.Work.EntryFiles, now.Work.EntryFiles))) {
+			err = blocked(t.Path, "待撤索引行、指引或入口已变化。请重新预览后确认。")
+		}
+		if err == nil && batch != nil {
+			err = batch.trackPatch(now, patch, written)
+		}
+		if err != nil {
+			w.Failed = append(w.Failed, issue(t.Path, err))
+		}
+		patches[i] = patch
+	}
+	if len(w.Failed) != 0 {
+		for _, t := range approved.Targets {
+			w.NotRun = append(w.NotRun, t.Path)
+		}
+		return w
+	}
+	for i, t := range approved.Targets {
+		if reviewed && len(w.Failed) != 0 {
+			w.NotRun = append(w.NotRun, t.Path)
+			continue
+		}
+		if err := patches[i].apply(&w); err != nil {
+			w.Failed = append(w.Failed, issue(t.Path, err))
+			w.NotRun = append(w.NotRun, t.Path)
+			continue
+		}
+		files, err := removeEntry(t, true)
+		switch {
+		case err != nil:
+			w.Failed = append(w.Failed, issue(t.Path, err))
+		case len(files) == 0:
+			w.Missing = append(w.Missing, t.Path)
+		default:
+			w.Removed = append(w.Removed, t.Path)
+		}
+	}
 	after := records
 	after.Claims = slices.Clone(records.Claims)
 	for i, c := range after.Claims {
-		if c.ID == approved.ID && slices.ContainsFunc(approved.Claims, func(a p.Claim) bool { return a.Host == c.Host }) {
+		if slices.Contains(approved.Claims, c) {
 			after.Claims[i].Level = p.Disabled
-		}
-	}
-	var hosts []p.Host
-	for _, t := range approved.Targets {
-		if !slices.Contains(hosts, t.Claim.Host) {
-			hosts = append(hosts, t.Claim.Host)
-		}
-	}
-	for _, host := range hosts {
-		group := slices.DeleteFunc(slices.Clone(approved.Targets), func(t p.InstallTarget) bool { return t.Claim.Host != host })
-		it, err := s.indexTarget(host, p.IndexMode(cmp.Or(records.IndexModes[host], catalogMode)))
-		hadRule := false
-		if err == nil && it.RulePath != "" {
-			_, hadRule, err = ruleRead(it.RulePath, it.Guidance)
-		}
-		if err == nil {
-			err = s.syncIndex(it, after)
-		}
-		if err != nil {
-			w.Failed = append(w.Failed, flatten(err)...)
-			for _, t := range group {
-				w.NotRun = append(w.NotRun, t.Path)
-			}
-			continue
-		}
-		if hadRule && len(indexed(after, host)) == 0 {
-			w.Removed = append(w.Removed, it.RulePath)
-		}
-		stopped := false
-		for _, t := range group {
-			if stopped {
-				w.NotRun = append(w.NotRun, t.Path)
-				continue
-			}
-			files, err := removeEntry(t, true)
-			switch {
-			case err != nil:
-				w.Failed = append(w.Failed, issue(t.Path, err))
-				stopped = true
-			case len(files) == 0:
-				w.Missing = append(w.Missing, t.Path)
-			default:
-				w.Removed = append(w.Removed, t.Path)
-			}
 		}
 	}
 	if len(w.Failed)+len(w.NotRun) == 0 {
@@ -819,15 +815,21 @@ func (s *Projection) recheck(w *p.Withdrawal, approved p.ExitScope, after p.Reco
 	}
 	for _, entry := range approved.Entries(discovery.Roots(s.locations.Home), m.DirectorySlug) {
 		c := p.Claim{ID: entry.ID, Host: entry.Host, Level: p.Disabled}
-		t, residue, issue := s.releaseTarget(c, o, m, after)
+		rule := exitRuleCurrent
+		if slices.ContainsFunc(approved.Targets, func(t p.InstallTarget) bool {
+			return t.Claim.Host == entry.Host && t.Work.KeepExitRule
+		}) {
+			rule = exitRuleKeep
+		}
+		t, _, err := s.prepareExitTarget(c, o, m, after, rule)
 		switch {
-		case issue != nil:
-			w.Failed = append(w.Failed, *issue)
+		case err != nil:
+			w.Failed = append(w.Failed, issue(t.Path, err))
 		case t.Work.AppendRule:
 			w.Failed = append(w.Failed, p.Issue{Path: t.RulePath, Reason: "撤回后规则仍在，未列入本次确认。请重新预览后确认。"})
 		case t.Work.AddIndexRow:
 			w.Failed = append(w.Failed, p.Issue{Path: t.IndexPath, Reason: "撤回后索引行仍在，未列入本次确认。请重新预览后确认。"})
-		case residue:
+		case len(t.Work.EntryFiles) != 0:
 			w.Failed = append(w.Failed, p.Issue{Path: t.Path, Reason: "撤回后入口仍在，未列入本次确认。请重新预览后确认。"})
 		default:
 			w.Verified = append(w.Verified, entry)

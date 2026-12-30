@@ -160,7 +160,7 @@ func installImpact(plan *app.InstallReview) {
 			} else {
 				ui.Text("不加入按需索引").Style(muted)
 			}
-			if target.RulePath != "" {
+			if target.RulePath != "" && target.Claim.Level != p.Disabled {
 				label := "保留个人规则"
 				if target.Work.AppendRule {
 					label = "待添加个人指引"

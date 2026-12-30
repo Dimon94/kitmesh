@@ -84,20 +84,31 @@ func removeRule(path, guidance string) error {
 	if err != nil || !found {
 		return err
 	}
+	start, end, removeFile, err := ruleRemovalRange(path, guidance, data)
+	if err != nil {
+		return err
+	}
+	return applyRuleRemoval(path, data, start, end, removeFile)
+}
+
+func ruleRemovalRange(path, guidance string, data []byte) (int, int, bool, error) {
 	start := bytes.Index(data, []byte(rulePrefix))
 	line, _, _ := strings.Cut(string(data[start:]), "\n")
 	origin := strings.TrimSuffix(strings.TrimPrefix(line, rulePrefix), " -->")
 	end := start + len(ruleBlock(guidance, origin))
-	head := start
 	if origin != "created" {
 		if !bytes.HasSuffix(data[:start], []byte("\n\n")) {
-			return blocked(path, "个人规则中 KitMesh 段前的分隔已改动。请保留原文并恢复受管段后重新撤回。")
+			return 0, 0, false, blocked(path, "个人规则中 KitMesh 段前的分隔已改动。请保留原文并恢复受管段后重新撤回。")
 		}
-		head -= 2
+		start -= 2
 	} else if start != 0 {
-		return blocked(path, "个人规则中 KitMesh 段的位置已改动。请保留原文并恢复受管段后重新撤回。")
+		return 0, 0, false, blocked(path, "个人规则中 KitMesh 段的位置已改动。请保留原文并恢复受管段后重新撤回。")
 	}
-	out := append(bytes.Clone(data[:head]), data[end:]...)
+	return start, end, origin == "created" && end == len(data), nil
+}
+
+func applyRuleRemoval(path string, data []byte, start, end int, removeFile bool) error {
+	out := append(bytes.Clone(data[:start]), data[end:]...)
 	prior, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -118,7 +129,7 @@ func removeRule(path, guidance string) error {
 	if err != nil || !bytes.Equal(current, data) {
 		return blocked(path, "个人规则已变化。请保留当前原文并重新撤回。")
 	}
-	if origin == "created" && len(out) == 0 {
+	if removeFile {
 		return os.Remove(path)
 	}
 	if _, err := file.WriteAt(out, 0); err != nil {

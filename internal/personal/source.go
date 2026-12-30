@@ -70,6 +70,10 @@ type InstallWork struct {
 	IndexIssue, RuleIssue   *Issue
 	// EntryDigest 是预览时入口待写内容的摘要，确认时重算比对，随 Impact 传递。
 	EntryDigest string
+	// ExitDigest 绑定待撤索引行和指引段的实际字节。
+	ExitDigest string
+	// KeepExitRule 表示批量退出中此目标不负责撤回共用的指引段。
+	KeepExitRule bool
 }
 
 type Readback struct {

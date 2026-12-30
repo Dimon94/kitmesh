@@ -1,11 +1,14 @@
 package registry_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -392,5 +395,33 @@ func TestFinishExitSlotCoverage(t *testing.T) {
 			}
 			checkOnlyRegistry(t, registryPath(l), raw)
 		})
+	}
+}
+
+func TestFinishExitLegacyRootBytes(t *testing.T) {
+	l, demo, _, _ := exposureHome(t)
+	r := registry.New(l)
+	before := disk(t, l)
+	load(t, r)
+	_, err := r.Commit(registry.SetExposure([]p.Claim{{ID: id(demo), Host: p.Codex, Level: p.Direct}}))
+	if !errors.Is(err, registry.ErrNoChange) {
+		t.Fatalf("同值保存应复用旧登记：%v", err)
+	}
+	checkFile(t, registryPath(l), before)
+	root := project(t, l, filepath.Join(l.Home, "project"))
+	commit(t, r, registry.AddProject(root))
+	var oldDoc, newDoc struct {
+		Roots []json.RawMessage `json:"projectScanRoots"`
+	}
+	if err := json.Unmarshal([]byte(before), &oldDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(disk(t, l)), &newDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(newDoc.Roots) != len(oldDoc.Roots)+1 || !slices.EqualFunc(oldDoc.Roots, newDoc.Roots[:len(oldDoc.Roots)], func(a, b json.RawMessage) bool {
+		return bytes.Equal(a, b)
+	}) {
+		t.Fatal("登记项目时改写了未加标记的旧根记录")
 	}
 }

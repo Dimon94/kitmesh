@@ -31,6 +31,7 @@ type skillKey struct {
 type targetOutcome struct {
 	exposureTarget
 	err               string
+	releaseSummary    string
 	sharedReadable    bool
 	ruleApplied       bool
 	unverified        bool
@@ -70,6 +71,7 @@ type editExposure = *exposureUI
 type exposureUI struct {
 	a        *app.App
 	open     func(string, []p.Selection)
+	openExit func(string, p.SkillID, app.ExitAction, p.Host)
 	confirm  func(*app.ExposureConfirm) error
 	busy     map[string]*ui.Signal[bool]
 	outcomes *ui.Signal[[]targetOutcome]
@@ -162,6 +164,12 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 					}
 				})
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+			})
+			continue
+		}
+		if o.releaseSummary != "" {
+			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+				ui.Text(o.releaseSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
 			})
 			continue
 		}
@@ -263,7 +271,7 @@ func (v *listRow) bindControls(rows []member, hosts []p.Host, edit editExposure,
 			if perHost {
 				next.rows, next.edit = bound, edit
 				next.level = levelNames[bound[0].level(hosts[0])]
-				next.levels = levels(key, bound, hosts, edit)
+				next.levels = levels(key, bound, hosts, edit, true)
 			} else {
 				next.controls(bound, hosts, edit)
 			}
@@ -315,6 +323,10 @@ func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
 			key := v.key + "@" + string(h)
 			b.edit, b.rows, b.key = edit, rows, key
 			b.toggle = func() {
+				if len(rows) == 1 && b.on && edit.openExit != nil {
+					edit.openExit(key, rows[0].id, app.ExitStopHost, h)
+					return
+				}
 				var items []p.Selection
 				for _, r := range rows {
 					if (r.level(h) != p.Disabled) != b.on {
@@ -339,7 +351,7 @@ func (v *listRow) controls(rows []member, hosts []p.Host, edit editExposure) {
 		v.level = "各不相同"
 	}
 	if len(hosts) > 0 {
-		v.levels = levels(v.key, rows, hosts, edit)
+		v.levels = levels(v.key, rows, hosts, edit, false)
 	}
 }
 
@@ -400,7 +412,7 @@ func (v *listRow) projectControls(rows []member, hosts []p.Host) {
 		v.agents = append(v.agents, b)
 	}
 	if v.level != "" {
-		v.levels = levels(v.key, rows, hosts, v.edit)
+		v.levels = levels(v.key, rows, hosts, v.edit, false)
 	}
 }
 
@@ -411,7 +423,7 @@ var levelUsage = map[p.ExposureLevel]struct{ summary, example string }{
 	p.Disabled:   {"不给 AI 用，随时可以恢复", "例：暂时用不到的技能"},
 }
 
-func levels(key string, rows []member, hosts []p.Host, edit editExposure) []levelChoice {
+func levels(key string, rows []member, hosts []p.Host, edit editExposure, perHost bool) []levelChoice {
 	var choices []levelChoice
 	project := rows[0].Workspace != ""
 	if !project && slices.ContainsFunc(rows, func(r member) bool { return r.original == nil }) {
@@ -451,7 +463,17 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure) []leve
 			choice.reason = limit
 		}
 		if len(items) > 0 {
-			choice.run = func() { edit.open(key, items) }
+			if !project && len(rows) == 1 && l == p.Disabled && edit != nil && edit.openExit != nil {
+				skillID := rows[0].id
+				if perHost && len(hosts) == 1 {
+					h := hosts[0]
+					choice.run = func() { edit.openExit(key, skillID, app.ExitStopHost, h) }
+				} else {
+					choice.run = func() { edit.openExit(key, skillID, app.ExitStopAll, "") }
+				}
+			} else {
+				choice.run = func() { edit.open(key, items) }
+			}
 		}
 		choices = append(choices, choice)
 	}
@@ -512,6 +534,11 @@ func exposureDialog(a *app.App) editExposure {
 	upsertOutcomes := func(entries []targetOutcome) {
 		next := slices.Clone(e.outcomes.Peek())
 		for _, entry := range entries {
+			if entry.releaseSummary == "" {
+				next = slices.DeleteFunc(next, func(old targetOutcome) bool {
+					return old.releaseSummary != "" && old.workspace == entry.workspace && old.dir == entry.dir
+				})
+			}
 			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
 				return old.workspace == entry.workspace && old.dir == entry.dir && old.host == entry.host
 			}); i >= 0 {
@@ -530,6 +557,27 @@ func exposureDialog(a *app.App) editExposure {
 		if done := finishes[key]; done != nil {
 			done()
 			delete(finishes, key)
+		}
+		if report.Exit != nil && report.Exit.Disclosure.Action == app.ExitRelease && report.Exit.Stage == app.ExitComplete && report.Err == nil {
+			d := report.Exit.Disclosure
+			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
+			next := slices.DeleteFunc(slices.Clone(e.outcomes.Peek()), func(old targetOutcome) bool {
+				return old.workspace == "" && (old.id == d.ID || (d.Original != "" && old.dir == d.Original))
+			})
+			summary := name + " 已解除管理（原文件已保留）。"
+			if d.RecordOnly {
+				summary = name + " 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
+			}
+			next = append(next, targetOutcome{
+				exposureTarget: exposureTarget{
+					id:   d.ID,
+					dir:  d.Original,
+					name: name,
+				},
+				releaseSummary: summary,
+			})
+			e.outcomes.Set(next)
+			return
 		}
 		entries := make([]targetOutcome, 0, len(report.Outcomes))
 		for _, o := range report.Outcomes {
@@ -610,20 +658,20 @@ func exposureDialog(a *app.App) editExposure {
 			done()
 			delete(finishes, c.Origin)
 		}
-		if c.Kind == app.ExposureChangeConfirm && !isInlineSharedPreview(c) {
+		if c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) {
 			open.Set(true)
 		}
 	})
 	ui.Watch(open.Get, func(on, _ bool) {
 		if !on {
-			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && !c.Saving && !isInlineSharedPreview(c) {
+			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !c.Saving && !isInlineSharedPreview(c) {
 				a.CancelPreview()
 			}
 		}
 	})
 	mappingPanel(a, open, "更改档位", 560, func(finish func(error)) {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
-			if c == nil || c.Kind != app.ExposureChangeConfirm || isInlineSharedPreview(c) {
+			if c == nil || c.Kind != app.ExposureChangeConfirm || c.Exit != nil || isInlineSharedPreview(c) {
 				return
 			}
 			if c.Err != nil {
@@ -636,6 +684,7 @@ func exposureDialog(a *app.App) editExposure {
 				if c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0 {
 					renderProjectExposure(c)
 				} else if len(c.Impact.Targets) > 0 {
+					renderExitGuidance(c.ExitGuidance)
 					installImpact(&app.InstallReview{Impact: c.Impact, Version: c.Version, MigrationPath: c.MigrationPath})
 				}
 				for _, skip := range c.Impact.Skipped {
@@ -663,9 +712,13 @@ func exposureDialog(a *app.App) editExposure {
 	})
 	e.open = func(key string, items []p.Selection) {
 		c := a.PreviewExposurePlan(key, items)
-		if !isInlineSharedPreview(c) {
+		if c.Exit == nil && !isInlineSharedPreview(c) {
 			open.Set(true)
 		}
+	}
+	e.openExit = func(key string, id p.SkillID, action app.ExitAction, host p.Host) {
+		open.Set(false)
+		a.PreviewExit(key, id, action, host)
 	}
 	return e
 }

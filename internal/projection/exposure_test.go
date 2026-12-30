@@ -302,8 +302,9 @@ func TestS7S9DisableAndRelease(t *testing.T) {
 		t.Fatalf("停用未列出待删 %+v", impact)
 	}
 	exposureVerified(t, readbacks)
-	if present(entryOf(r, p.Codex)) || present(filepath.Join(r.x.Locations.Home, ".codex", "skills", "kitmesh-skill-index")) {
-		t.Fatal("停用未撤回入口或索引")
+	codexIndex := filepath.Join(r.x.Locations.Home, ".codex", "skills", "kitmesh-skill-index", "catalog.tsv")
+	if present(entryOf(r, p.Codex)) || read(t, codexIndex) != "name\tdescription\tskill_md_path\n" {
+		t.Fatal("停用未撤回入口或目标索引行")
 	}
 	if !present(other) || !present(entryOf(r, p.Claude)) {
 		t.Fatal("停用波及其他技能或宿主")
@@ -340,8 +341,9 @@ func TestS7S9DisableAndRelease(t *testing.T) {
 	if len(result.Failed) != 0 || len(result.NotRun) != 0 || !slices.Contains(result.Removed, entryOf(r, p.Claude)) {
 		t.Fatalf("撤回结果不符 %+v", result)
 	}
-	if present(entryOf(r, p.Claude)) || present(filepath.Join(r.x.Locations.Home, ".claude", "skills", "kitmesh-skill-index")) {
-		t.Fatal("解除未撤回入口或索引")
+	index := filepath.Join(r.x.Locations.Home, ".claude", "skills", "kitmesh-skill-index")
+	if present(entryOf(r, p.Claude)) || strings.Contains(read(t, filepath.Join(index, "index.json")), filepath.Join(entryOf(r, p.Claude), "SKILL.md")) {
+		t.Fatal("解除未撤回入口或索引行")
 	}
 	if r.records, err = r.reg.Commit(registry.FinishExit(scope, result)); err != nil {
 		t.Fatal(err)

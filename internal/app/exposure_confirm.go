@@ -73,11 +73,13 @@ type ExposureConfirm struct {
 	Items             []p.Selection
 	ProjectUses       readmodel.ProjectUses
 	Impact            p.Impact
+	Exit              *ExitDisclosure
 	Version           int
 	MigrationPath     string
 	SharedReaders     []SharedReaderImpact
 	HasSharedReadable bool
 	FirstGuidance     []p.InstallTarget
+	ExitGuidance      []p.InstallTarget
 	ExternalConflict  *p.Issue
 	ConflictHost      p.Host
 	MagpieHandoff     bool
@@ -89,6 +91,7 @@ type ExposureConfirm struct {
 	Saving            bool
 	Err               error
 
+	exitManaged   p.ManagedSkill
 	exits         []p.ExitScope
 	codexConfig   *projection.CodexConfigSnapshot
 	codexAfterSeq uint64
@@ -123,6 +126,7 @@ type ExposureOutcomeReport struct {
 	Origin         string
 	Kind           ExposureConfirmKind
 	Outcomes       []ExposureTargetOutcome
+	Exit           *ExitReport
 	Rechecked      bool
 	RecheckSummary []string
 	Err            error
@@ -230,7 +234,7 @@ func collectFirstGuidance(impact p.Impact) []p.InstallTarget {
 	var out []p.InstallTarget
 	seen := map[string]bool{}
 	for _, t := range impact.Targets {
-		if t.RulePath != "" && t.Work.AppendRule && !seen[t.RulePath] {
+		if t.Claim.Level != p.Disabled && t.RulePath != "" && t.Work.AppendRule && !seen[t.RulePath] {
 			seen[t.RulePath] = true
 			out = append(out, t)
 		}
@@ -249,8 +253,21 @@ func registryFilePath(loc p.Locations) string {
 	return filepath.Join(loc.ConfigDir, "com.dimon.kitmesh", "registry.json")
 }
 
+func collectExitGuidance(impact p.Impact) []p.InstallTarget {
+	var targets []p.InstallTarget
+	for _, t := range impact.Targets {
+		if t.Claim.Level == p.Disabled && t.Work.AppendRule {
+			targets = append(targets, t)
+		}
+	}
+	return targets
+}
+
 // PreviewExposurePlan 构建已接管个人技能或项目技能的一次性确认计划，并写入模型。
 func (a *App) PreviewExposurePlan(origin string, items []p.Selection) *ExposureConfirm {
+	if len(items) == 1 && items[0].Location.Workspace == "" && items[0].Level == p.Disabled {
+		return a.previewHostExit(origin, items[0])
+	}
 	m := a.model.Peek()
 	review, err := a.PreviewExposure(items)
 	var piSnap *projection.PiConfigSnapshot
@@ -280,6 +297,7 @@ func (a *App) PreviewExposurePlan(origin string, items []p.Selection) *ExposureC
 		SharedReaders:     readers,
 		HasSharedReadable: sharedReadable,
 		FirstGuidance:     collectFirstGuidance(review.Impact),
+		ExitGuidance:      collectExitGuidance(review.Impact),
 		Err:               err,
 		exits:             review.exits,
 		codexConfig:       review.codexConfig,
@@ -567,6 +585,11 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		codexAfterSeq: m.ExposurePreview.codexAfterSeq,
 	}
 	for _, pending := range m.PendingExposure {
+		for _, exit := range pending.exits {
+			if review.Includes(exit.ID, "", false) {
+				return nil
+			}
+		}
 		for _, target := range pending.Targets {
 			if review.Includes(target.Claim.ID, p.CanonicalPath(target.Path), pending.Operation == p.ProjectLevel) {
 				return nil
@@ -622,7 +645,9 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		scan := a.scanForDisplay(ctx, a.registry.Load)
 		batch.records, batch.blocked = scan.Records, scan.Blocked
 		view := a.inspect(ctx, scan)
-		if report != nil && scan.Blocked != nil {
+		if report != nil && report.Exit != nil {
+			a.readExitResult(&plan, report, scan)
+		} else if report != nil && scan.Blocked != nil {
 			report.Err = errors.Join(report.Err, scan.Blocked)
 		}
 
@@ -652,6 +677,9 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 			current.ExposureReport = report
 			current.Exposure = &ExposureResult{Origin: plan.Origin, Impact: plan.Impact, Err: report.Err}
 			a.publish(current)
+			if review.version == a.publishedExposure && report.Exit != nil && report.Exit.Stage == ExitComplete && report.Exit.Disclosure.Action == ExitRelease {
+				a.RefreshLoadReport()
+			}
 			a.checkOnOpen()
 		}
 		if a.post == nil {
@@ -679,6 +707,10 @@ func (a *App) executeExposurePlan(ctx context.Context, plan *ExposureConfirm, re
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.StaleReason = "登记无法读取，未改动文件。" + fresh.Blocked.Error()
 		return nil, &stale, nil, nil
+	}
+	if plan.Exit != nil {
+		rep, stale := a.executeExit(plan, fresh, records)
+		return rep, stale, nil, nil
 	}
 	if plan.Kind == ExposureTakeoverConfirm {
 		rep, stale := a.executeTakeoverPlan(ctx, plan, fresh, records)
@@ -807,6 +839,7 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.Impact = nowImpact
+		stale.ExitGuidance = collectExitGuidance(nowImpact)
 		stale.SharedReaders, stale.HasSharedReadable = nowReaders, nowShared
 		stale.StaleReaders = diffs
 		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。请核对最新列表后重新确认。"
@@ -816,6 +849,7 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.Impact = nowImpact
+		stale.ExitGuidance = collectExitGuidance(nowImpact)
 		stale.StaleReason = "入口或原件在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
 		return nil, &stale
 	}
@@ -824,9 +858,9 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 	if len(plan.exits) > 0 {
 		projector := a.projector()
 		var errs []error
+		batch := projection.NewExitBatch(fresh.Records, plan.exits)
 		for _, exit := range plan.exits {
-			w := projector.Withdraw(exit)
-			_, commitErr := a.registry.Commit(registry.FinishExit(exit, w))
+			w, commitErr := a.commitNextExit(projector, exit, &batch)
 			if commitErr != nil {
 				errs = append(errs, commitErr)
 			}
@@ -1102,7 +1136,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 // RecheckExposure 只读按新实物与登记逐项核对，作废旧确认、不自动重跑上次操作。
 func (a *App) RecheckExposure() {
 	m := a.model.Peek()
-	if m.Loading || m.ExposureRechecking || a.exiting || (m.ExposurePreview != nil && m.ExposurePreview.Saving) {
+	if m.Loading || m.ExposureRechecking || len(m.PendingExposure) > 0 || a.exiting || (m.ExposurePreview != nil && m.ExposurePreview.Saving) {
 		return
 	}
 	project := false
@@ -1130,7 +1164,9 @@ func (a *App) RecheckExposure() {
 			rep := *m.ExposureReport
 			rep.Rechecked = true
 			rep.RecheckSummary = nil
-			if scan.Blocked != nil {
+			if rep.Exit != nil {
+				a.recheckExit(&rep, scan)
+			} else if scan.Blocked != nil {
 				rep.RecheckSummary = append(rep.RecheckSummary, "无法读取本机记录，状态未知："+scan.Blocked.Error())
 			} else {
 				for _, o := range rep.Outcomes {
@@ -1157,6 +1193,12 @@ func (a *App) RecheckExposure() {
 				if scan.Blocked != nil {
 					prev.Err = scan.Blocked
 					current.ExposurePreview = &prev
+				} else if prev.Exit != nil {
+					host := p.Host("")
+					if prev.Exit.Action == ExitStopHost && len(prev.Exit.Hosts) != 0 {
+						host = prev.Exit.Hosts[0]
+					}
+					current.ExposurePreview = a.reviewExit(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
 				} else {
 					current.ExposurePreview = nil
 					a.publish(current)
@@ -1238,8 +1280,8 @@ func sameImpactTargets(a, b []p.InstallTarget) bool {
 		x, y := a[i], b[i]
 		if x.Claim != y.Claim || x.Path != y.Path || x.IndexPath != y.IndexPath || x.IndexMode != y.IndexMode ||
 			x.RulePath != y.RulePath || x.Guidance != y.Guidance || x.Undo != y.Undo ||
-			x.Work.EntryDigest != y.Work.EntryDigest || !slices.Equal(x.Work.EntryFiles, y.Work.EntryFiles) ||
-			x.Work.AddIndexRow != y.Work.AddIndexRow || x.Work.AppendRule != y.Work.AppendRule {
+			x.Work.EntryDigest != y.Work.EntryDigest || x.Work.ExitDigest != y.Work.ExitDigest || !slices.Equal(x.Work.EntryFiles, y.Work.EntryFiles) ||
+			x.Work.AddIndexRow != y.Work.AddIndexRow || x.Work.AppendRule != y.Work.AppendRule || x.Work.KeepExitRule != y.Work.KeepExitRule {
 			return false
 		}
 	}

@@ -41,7 +41,7 @@ type snapshotRecord struct {
 	Skills      []skillRecord `json:"skills"`
 }
 
-// Load 缺文件时返回空历史。损坏或不可读时返回错误，不改动原文件。
+// Load 缺文件时返回空历史。损坏或不可读时返回错误，不改动原文件。解析错误不回显历史内容。
 func (h *History) Load() ([]personal.LoadSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -58,13 +58,13 @@ func (h *History) load() ([]personal.LoadSnapshot, error) {
 	}
 	var records []snapshotRecord
 	if err := json.Unmarshal(data, &records); err != nil {
-		return nil, err
+		return nil, errors.New("用法历史 load-history.json 格式错误，请修复文件后重新加载")
 	}
 	snapshots := make([]personal.LoadSnapshot, 0, len(records))
 	for _, r := range records {
 		at, err := time.Parse(time.RFC3339, r.At)
 		if err != nil {
-			return nil, err
+			return nil, errors.New("用法历史 load-history.json 时间无效，请修复 at 字段后重新加载")
 		}
 		skills := make([]personal.SkillUsage, 0, len(r.Skills))
 		for _, s := range r.Skills {

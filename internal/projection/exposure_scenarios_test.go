@@ -485,3 +485,57 @@ func TestS6IndexPlanningKeepsArtifactDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedPublicationFailureSeparatesHostStatus(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 忽略入口写入权限")
+	}
+	for _, operation := range []p.Operation{projection.UpdateExisting, p.SelectIndexMode, p.RepairIndex} {
+		t.Run(string(operation), func(t *testing.T) {
+			r := newExposureRig(t)
+			dir := entryOf(r, p.Codex)
+			body := filepath.Join(dir, "SKILL.md")
+			set := p.SelectionSet{Operation: operation, Scope: p.SurfaceScope{Host: p.Codex}}
+			switch operation {
+			case projection.UpdateExisting:
+				set.Items = []p.Selection{{ID: r.x.ID, Host: p.Codex, Location: p.Location{Root: r.x.Main.Root}}}
+			case p.SelectIndexMode:
+				set.Mode = p.CLIIndex
+				fallthrough
+			case p.RepairIndex:
+				if err := os.Remove(body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			approved, err := r.projector.PreviewExposure(set, r.catalog(t, r.records), r.records)
+			if err != nil || len(approved.Targets) != 1 {
+				t.Fatalf("发布前预览失败：%+v %v", approved, err)
+			}
+			switch operation {
+			case projection.UpdateExisting:
+				original := filepath.Join(string(r.original.Path), "SKILL.md")
+				testkit.Write(t, original, read(t, original)+"\n更新正文\n")
+			case p.SelectIndexMode:
+				r.records, err = r.reg.Commit(registry.SetIndexMode(p.Codex, set.Mode))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(dir, 0500); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.Chmod(dir, 0755); err != nil {
+					t.Error(err)
+				}
+			}()
+			results := r.projector.Reconcile(approved, r.records)
+			if len(results) != 1 || results[0].Entry != p.VerificationFailed ||
+				!slices.ContainsFunc(results[0].Issues, func(iss p.Issue) bool {
+					return iss.Path == body && strings.HasSuffix(iss.Reason, "permission denied（宿主实际读取档位未确认）")
+				}) {
+				t.Fatalf("入口发布错误缺少分隔：%+v", results)
+			}
+		})
+	}
+}

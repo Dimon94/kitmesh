@@ -769,19 +769,15 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, upd
 	return row, func(r *p.Readback) error {
 		err := publishEntry(x.origins.ctx, t, plan, r, func() error { return entryReadback(t, files) })
 		if err != nil {
-			return publicationFailure(t, err)
+			return publicationFailure(t.Path, err)
 		}
 		return nil
 	}, nil
 }
 
-func publicationFailure(t p.InstallTarget, err error) error {
-	problem := issue(t.Path, err)
-	if t.Work.IndexDigest != nil {
-		problem.Reason += "（宿主实际读取档位未确认）"
-	} else {
-		problem.Reason += "宿主实际读取档位未确认。"
-	}
+func publicationFailure(path string, err error) error {
+	problem := issue(path, err)
+	problem.Reason += "（宿主实际读取档位未确认）"
 	return issueError(problem)
 }
 

@@ -5,6 +5,8 @@ import os
 import stat
 import sys
 
+import verify_desktop
+
 
 def prepare(home, config, env, fixture):
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
@@ -156,7 +158,7 @@ def exercise(phase, home, config, request, key, search, expect, capture):
     shared.write_text("")
     enter("recheck")
     assert "发现旧版文件" not in expect("个人 · 4 个技能")
-    expect("one　2 个技能", "two　提取文章提纲", "book　撰写公告")
+    verify_desktop.expand_demo(enter, expect, "book　撰写公告")
     enter("repo:github.com/Demo/one")
     expect("review　检查改动")
     search("release", 2, ["release　整理提交记录", "book　撰写公告"])

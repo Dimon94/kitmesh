@@ -264,6 +264,48 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, helper, "启动")
 }
 
+func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 POSIX 进程替身在查询期间改动索引")
+	}
+	for _, name := range []string{"不变", "删除链接", "改指链接", "修改数据行"} {
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			helper := filepath.Join(l.Home, "app", "skill-search")
+			scriptProbe(t, helper, "exit 0")
+			f := newFixture(t, l, helper, "claude")
+			f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
+			index := commitCLI(f, 1)
+			link := filepath.Join(index, "search")
+			data := filepath.Join(index, "index.json")
+			alpha := filepath.Join(filepath.Dir(index), "alpha", "SKILL.md")
+			outcome, path, reason := p.IndexQueryMismatch, link, "索引产物缺失"
+			action := ""
+			switch name {
+			case "不变":
+				outcome, path, reason = p.Verified, "", ""
+			case "删除链接":
+				action = "/bin/rm search"
+			case "改指链接":
+				elsewhere := filepath.Join(l.Home, "elsewhere")
+				scriptProbe(t, elsewhere, "exit 9")
+				action = fmt.Sprintf("/bin/rm search && /bin/ln -s '%s' search", elsewhere)
+				reason = "未指向"
+			case "修改数据行":
+				row := strings.Replace(read(t, data), `"name":"alpha"`, `"name":"changed"`, 1)
+				action = fmt.Sprintf("printf '%%s' '%s' > index.json", row)
+				path, reason = data, "索引数据"
+			}
+			scriptProbe(t, helper, fmt.Sprintf("set -e\n%s\nprintf '%%s\\n' '%s'", action, alpha))
+			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
+			queryResult(t, r, outcome, path, reason)
+			if outcome != p.Verified && !strings.Contains(r.Next, "重新核对") {
+				t.Fatalf("查询后变化应提示重新核对：%+v", r)
+			}
+		})
+	}
+}
+
 func TestIndexQueryTimeoutAndCancelReap(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 POSIX PID 验证子进程已回收")

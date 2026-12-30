@@ -116,6 +116,10 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		return indexQueryResult(p.Unchecked, disk.file, "本次无法自动核对：没有可构造完全匹配查询词的名称。", "请在索引目录用查询工具手动查询。")
 	}
 
+	dirID, err := discovery.DirectoryID(t.IndexPath)
+	if err != nil {
+		return indexQueryResult(p.Unchecked, t.IndexPath, err.Error(), retryIndexQuery)
+	}
 	out, result := s.runIndexQuery(ctx, t.IndexPath, probe.Name)
 	if result.Outcome != p.Verified {
 		return result
@@ -148,7 +152,36 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 				"请恢复原件，或刷新该技能的受管入口后重新核对。")
 		}
 	}
+	err = s.recheckIndexQuery(t, disk, dirID)
+	if ctx.Err() != nil {
+		return interruptedIndexQuery(t.IndexPath, ctx.Err())
+	}
+	if err != nil {
+		problem := issue(t.IndexPath, err)
+		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason, retryIndexQuery)
+	}
 	return p.IndexQueryResult{Outcome: p.Verified}
+}
+
+func (s *Projection) recheckIndexQuery(t p.InstallTarget, before indexDisk, dirID p.FileID) error {
+	after, err := s.readIndex(t)
+	switch {
+	case err != nil:
+		return err
+	case !after.exists:
+		return blocked(t.IndexPath, "查询后索引目录缺失。")
+	case len(after.gaps) != 0:
+		return blocked(after.gaps[0].path, "查询后索引产物缺失。")
+	case !bytes.Equal(before.ownerData, after.ownerData):
+		return blocked(filepath.Join(t.IndexPath, markerName), "查询后索引归属标记已变化。")
+	case !bytes.Equal(before.data, after.data):
+		return blocked(after.file, "查询后索引数据已变化。")
+	}
+	afterID, err := discovery.DirectoryID(t.IndexPath)
+	if err != nil || afterID != dirID {
+		return blocked(t.IndexPath, "查询后无法核实索引仍在原目录。")
+	}
+	return nil
 }
 
 func indexQuerySpace(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' }

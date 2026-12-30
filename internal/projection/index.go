@@ -77,11 +77,12 @@ func indexEntry(mode string, previous bool) []byte {
 }
 
 type indexDisk struct {
-	exists bool
-	rows   map[string]indexRow
-	data   []byte
-	file   string
-	gaps   []artifact
+	exists    bool
+	ownerData []byte
+	rows      map[string]indexRow
+	data      []byte
+	file      string
+	gaps      []artifact
 }
 
 func dataFiles(mode string) (string, string) {
@@ -131,11 +132,12 @@ func readIndexFiles(t p.InstallTarget) (indexDisk, error) {
 	}
 	out.exists = exists
 	ownerFile := filepath.Join(t.IndexPath, markerName)
-	if exists {
-		got, err := readMarker(ownerFile)
+	if out.exists {
+		got, raw, err := readMarkerFile(ownerFile)
 		if err != nil || got != indexOwner(t.Claim.Host) {
 			return out, blocked(ownerFile, "无法核实该索引的宿主及归属。请保留现有内容，移走占位或恢复原标记。")
 		}
+		out.ownerData = raw
 		alternate := filepath.Join(t.IndexPath, alternateName)
 		if _, err := os.Lstat(alternate); !errors.Is(err, os.ErrNotExist) {
 			return out, blocked(alternate, "磁盘索引模式与已确认模式不一致。请核对后重新确认。")

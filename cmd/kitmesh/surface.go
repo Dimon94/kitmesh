@@ -114,7 +114,9 @@ func surfaceDialog(a *app.App) {
 							ui.Box().Style(s.Grow(1))
 							ui.Text("路径、软链接、宿主观测与依据").Style(muted, s.FontSize(10))
 						})
-						ui.Show(expanded, func() { surfaceFacts(a, v, lost) })
+						// 形态只解释本次请求。折叠保留选择，换记录或重查后重置。
+						form := ui.NewSignal(v.AntigravityRuntime)
+						ui.Show(expanded, func() { surfaceFacts(a, v, lost, form) })
 					})
 				})
 			})

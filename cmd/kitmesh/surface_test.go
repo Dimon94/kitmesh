@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -160,7 +162,7 @@ func TestInspectionUnknownRuntime(t *testing.T) {
 	}
 	a.ObserveAntigravity(db, "")
 	view.Frame()
-	for _, text := range []string{"请求时间 未知", "个人短规则进入请求：否", "运行形态未知", "普通索引未列入技能段", "尚无独立新会话证据", "sample.db · 请求 1"} {
+	for _, text := range []string{"请求时间 未知", "个人设置中提醒 AI 先查技能索引的那句话未进入请求", "未选运行形态", "普通索引未列入技能列表", "尚无独立新会话证据", "sample.db · 请求 1"} {
 		if !strings.Contains(strings.Join(view.Texts(), " "), text) {
 			t.Fatal(text, view.Texts())
 		}
@@ -310,4 +312,89 @@ func TestSurfaceRelatedPathsS4(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSelectedAntigravityRequestS20(t *testing.T) {
+	l := testkit.New(t)
+	testkit.Write(t, filepath.Join(l.Home, ".agents/skills/demo/SKILL.md"), "---\nname: demo\ndescription: 示例\n---\n")
+	db := filepath.Join(l.Home, "sample.db")
+	index := filepath.Join(l.Home, ".gemini/config/skills/kitmesh-skill-index/SKILL.md")
+	prompt := "<user_rules><RULE[user_global]>需要为当前任务查找已有技能时，先读取" + index + "，再按索引查找。</RULE[user_global]></user_rules><skills>\nThe following items were excluded due to context budget limits: a, kitmesh-skill-index\n</skills>不展示的会话正文"
+	field := func(data []byte) []byte { return append(binary.AppendUvarint([]byte{10}, uint64(len(data))), data...) }
+	at := time.Date(2026, 12, 18, 14, 32, 8, 0, time.Local)
+	data := field(field([]byte(prompt)))
+	meta := field(binary.AppendUvarint([]byte{8}, uint64(at.Unix())))
+	sql := fmt.Sprintf("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); INSERT INTO gen_metadata VALUES(12,X'%x'),(13,X'00'); INSERT INTO steps VALUES(12,X'%x');", data, meta)
+	if err := exec.Command("sqlite3", db, sql).Run(); err != nil {
+		t.Fatal(err)
+	}
+	a := app.Open(l)
+	open := func() { a.InspectSkill(a.Model().Catalog.Unattributed[0], p.SurfaceScope{Host: p.Antigravity}) }
+	open()
+	view := ui.NewTester(func() { setTheme(); surfaceDialog(a) }, 860, 640)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		view.Frame()
+	}
+	expect := func(parts ...string) {
+		t.Helper()
+		text := strings.Join(view.Texts(), " ")
+		for _, part := range parts {
+			if !strings.Contains(text, part) {
+				t.Errorf("缺少 %s", part)
+			}
+		}
+		if strings.Contains(text, "不展示的会话正文") {
+			t.Error("显示了会话正文")
+		}
+	}
+	click("查看技术详情")
+	expect("Antigravity 所选请求", "尚未选择记录", "请求时间 未知", "索引裁剪 未知")
+	a.ObserveAntigravity(db, "")
+	view.Frame()
+	facts := func() {
+		t.Helper()
+		expect("sample.db · 请求 12", "请求时间 2026 年 12 月 18 日 14:32:08", "个人设置中提醒 AI 先查技能索引的那句话已进入请求", "普通索引因请求长度限制被裁去")
+		cells := a.Model().Inspection.Detail.Host.Cells
+		if len(cells) != 3 {
+			t.Fatal(cells)
+		}
+		for _, c := range cells {
+			if c.Verdict != p.Unknown {
+				t.Fatal(c)
+			}
+		}
+	}
+	facts()
+	expect("未选运行形态，不能用于判断技能是否加载。")
+	if strings.Contains(strings.Join(view.Texts(), " "), "静态技能清单") {
+		t.Fatal("未选形态提前显示模式")
+	}
+	view.Scroll(ui.Point{X: 420, Y: 400}, 0, 2000)
+	view.Frame()
+	click("选择运行形态")
+	view.Key(0, ui.KeyDown)
+	view.Key(0, ui.KeyEnter)
+	view.Frame()
+	facts()
+	expect("桌面应用", "静态技能清单（catalog.tsv）")
+	testkit.Write(t, db+"-shm", "")
+	a.ObserveAntigravity(db, "")
+	view.Frame()
+	expect("伴随文件", "请求时间 未知", "索引裁剪 未知")
+	if strings.Contains(strings.Join(view.Texts(), " "), "被裁去") {
+		t.Fatal("沿用旧裁剪结果")
+	}
+	click("关闭")
+	if a.Model().Inspection != nil {
+		t.Fatal("关闭后仍保留所选记录")
+	}
+	open()
+	view.Frame()
+	click("查看技术详情")
+	expect("尚未选择记录", "请求时间 未知")
 }

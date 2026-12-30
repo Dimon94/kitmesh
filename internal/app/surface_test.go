@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/discovery"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -18,6 +19,27 @@ import (
 func surfaceSample(t *testing.T) (testkit.Exposure, *app.App) {
 	t.Helper()
 	x := testkit.NewExposure(t)
+	// 让扫描独立找到另一份同名原件，不能单凭会话自报路径认领。
+	if err := os.Symlink(x.LinkedDir, filepath.Join(x.Locations.Home, ".agents/skills/linked")); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(x.Locations.Home, "package.json"), codexPackage)
+	for _, root := range []p.CanonicalPath{x.Main.Root, x.Linked.Root} {
+		for _, e := range discovery.ScanSource(root).Entries {
+			for i, s := range x.Sessions {
+				if s.Target.Dir == e.Dir {
+					x.Sessions[i].TargetDigest = e.Fingerprint
+					x.Sessions[i].ControlSession = "control"
+				}
+			}
+		}
+	}
+	x.Sessions[3].Level = p.Unselected
+	control := x.Sessions[1]
+	control.Session, control.ControlSession = "control", ""
+	control.Evidence = filepath.Join(x.Locations.Home, "sessions/control.jsonl")
+	testkit.Write(t, control.Evidence, `{"session":"control"}`)
+	x.Sessions = append(x.Sessions, control)
 	return x, surfaceOpen(t, x)
 }
 

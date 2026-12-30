@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath) {
+func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath, form *ui.Signal[string]) {
 	d := v.Detail
 	ui.Column().Style(s.Gap(7), s.Padding(10, 0, 0), s.NoShrink(true)).Children(func() {
 		hairline()
@@ -154,8 +154,8 @@ func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath) {
 			ui.Text("逐技能分发来源未知。请在原工具核对实际目标。")
 		}
 		if v.Report.Scope.Host == p.Antigravity {
-			heading("Antigravity 选定记录 · 仅解释规则与裁剪")
-			surfaceRequest(a, v)
+			heading("Antigravity 所选请求")
+			surfaceRequest(a, v, form)
 		}
 	})
 }
@@ -284,31 +284,35 @@ func verdict(v p.Verdict) string {
 	return map[p.Verdict]string{p.Unknown: "未知", p.Yes: "是", p.No: "否"}[v]
 }
 
-func surfaceRequest(a *app.App, v *app.Inspection) {
+func surfaceRequest(a *app.App, v *app.Inspection, form *ui.Signal[string]) {
 	fail := ui.NewSignal("")
-	switch r := v.Antigravity; {
+	r := v.Antigravity
+	source, button := "尚未选择记录", "选择 Antigravity 会话记录…"
+	at, rule, index := "未知", "未知", "未知"
+	switch {
 	case v.ReadingRequest:
-		ui.Text("正在读取所选记录…")
-	case r == nil:
-		ui.Text("尚未选择记录")
-	case r.Issue != nil:
-		ui.Text("未知 · " + r.Issue.Reason).Role(ui.RoleAlert)
-	default:
-		ui.Text(fmt.Sprintf("%s · 请求 %d", filepath.Base(r.Source), r.Request))
-		at := "未知"
-		if !r.At.IsZero() {
-			at = r.At.Local().Format("2006-01-02 15:04:05")
-		}
-		ui.Text("请求时间 " + at)
-		ui.Text("个人短规则进入请求：" + verdict(r.Rule))
-		ui.Text(map[projection.IndexListing]string{projection.IndexIncluded: "普通索引已进入技能段", projection.IndexTrimmed: "普通索引已被预算裁剪", projection.IndexNotListed: "普通索引未列入技能段"}[r.Index])
-		if v.AntigravityRuntime == "" {
-			ui.Text("运行形态未知。请在宿主中核实，不能据此判断会话加载。")
+		source = "正在读取所选记录…"
+	case r != nil:
+		button = "重新选择记录…"
+		source = filepath.Base(r.Source)
+		if r.Issue == nil {
+			source += fmt.Sprintf(" · 请求 %d", r.Request)
+			if !r.At.IsZero() {
+				at = r.At.Local().Format("2006 年 1 月 2 日 15:04:05")
+			}
+			if r.Rule != p.Unknown {
+				rule = "个人设置中提醒 AI 先查技能索引的那句话" + map[p.Verdict]string{p.Yes: "已进入请求", p.No: "未进入请求"}[r.Rule]
+			}
+			index = map[projection.IndexListing]string{
+				projection.IndexIncluded:  "普通索引已列入技能列表",
+				projection.IndexTrimmed:   "普通索引因请求长度限制被裁去",
+				projection.IndexNotListed: "普通索引未列入技能列表",
+			}[r.Index]
 		}
 	}
 	ui.Row().Style(line).Children(func() {
-		ui.Text("此记录不填写三项观测。").Style(muted, s.Grow(1))
-		pill("选择 Antigravity 会话记录…", false).Disabled(v.ReadingRequest).OnClick(func() {
+		ui.Text(source).Style(muted, s.Grow(1), s.MaxLines(1), s.NoShrink(false))
+		pill(button, false).Disabled(v.ReadingRequest).OnClick(func() {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.FocusedWindow(), Title: "选择 Antigravity 会话记录"})
 			if err != nil {
 				fail.Set("未能打开文件选择器，请重试。")
@@ -319,5 +323,33 @@ func surfaceRequest(a *app.App, v *app.Inspection) {
 			}
 		})
 	})
+	if r != nil && r.Issue != nil {
+		ui.Text("未知 · " + r.Issue.Reason).Role(ui.RoleAlert)
+	}
+	ui.Row().Style(line, s.Gap(7)).Children(func() {
+		ui.Text("运行形态")
+		ui.SelectNamed(form, []string{"", "app", "cli"}, func(value string) string {
+			return map[string]string{"": "未知", "app": "桌面应用", "cli": "命令行"}[value]
+		}).Label("选择运行形态").Disabled(r == nil || r.Issue != nil).Style(s.Width(116), s.Height(24), s.FontSize(12), s.Background(inset()), s.Radius(6), s.BorderWidth(0))
+		ui.Text(func() string {
+			if r == nil || r.Issue != nil {
+				return "请选择这次请求的运行形态。"
+			}
+			if form.Get() == "" {
+				return "未选运行形态，不能用于判断技能是否加载。"
+			}
+			return map[p.IndexMode]string{p.StaticIndex: "静态技能清单（catalog.tsv）", p.CLIIndex: "CLI Top-5"}[v.AntigravityMode]
+		}).Style(muted, s.FontSize(11))
+	})
+	fact := func(label, value string) {
+		ui.Row().Style(line).Children(func() {
+			ui.Text(label).Style(muted, s.Width(78))
+			ui.Text(value).Selectable()
+		})
+	}
+	fact("请求时间", at)
+	fact("个人指引", rule)
+	fact("索引裁剪", index)
+	ui.Text("仅解释所选请求，不代表技能已加载，也不改变上方三项观测。").Style(muted, s.FontSize(11))
 	ui.Show(func() bool { return fail.Get() != "" }, func() { ui.Text(fail).Role(ui.RoleAlert) })
 }

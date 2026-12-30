@@ -43,7 +43,7 @@ func TestLoadExposureS25RefreshesAfterIndexCutWithFailedRetirement(t *testing.T)
 	err = a.ConfirmExposurePlan(plan.ID)
 	report := a.Model().ExposureReport
 	if err == nil || !strings.Contains(err.Error(), dir) || report == nil || len(report.Outcomes) != 1 ||
-		report.Outcomes[0].Readback.Index != p.VerificationFailed {
+		report.Outcomes[0].Readback.Index != p.VerificationFailed || !report.Outcomes[0].Readback.IndexChanged {
 		t.Fatalf("需要索引行已撤但目录退场失败：%v %+v", err, report)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {

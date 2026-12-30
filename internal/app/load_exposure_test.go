@@ -356,3 +356,106 @@ func TestLoadExposureS25RejectsOrphanRuleAndAllowsSharedRule(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadExposureS25IndexChangedOnInterruptedConfirmation(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("需要可限制的文件权限")
+	}
+	for _, tc := range []struct {
+		stage      string
+		changed    bool
+		claimSaved bool
+		index      p.Verification
+	}{
+		{"beforeCut", false, false, p.VerificationFailed},
+		{"commit", true, false, p.Verified},
+		{"publish", true, true, p.Verified},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			l, _, sk, orig, table := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+			a := app.Open(l)
+			sel := batch2Selection(t, a, sk.ID, orig.Path, p.Codex, p.Direct)
+			plan := planScopedIndex(t, a, []p.Selection{sel}, 1)
+			entry := plan.Impact.Targets[0].Path
+			before := readFile(t, table)
+			oldEntry := readFile(t, filepath.Join(entry, "SKILL.md"))
+
+			dir := filepath.Dir(table)
+			switch tc.stage {
+			case "commit":
+				dir = support(l)
+			case "publish":
+				dir = entry
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chmodPath(t, dir, 0500)
+			t.Cleanup(func() { chmodPath(t, dir, info.Mode().Perm()) })
+			err = a.ConfirmExposurePlan(plan.ID)
+			report := a.Model().ExposureReport
+			if err == nil || report == nil || len(report.Outcomes) != 1 {
+				t.Fatalf("未到达 %s 中断阶段：%v %+v", tc.stage, err, report)
+			}
+			r := report.Outcomes[0].Readback
+			if r.ClaimSaved != tc.claimSaved || r.Index != tc.index ||
+				!bytes.Equal(oldEntry, readFile(t, filepath.Join(entry, "SKILL.md"))) {
+				t.Fatalf("确认未停在预定阶段：%+v", r)
+			}
+			after, err := os.ReadFile(table)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if changed := !bytes.Equal(before, after); changed != tc.changed || r.IndexChanged != changed {
+				t.Fatalf("索引实际变更=%t，预期=%t，最终回执=%t", changed, tc.changed, r.IndexChanged)
+			}
+		})
+	}
+}
+
+func TestLoadExposureS25IndexChangedWithSharedIndex(t *testing.T) {
+	for _, host := range []p.Host{p.Claude, p.Codex, p.Pi, p.Antigravity} {
+		t.Run(string(host), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(host))
+			_, sk, orig := batch1InstallPersonal(t, l, "one", map[p.Host]p.ExposureLevel{host: p.Indexed})
+			batch1InstallPersonal(t, l, "two", map[p.Host]p.ExposureLevel{host: p.Indexed})
+			a := app.Open(l)
+			sel := batch2Selection(t, a, sk.ID, orig.Path, host, p.ManualOnly)
+			plan := planScopedIndex(t, a, []p.Selection{sel}, 1)
+			target := plan.Impact.Targets[0]
+			table := filepath.Join(target.IndexPath, "catalog.tsv")
+			before := readFile(t, table)
+			if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+				t.Fatal(err)
+			}
+			after := readFile(t, table)
+			selected := []byte(filepath.Join(target.Path, "SKILL.md"))
+			peer := []byte(filepath.Join(filepath.Dir(target.Path), "two", "SKILL.md"))
+			if !bytes.Contains(before, selected) || bytes.Contains(after, selected) ||
+				!bytes.Contains(before, peer) || !bytes.Contains(after, peer) {
+				t.Fatal("索引应仅撤下所选行并保留共享消费者")
+			}
+			report := a.Model().ExposureReport
+			if report == nil || len(report.Outcomes) != 1 || !report.Outcomes[0].Readback.IndexChanged {
+				t.Errorf("成功撤行后最终回执缺少 IndexChanged：%+v", report)
+			}
+			history := loadreport.NewHistory(l)
+			rows := readUsageHistory(t, history)
+			last := rows[len(rows)-1]
+			if last.Host != host || len(last.Skills) != 2 || last.Skills[0].Level != p.ManualOnly ||
+				last.Skills[1].Level != p.Indexed || last.IndexTokens == 0 {
+				t.Fatalf("仅手动和共享按需用法未同时发布：%+v", last)
+			}
+			if err := os.Remove(usageHistoryPath(l)); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, table, string(before))
+			a.RefreshLoadReport()
+			if len(readUsageHistory(t, history)) != 0 {
+				t.Fatal("刷新接受了仅手动技能的残留索引行")
+			}
+		})
+	}
+}

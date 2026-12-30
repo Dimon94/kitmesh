@@ -298,7 +298,9 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 	}
 	for _, r := range projector.ReconcileBatch(ctx, active, batch.Records, &batch) {
 		i := positions[r.Target.Path]
-		if prior := results[i]; r.Entry == p.VerificationFailed && prior.Index == p.Verified && r.Index == p.NotApplicable {
+		prior := results[i]
+		r.IndexChanged = r.IndexChanged || prior.IndexChanged
+		if r.Entry == p.VerificationFailed && prior.Index == p.Verified && r.Index == p.NotApplicable {
 			r.Index, r.Rule = prior.Index, prior.Rule
 		}
 		results[i] = r

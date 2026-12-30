@@ -281,15 +281,59 @@ func (a *App) CloseInspection() {
 	a.model.Set(m)
 }
 
-// RefreshLoadReport 在启动扫描后写入本次用法快照并重算报表。登记受限或历史损坏时不写入。
-// 某宿主没有主张且历史中也没有它时不写空记录；有历史而主张已清空时写空用法，表示最后一次解除。
+type loadUpdate struct {
+	version uint64
+	view    *LoadView
+}
+
 func (a *App) RefreshLoadReport() {
-	m := a.model.Peek()
+	run := func() {
+		usage := a.readLoadReport(context.Background(), nil, nil)
+		publish := func() {
+			if a.exiting {
+				return
+			}
+			m := a.model.Peek()
+			if a.applyLoadUpdate(&m, usage) {
+				a.model.Set(m)
+			}
+		}
+		if a.post == nil {
+			publish()
+		} else {
+			a.post(publish)
+		}
+	}
+	if a.post == nil {
+		run()
+	} else {
+		go run()
+	}
+}
+
+func (a *App) applyLoadUpdate(m *SkillReadModel, usage loadUpdate) bool {
+	if usage.view == nil || usage.version != a.loadVersion.Load() {
+		return false
+	}
+	m.Load = usage.view
+	return true
+}
+
+func (a *App) readLoadReport(ctx context.Context, scan *Scan, previous []p.Claim) loadUpdate {
+	a.loadMu.Lock()
+	defer a.loadMu.Unlock()
+	var records p.Records
+	var blocked error
+	if scan == nil {
+		records, blocked = registry.New(a.locations).Load()
+	} else {
+		records, blocked = scan.Records, scan.Blocked
+	}
 	history := loadreport.NewHistory(a.locations)
 	now := a.now()
 	past, err := history.Load()
-	if err == nil && m.Blocked == nil {
-		if changes := a.loadSnapshots(m, past, now); len(changes) > 0 {
+	if err == nil && blocked == nil {
+		if changes := a.loadSnapshots(ctx, records, previous, past, now); ctx.Err() == nil && len(changes) > 0 {
 			if err = history.Append(changes); err == nil {
 				past, err = history.Load()
 			}
@@ -299,24 +343,32 @@ func (a *App) RefreshLoadReport() {
 	if err == nil {
 		view.Report = loadreport.MakeLoadReport(loadreport.Startups(a.locations.Home, loadreport.FirstDay(now)), past, now)
 	}
-	m = a.model.Peek()
-	m.Load = view
-	a.model.Set(m)
+	if ctx.Err() != nil {
+		return loadUpdate{}
+	}
+	return loadUpdate{version: a.loadVersion.Add(1), view: view}
 }
 
-// loadSnapshots 按登记主张为每个宿主生成一条用法。原件读不到或索引估算未知时跳过该宿主，不写猜测值。
-func (a *App) loadSnapshots(m SkillReadModel, past []p.LoadSnapshot, now time.Time) []p.LoadSnapshot {
+func (a *App) loadSnapshots(ctx context.Context, records p.Records, previous []p.Claim, past []p.LoadSnapshot, now time.Time) []p.LoadSnapshot {
 	var hosts []p.Host
-	for _, c := range m.Records.Claims {
+	for _, c := range records.Claims {
 		hosts = append(hosts, c.Host)
 	}
 	for _, h := range past {
 		hosts = append(hosts, h.Host)
 	}
 	slices.Sort(hosts)
+	projector := a.projector()
+	targets, _ := projector.ClaimTargets(records)
+	var oldTargets []p.InstallTarget
+	if len(previous) > 0 {
+		old := records
+		old.Claims = previous
+		oldTargets, _ = projector.ClaimTargets(old)
+	}
 	var changes []p.LoadSnapshot
 	for _, host := range slices.Compact(hosts) {
-		snapshot, ok := a.loadSnapshot(m, host, now)
+		snapshot, ok := a.loadSnapshot(ctx, projector, records, targets, oldTargets, host, now)
 		if ok && (len(snapshot.Skills) > 0 || slices.ContainsFunc(past, func(h p.LoadSnapshot) bool { return h.Host == host })) {
 			changes = append(changes, snapshot)
 		}
@@ -324,31 +376,54 @@ func (a *App) loadSnapshots(m SkillReadModel, past []p.LoadSnapshot, now time.Ti
 	return changes
 }
 
-func (a *App) loadSnapshot(m SkillReadModel, host p.Host, now time.Time) (p.LoadSnapshot, bool) {
+func (a *App) loadSnapshot(ctx context.Context, projector *projection.Projection, records p.Records, targets, oldTargets []p.InstallTarget, host p.Host, now time.Time) (p.LoadSnapshot, bool) {
 	snapshot := p.LoadSnapshot{At: now, Host: host}
 	indexed := false
-	for _, c := range m.Records.Claims {
+	for _, c := range records.Claims {
 		if c.Host != host {
 			continue
 		}
-		i := slices.IndexFunc(m.Records.Managed, func(s p.ManagedSkill) bool { return s.ID == c.ID })
+		i := slices.IndexFunc(records.Managed, func(s p.ManagedSkill) bool { return s.ID == c.ID })
 		if i < 0 {
 			return snapshot, false
 		}
-		original := filepath.Join(string(m.Records.Managed[i].CheckoutRoot), filepath.FromSlash(c.ID.RelativeDir), "SKILL.md")
+		managed := records.Managed[i]
+		level := verifiedLoadLevel(ctx, projector, records, managed, c, targets, oldTargets)
+		if level == p.Unselected {
+			return snapshot, false
+		}
+		original := filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(c.ID.RelativeDir), "SKILL.md")
 		name, description, err := discovery.Metadata(original)
 		if err != nil {
 			return snapshot, false
 		}
-		snapshot.Skills = append(snapshot.Skills, p.SkillUsage{Name: name, Level: c.Level, Tokens: loadreport.StartupTokens(name, description)})
-		indexed = indexed || c.Level == p.Indexed
+		snapshot.Skills = append(snapshot.Skills, p.SkillUsage{Name: name, Level: level, Tokens: loadreport.StartupTokens(name, description)})
+		indexed = indexed || level == p.Indexed
 	}
 	if indexed {
-		health := a.projector().InspectIndex(host, indexMode(m.Records, host))
+		health := projector.InspectIndex(host, indexMode(records, host))
 		if !health.FirstTurn.Known {
 			return snapshot, false
 		}
 		snapshot.IndexTokens = health.FirstTurn.Value
 	}
 	return snapshot, true
+}
+
+func verifiedLoadLevel(ctx context.Context, projector *projection.Projection, records p.Records, managed p.ManagedSkill, claim p.Claim, targets, oldTargets []p.InstallTarget) p.ExposureLevel {
+	if claim.Level == p.Disabled {
+		for _, h := range projector.ExitResidue(records, managed) {
+			if h.Host == claim.Host && h.Entry == "" && h.Rule == "" && len(h.Rows) == 0 && len(h.Gaps) == 0 {
+				return p.Disabled
+			}
+		}
+		return p.Unselected
+	}
+	for _, candidates := range [][]p.InstallTarget{targets, oldTargets} {
+		i := slices.IndexFunc(candidates, func(t p.InstallTarget) bool { return t.Claim.ID == claim.ID && t.Claim.Host == claim.Host })
+		if i >= 0 && Installed(projector.InspectInstallationContext(ctx, candidates[i])) {
+			return candidates[i].Claim.Level
+		}
+	}
+	return p.Unselected
 }

@@ -133,6 +133,7 @@ type ExposureOutcomeReport struct {
 	Rechecked      bool
 	RecheckSummary []string
 	Err            error
+	withdrew       bool
 }
 
 // MagpieManaged 判定个人目录是否来自 Magpie 旧库或受其关联记录管理。
@@ -658,6 +659,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		} else if report != nil && scan.Blocked != nil {
 			report.Err = errors.Join(report.Err, scan.Blocked)
 		}
+		usage := a.loadAfterExposure(&plan, report, records, &scan)
 
 		publish := func() {
 			if a.exiting {
@@ -673,6 +675,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 				current.retainUpdates(scan, view)
 				current.Scan, current.CheckView = scan, view
 			}
+			a.applyLoadUpdate(&current, usage)
 			if stale != nil {
 				current.ExposurePreview = stale
 				a.publish(current)
@@ -685,9 +688,6 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 			current.ExposureReport = report
 			current.Exposure = &ExposureResult{Origin: plan.Origin, Impact: plan.Impact, Err: report.Err}
 			a.publish(current)
-			if review.version == a.publishedExposure && report.Exit != nil && report.Exit.Stage == ExitComplete && report.Exit.Disclosure.Action == ExitRelease {
-				a.RefreshLoadReport()
-			}
 			a.checkOnOpen()
 		}
 		if a.post == nil {
@@ -705,6 +705,33 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 	}
 	go run()
 	return nil
+}
+
+func (a *App) loadAfterExposure(plan *ExposureConfirm, report *ExposureOutcomeReport, before p.Records, scan *Scan) loadUpdate {
+	if report == nil || plan.Impact.Operation == p.ProjectLevel {
+		return loadUpdate{}
+	}
+	wrote := report.withdrew || scan.Blocked == nil &&
+		(!slices.Equal(before.Claims, scan.Records.Claims) || !reflect.DeepEqual(before.Managed, scan.Records.Managed))
+	if report.Exit != nil {
+		wrote = wrote || slices.ContainsFunc(report.Exit.Items, func(item ExitItem) bool { return item.Status == ExitRemoved })
+	}
+	var previous []p.Claim
+	for _, o := range report.Outcomes {
+		r, work := o.Readback, o.Target.Work
+		wrote = wrote || o.RuleApplied || len(r.EntryCompleted) > 0 ||
+			r.Index == p.Verified && (work.IndexExit != nil || work.AddIndexRow || len(work.IndexFiles) > 0)
+		if o.Err != nil {
+			i := slices.IndexFunc(before.Claims, func(c p.Claim) bool { return c.ID == o.ID && c.Host == o.Host })
+			if i >= 0 && before.Claims[i].Level != p.Disabled && before.Claims[i].Level != o.Level {
+				previous = append(previous, before.Claims[i])
+			}
+		}
+	}
+	if !wrote {
+		return loadUpdate{}
+	}
+	return a.readLoadReport(context.Background(), scan, previous)
 }
 
 func (a *App) executeExposurePlan(ctx context.Context, plan *ExposureConfirm, records p.Records, chain []codexTransition, piChain []piTransition) (*ExposureOutcomeReport, *ExposureConfirm, []codexTransition, []piTransition) {
@@ -876,7 +903,8 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 	}
 
 	report := &ExposureOutcomeReport{Origin: plan.Origin, Kind: ExposureChangeConfirm}
-	readbacks, commitErr := a.applyPersonalTargets(ctx, plan.Impact, plan.exits, fresh.Records)
+	readbacks, withdrew, commitErr := a.applyPersonalTargets(ctx, plan.Impact, plan.exits, fresh.Records)
+	report.withdrew = withdrew
 	var errs []error
 	for i, r := range readbacks {
 		t := plan.Impact.Targets[i]

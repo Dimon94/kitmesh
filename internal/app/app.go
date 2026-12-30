@@ -118,6 +118,8 @@ type App struct {
 	codexWriteSeq                      atomic.Uint64
 	piReplaceMu                        sync.Mutex
 	piWriteSeq                         atomic.Uint64
+	loadMu                             sync.Mutex
+	loadVersion                        atomic.Uint64
 	nextPreview                        PreviewID
 	afterScan                          []func()
 }
@@ -139,7 +141,6 @@ func OpenWithPost(locations p.Locations, post func(func())) *App {
 	a.updates = updaterun.New(locations, a.registry, g, a.projector(), a.recordUpdate)
 	a.post = post
 	a.readFile, a.writeExposure = readmodel.Reader, a.applyExposure
-	a.afterScan = append(a.afterScan, a.RefreshLoadReport)
 	a.Rescan()
 	return a
 }
@@ -215,15 +216,20 @@ func (a *App) commitProject(change registry.Change) error {
 
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
 func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
-	read := func(ctx context.Context) (Scan, CheckView) {
+	opening := !a.model.Peek().Loaded
+	read := func(ctx context.Context) (Scan, CheckView, loadUpdate) {
 		next := a.scanForDisplay(ctx, load)
 		view := a.inspect(ctx, next)
 		if prepare != nil && ctx.Err() == nil {
 			prepare(&next, &view)
 		}
-		return next, view
+		var usage loadUpdate
+		if opening && ctx.Err() == nil {
+			usage = a.readLoadReport(ctx, &next, nil)
+		}
+		return next, view, usage
 	}
-	publish := func(next Scan, view CheckView) {
+	publish := func(next Scan, view CheckView, usage loadUpdate) {
 		if a.exiting {
 			return
 		}
@@ -238,6 +244,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 			m.Inspection = nil
 		}
 		m.CheckView = view
+		a.applyLoadUpdate(&m, usage)
 		a.publish(m)
 		for _, publish := range a.afterScan {
 			publish()
@@ -259,11 +266,11 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 	go func() {
 		defer close(op.done)
 		defer cancel()
-		next, view := read(ctx)
+		next, view, usage := read(ctx)
 		if ctx.Err() == nil {
 			a.post(func() {
 				a.scanning = nil
-				publish(next, view)
+				publish(next, view, usage)
 			})
 		}
 	}()

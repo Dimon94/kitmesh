@@ -198,12 +198,12 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 }
 
 func (a *App) applyExposure(review ExposureReview) error {
-	readbacks, _ := a.applyPersonalTargets(context.Background(), review.Impact, review.exits, review.records)
+	readbacks, _, _ := a.applyPersonalTargets(context.Background(), review.Impact, review.exits, review.records)
 	return exposureErrors(readbacks)
 }
 
 // applyPersonalTargets 按各槽阶段提交，发布新入口前须有已核实的登记。结果沿用披露顺序。
-func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits []p.ExitScope, records p.Records) ([]p.Readback, error) {
+func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits []p.ExitScope, records p.Records) ([]p.Readback, bool, error) {
 	projector := a.projector()
 	batch := projection.NewExitBatch(records, exits)
 	batch.WatchIndex(approved.Targets)
@@ -213,10 +213,12 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		positions[t.Path] = i
 	}
 	var removed []string
+	withdrew := false
 	for _, exit := range exits {
 		for i, t := range exit.Targets {
 			one := p.ExitScope{Scope: exit.Scope, ID: exit.ID, Claims: exit.Claims[i : i+1], Targets: exit.Targets[i : i+1]}
 			w, err := a.commitNextExit(projector, one, &batch)
+			withdrew = withdrew || len(w.Removed) > 0
 			r := p.Readback{Target: t, Entry: p.Verified, Index: p.NotApplicable, Rule: p.NotApplicable}
 			if err == nil {
 				removed = append(removed, w.Removed...)
@@ -287,7 +289,7 @@ func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits
 		}
 		results[i] = r
 	}
-	return results, commitErr
+	return results, withdrew, commitErr
 }
 
 func (a *App) claimSaveFailure(r p.Readback, err error) p.Readback {

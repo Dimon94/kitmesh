@@ -31,6 +31,7 @@ type CheckView struct {
 }
 
 type operation struct {
+	ctx          context.Context
 	cancel       context.CancelFunc
 	done         chan struct{}
 	rescanned    bool
@@ -360,6 +361,9 @@ func (a *App) TerminateInFlight() {
 		a.inFlight = nil
 		m := a.model.Peek()
 		m.Progress = nil
+		if m.Updates.Busy() {
+			m.Updates = UpdateView{}
+		}
 		a.model.Set(m)
 	}
 	if a.scanning != nil {

@@ -25,13 +25,14 @@ type Registry struct {
 	observations    map[personal.CanonicalPath]personal.Observation
 	restricted      os.FileInfo
 	failedResetPath string
+	move            func(from, to string) error
 	replace         func(from, to string) (bool, error)
 }
 
 var _ personal.Registry = (*Registry)(nil)
 
 func New(locations personal.Locations) *Registry {
-	return &Registry{home: locations.Home, replace: replaceFile, path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
+	return &Registry{home: locations.Home, replace: replaceFile, move: moveDirectory, path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "registry.json")}
 }
 
 type Reason string

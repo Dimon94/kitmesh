@@ -127,12 +127,7 @@ func (a *Audit) read() (document, []Item, error) {
 
 type storedRecord struct {
 	record
-	RunID        string        `json:"updateRunID"`
-	Phase        string        `json:"updateRunPhase"`
-	UpdateTarget *updateTarget `json:"updateRunTarget"`
-	Plan         *updatePlan   `json:"updateRunPlan"`
-	Failure      string        `json:"updateFailureReason"`
-	Takeover     *struct {
+	Takeover *struct {
 		ToolName   string `json:"toolName"`
 		Succeeded  *int   `json:"succeededCount"`
 		Failed     *int   `json:"failedCount"`
@@ -146,7 +141,7 @@ func (r storedRecord) item() (Item, bool) {
 	if r.Action != "source-mapping" && (r.Path != "" || r.Target != nil) ||
 		r.Action != "check-run" && r.Scope != nil ||
 		r.Action != "one-click-takeover" && r.Takeover != nil ||
-		r.Action != "update-run" && (r.RunID != "" || r.Phase != "" || r.UpdateTarget != nil || r.Plan != nil || r.Failure != "") {
+		r.Action != "update-run" && (r.Noop || r.RunID != "" || r.Phase != "" || r.UpdateTarget != nil || r.Plan != nil || r.Failure != "") {
 		return Item{}, false
 	}
 	switch r.Action {

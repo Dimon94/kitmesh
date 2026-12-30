@@ -16,6 +16,12 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 - 旧版迁移：首次启动前使用 repo://script/migrate_to_kitmesh.py，默认只读，显式传入 `--apply` 后迁移旧登记库、接管目录和受管宿主入口。常规启动只读取 KitMesh 数据目录。
 
+## Go 桌面技能更新（#260）
+
+- repo://cmd/kitmesh/update.go 从技能列表发起单项、勾选或全部更新。搜索、项目范围、来源、宿主和状态只改变可见行。全部更新按实际检出根和受管原件列出所有候选，披露筛选外目录、共享读者和使用位置。
+- repo://internal/app/update.go 与检查共用运行槽。repo://internal/updaterun/ 核对身份、冻结计划并消费一次确认。取消使确认失效，退出停止在途工作。执行正常返回后完整重扫一次，重新检查不重做失败项。
+- repo://internal/git/ 对干净检出执行精确提交的快进，暂存受管副本完整目录。repo://internal/registry/ 核对原件与登记后替换。repo://internal/projection/ 只刷新获授权的入口与索引。repo://internal/audit/ 按项保存结果，最近活动可回看并定位。模块与复跑入口见 repo://internal/AGENTS.md 的 M08。
+
 ## Go 桌面 MCP 个人配置
 
 repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。

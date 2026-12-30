@@ -41,23 +41,31 @@ type exposureRun struct {
 	origins     sources
 }
 
-func (s *Projection) run() *exposureRun {
+func (s *Projection) run() *exposureRun { return s.runContext(context.Background()) }
+
+func (s *Projection) runContext(ctx context.Context) *exposureRun {
 	available, unavailable := hostprofile.InstallOptions(s.locations)
 	return &exposureRun{
-		s: s, profiles: profilesByHost(available), unavailable: unavailable, scan: discovery.Scan(discovery.Roots(s.locations.Home), nil),
-		origins: sources{context.Background(), make(map[p.CanonicalPath]p.ScanResult)},
+		s: s, profiles: profilesByHost(available), unavailable: unavailable, scan: discovery.ScanContext(ctx, discovery.Roots(s.locations.Home), nil),
+		origins: sources{ctx, make(map[p.CanonicalPath]p.ScanResult)},
 	}
 }
 
 // PreviewExposure 只读。个人档位与停用逐项生成目标；解除按现有主张列出待撤入口；
 // 选择或修复索引列出该宿主全部按需目标。项目范围交由项目调和处理。
 func (s *Projection) PreviewExposure(selection p.SelectionSet, catalog p.Catalog, records p.Records) (p.Impact, error) {
+	return s.PreviewExposureContext(context.Background(), selection, catalog, records)
+}
+
+func (s *Projection) PreviewExposureContext(ctx context.Context, selection p.SelectionSet, catalog p.Catalog, records p.Records) (p.Impact, error) {
 	impact := p.Impact{Scope: selection.Scope, Operation: selection.Operation}
 	if selection.Scope.Workspace != "" {
 		return impact, blocked(string(selection.Scope.Workspace), "项目档位不经个人调和。请从项目设置调整。")
 	}
-	x := s.run()
+	x := s.runContext(ctx)
 	switch selection.Operation {
+	case UpdateExisting:
+		return x.previewUpdate(selection, catalog, records), ctx.Err()
 	case p.SelectIndexMode, p.RepairIndex:
 		profile, ok := x.profiles[selection.Scope.Host]
 		if !ok {
@@ -343,7 +351,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-func applyPlan(t p.InstallTarget, plan entryPlan) error {
+func applyPlan(ctx context.Context, t p.InstallTarget, plan entryPlan) error {
 	exists, err := directory(t.Path)
 	if err != nil {
 		return err
@@ -355,11 +363,17 @@ func applyPlan(t p.InstallTarget, plan entryPlan) error {
 		return installEntry(t.Path, plan.write)
 	}
 	for _, a := range plan.write {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := replaceArtifact(a); err != nil {
 			return err
 		}
 	}
 	for _, path := range plan.remove {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := removeIfExists(path); err != nil {
 			return err
 		}
@@ -520,10 +534,15 @@ func hostNames(hosts []p.Host) []string {
 // 其他档位须等该宿主的索引行撤回后才去掉隔离或删除入口，索引失败时入口保持原样。实物一致时零写。
 // 项目范围不经此入口，非空 Scope.Workspace 整批拒绝且零写入。
 func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readback {
+	return s.ReconcileContext(context.Background(), approved, committed)
+}
+
+func (s *Projection) ReconcileContext(ctx context.Context, approved p.Impact, committed p.Records) []p.Readback {
 	if approved.Scope.Workspace != "" {
 		return rejectAll(approved.Targets, fmt.Sprintf("%s 是项目范围，不经个人调和。请从项目设置调整。", approved.Scope.Workspace))
 	}
-	x := s.run()
+	x := s.runContext(ctx)
+	updating := approved.Operation == UpdateExisting
 	results := make([]p.Readback, len(approved.Targets))
 	rows := make([]indexRow, len(results))
 	pending := make([]func() error, len(results))
@@ -537,8 +556,11 @@ func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readb
 		if !slices.Contains(hosts, t.Claim.Host) {
 			hosts = append(hosts, t.Claim.Host)
 		}
-		row, apply, err := x.reconcileEntry(t, committed, unstable)
-		if err == nil && t.Claim.Level == p.Indexed {
+		row, apply, err := x.reconcileEntry(t, committed, unstable, updating)
+		if ctx.Err() != nil {
+			return results
+		}
+		if err == nil && (updating || t.Claim.Level == p.Indexed) {
 			err, apply = apply(), nil
 		}
 		if err != nil {
@@ -547,6 +569,15 @@ func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readb
 			r.Entry = p.Verified
 		}
 		rows[i], pending[i], results[i] = row, apply, r
+	}
+	if updating {
+		for _, host := range hosts {
+			if ctx.Err() != nil {
+				return results
+			}
+			x.refreshRows(host, committed, rows, results)
+		}
+		return results
 	}
 	// 入口复核失败的目标不改档：索引按磁盘现状保留其旧行，其余目标照新主张同步。
 	synced := committed
@@ -569,6 +600,9 @@ func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readb
 	}
 	for _, host := range hosts {
 		health := p.IndexHealth{State: p.IndexFailed}
+		if ctx.Err() != nil {
+			return results
+		}
 		if unstable == nil {
 			health = s.SyncIndex(host, synced)
 		}
@@ -617,7 +651,7 @@ func (s *Projection) Reconcile(approved p.Impact, committed p.Records) []p.Readb
 }
 
 // reconcileEntry 复核目标并返回待执行的入口写入；复核失败时不返回写入。
-func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, unstable error) (indexRow, func() error, error) {
+func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, unstable error, updating bool) (indexRow, func() error, error) {
 	if unstable != nil {
 		return indexRow{}, nil, unstable
 	}
@@ -631,7 +665,14 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 	}
 	row := rowFor(t, entry)
 	preserved, err := entrances(t, entry.Name, profile, x.scan, p.Catalog{}, true)
-	if err == nil && !sameReaders(preserved, t.Preserved) {
+	before := t.Preserved
+	if updating {
+		// 另一宿主的专属入口手改只影响它自己的刷新。
+		unrelated := func(i p.Installation) bool { return !slices.Contains(i.Hosts, t.Claim.Host) }
+		preserved = slices.DeleteFunc(preserved, unrelated)
+		before = slices.DeleteFunc(slices.Clone(before), unrelated)
+	}
+	if err == nil && !sameReaders(preserved, before) {
 		err = blocked(t.Path, "共享入口或读者已变化。请重新预览后确认。")
 	}
 	if err != nil {
@@ -648,15 +689,20 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, uns
 	if err != nil {
 		return row, nil, err
 	}
-	plan, err := planEntry(t, files, entry)
+	var plan entryPlan
+	if updating {
+		plan, err = updatePlan(t, files)
+	} else {
+		plan, err = planEntry(t, files, entry)
+		if err == nil && (t.Work.EntryDigest != plan.digest() || !slices.Equal(plan.paths(), t.Work.EntryFiles)) {
+			err = blocked(t.Path, "入口或原件在确认后已变化。请重新预览后确认。")
+		}
+	}
 	if err != nil {
 		return row, nil, err
 	}
-	if t.Work.EntryDigest != plan.digest() || !slices.Equal(plan.paths(), t.Work.EntryFiles) {
-		return row, nil, blocked(t.Path, "入口或原件在确认后已变化。请重新预览后确认。")
-	}
 	return row, func() error {
-		if err := applyPlan(t, plan); err != nil {
+		if err := applyPlan(x.origins.ctx, t, plan); err != nil {
 			return err
 		}
 		return entryReadback(t, files)

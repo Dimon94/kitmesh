@@ -76,11 +76,16 @@ func (r repository) run(ctx context.Context, timeout time.Duration, args ...stri
 			}
 		}
 	}
+	lazy := "GIT_NO_LAZY_FETCH=1"
+	// 公开历史使用 blob:none。只有提取已核实树的文件时允许按对象补取。
+	if r.anonymousHome != "" && timeout == network && args[0] == "cat-file" {
+		lazy = "GIT_NO_LAZY_FETCH=0"
+	}
 	cmd := CommandContext(ctx, append(flags, args...)...)
 	cmd.Dir = r.dir
 	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=false", "SSH_ASKPASS=false", "GCM_INTERACTIVE=never",
 		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes",
-		"GIT_ALLOW_PROTOCOL="+protocols, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
+		"GIT_ALLOW_PROTOCOL="+protocols, "GIT_OPTIONAL_LOCKS=0", lazy, "LC_ALL=C")
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()

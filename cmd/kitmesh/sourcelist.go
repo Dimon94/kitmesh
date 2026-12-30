@@ -41,7 +41,8 @@ type listRow struct {
 	avatar                           *ui.Signal[*ui.Bitmap]
 	levels                           []levelChoice
 	agents                           []agentButton
-	update, project                  bool
+	update                           func()
+	project                          bool
 	read                             func()
 	open                             *ui.Signal[bool]
 }
@@ -184,8 +185,8 @@ func renderRow(v listRow) {
 				s.Width(24), s.Height(26), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Focused(s.Opacity(1))).
 				Children(func() { symbol("ellipsis", 16) })
 		}
-		if v.update {
-			pill("更新", false).Disabled(true)
+		if v.update != nil {
+			v.update()
 		}
 		if v.level != "" {
 			levelButton(v)
@@ -232,9 +233,11 @@ type member struct {
 }
 
 type group struct {
-	key, title             string
-	local, project, update bool
-	all, visible           []member
+	key, title     string
+	local, project bool
+	targets        []updateTarget
+	owner          string
+	all, visible   []member
 }
 
 // 只重排展示。搜索沿用 App 给出的行身份，聚合操作始终针对完整来源。
@@ -253,12 +256,7 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelect
 	for _, i := range m.Catalog.BindableCopies {
 		copies[i.RowID] = append(copies[i.RowID], i)
 	}
-	candidates := map[p.SkillID]bool{}
-	for _, c := range m.Candidates() {
-		for _, id := range c.Skills {
-			candidates[id] = true
-		}
-	}
+	targets := updateTargets(m)
 	byKey := map[string]*group{}
 	var out []*group
 	add := func(k p.Skill) {
@@ -289,7 +287,14 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelect
 			r.bind(m.Records)
 		}
 		g.all = append(g.all, r)
-		g.update = g.update || candidates[k.ID]
+		for _, target := range targets {
+			if target.includes(k) && !slices.ContainsFunc(g.targets, func(v updateTarget) bool { return v.path == target.path }) {
+				g.targets = append(g.targets, target)
+			}
+		}
+		if !project && !local {
+			g.owner, _ = readmodel.Repository(k)
+		}
 		if (m.Query == "" || matched[k.RowID]) && (f.source == "" || f.source == key) && f.matches(r, hosts[k.RowID], m) {
 			g.visible = append(g.visible, r)
 		}
@@ -300,7 +305,23 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelect
 	for _, r := range m.Catalog.Unattributed {
 		add(p.Skill{Row: r})
 	}
-	out = slices.DeleteFunc(out, func(g *group) bool { return len(g.visible) == 0 || updates && !g.update })
+	repos := map[string]map[string]bool{}
+	for _, g := range out {
+		if g.owner == "" {
+			continue
+		}
+		if repos[g.owner] == nil {
+			repos[g.owner] = map[string]bool{}
+		}
+		_, repo := readmodel.Repository(p.Skill{ID: g.all[0].id, Row: g.all[0].Row})
+		repos[g.owner][repo] = true
+	}
+	for _, g := range out {
+		if len(repos[g.owner]) < 2 {
+			g.owner = ""
+		}
+	}
+	out = slices.DeleteFunc(out, func(g *group) bool { return len(g.visible) == 0 || updates && len(g.targets) == 0 })
 	slices.SortStableFunc(out, func(a, b *group) int {
 		if a.project != b.project {
 			if a.project {
@@ -313,6 +334,9 @@ func groups(m app.SkillReadModel, scope windowScope, updates bool, f skillSelect
 				return 1
 			}
 			return -1
+		}
+		if a.owner != b.owner {
+			return cmp.Compare(a.owner, b.owner)
 		}
 		return cmp.Compare(a.title, b.title)
 	})
@@ -358,6 +382,16 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 		list := groups(m, scope, updates, selection)
 		result := sourceRows{rows: make(map[string]sourceEntry, len(list))}
 		for i, g := range list {
+			if g.owner != "" {
+				key := "account:" + g.owner
+				if i == 0 || list[i-1].owner != g.owner {
+					result.keys = append(result.keys, key)
+					result.rows[key] = sourceEntry{g: &group{key: key, title: g.owner}}
+				}
+				if m.Query == "" && !window.disclosure(key, false).Get() {
+					continue
+				}
+			}
 			heading := ""
 			if g.project && (i == 0 || !list[i-1].project) {
 				heading = "项目技能，只在各自的项目里用"
@@ -375,6 +409,18 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 	ui.For(func() []string { return data.Get().keys }, func(key string) string { return "card:" + key }, func(key string) {
 		row := ui.NewMemoFunc(func() sourceEntry { return data.Get().rows[key] }, func(a, b sourceEntry) bool { return reflect.DeepEqual(a, b) })
 		ui.Column().Style(transition(uimotion.Row), s.Gap(8), s.NoShrink(true)).Children(func() {
+			if strings.HasPrefix(key, "account:") {
+				owner := strings.TrimPrefix(key, "account:")
+				open := window.disclosure(key, false)
+				if ui.Untrack(a.Model).Query != "" {
+					ui.Text(owner).Style(muted)
+					return
+				}
+				ui.Column().Style(card).Children(func() {
+					renderRow(listRow{title: owner, key: key, detail: "多个仓库", open: open, badge: strings.ToUpper(string([]rune(owner)[0]))})
+				})
+				return
+			}
 			sourceCard(a, window, edit, row.Get)
 		})
 	})
@@ -429,7 +475,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 			}
 			single := len(g.all) == 1 && !g.local && !g.project
 			first, _ := utf8.DecodeRuneInString(g.title)
-			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all)), update: g.update}
+			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all))}
 
 			if window.skills.count() > 0 && len(g.visible) < len(g.all) {
 				header.detail = fmt.Sprintf("%d 个匹配技能", len(g.visible))
@@ -448,7 +494,29 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 				}
 			}
 
+			if len(g.targets) == 1 {
+				header.update = func() { updateControls(a, g.targets[0], open) }
+			}
 			renderRow(header)
+			if len(g.targets) > 1 {
+				for _, target := range g.targets {
+					hairline()
+					ui.Row().Style(line, s.Padding(7, 10)).Children(func() {
+						ui.Text(string(target.path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
+						updateControls(a, target, nil)
+					})
+				}
+			}
+			if len(g.targets) == 1 && open != nil && g.targets[0].direct {
+				target := g.targets[0]
+				ui.Show(open, func() {
+					ui.Column().Style(s.Padding(14, 16), s.Gap(6)).Children(func() {
+						ui.Text("本次更新范围 · 核对一致才直接更新").Style(s.FontWeight(s.Semibold))
+						checkoutDisclosure(a.Model(), target.plan, true)
+						ui.Text("只更新这份检出。其他目录、入口和项目设置保持原样。").Style(muted)
+					})
+				})
+			}
 		})
 		inlineExpansion(open, func() {
 			ui.Box().Style(s.Height(1))

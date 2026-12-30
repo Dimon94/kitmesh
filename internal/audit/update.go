@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 // Update 保留原检出和引用。受管副本沿用 Branch 存仓库、Upstream 存文件的旧约定。
 type Update struct {
+	Noop                            bool
 	RunID                           string
 	Checkout                        personal.CanonicalPath
 	Branch, Upstream                string
@@ -55,7 +57,7 @@ var failureGuidance = map[string]struct{ reason, recovery string }{
 }
 
 func (r storedRecord) updateItem(it Item) (Item, bool) {
-	if r.RunID == "" || r.UpdateTarget == nil && r.Plan == nil {
+	if r.Noop && r.Outcome != "success" || r.RunID == "" || r.UpdateTarget == nil && r.Plan == nil {
 		return Item{}, false
 	}
 	target := r.UpdateTarget
@@ -73,7 +75,7 @@ func (r storedRecord) updateItem(it Item) (Item, bool) {
 		}
 	}
 	it.Target = id
-	u := &Update{RunID: r.RunID, Checkout: target.Checkout, Branch: target.Branch, Upstream: target.Upstream, FailureReason: r.Failure}
+	u := &Update{Noop: r.Noop, RunID: r.RunID, Checkout: target.Checkout, Branch: target.Branch, Upstream: target.Upstream, FailureReason: r.Failure}
 	it.Update = u
 	if r.Plan != nil {
 		u.Plan = r.Plan.snapshot(id)
@@ -171,4 +173,30 @@ func validSource(s string) bool {
 	}
 	port, err := strconv.ParseUint(u.Port(), 10, 16)
 	return err == nil && port != 0
+}
+
+var _ personal.RecordUpdate = (*Audit)(nil).RecordUpdate
+
+// RecordUpdate 只追加调用方已发生的阶段。返回错误只表示历史未确认，不能据此重做更新。
+func (a *Audit) RecordUpdate(event personal.UpdateEvent) error {
+	skill := func(id personal.SkillID) mappingTarget {
+		return mappingTarget{Source: id.Source, RelativeDir: new(id.RelativeDir)}
+	}
+	target := updateTarget{Skill: skill(event.Target), Checkout: event.Checkout, Branch: event.Branch, Upstream: event.Upstream}
+	entry := record{Action: "update-run", Noop: event.Noop, RunID: event.RunID, Phase: string(event.Phase), Outcome: string(event.Outcome), Failure: string(event.FailureReason)}
+	if plan := event.Plan; plan != nil {
+		entry.Plan = &updatePlan{updateTarget: target, CurrentHeadSHA: plan.CurrentHeadSHA, TargetSHA: plan.TargetSHA, BehindCount: plan.BehindCount}
+		for _, id := range plan.AffectedSkills {
+			entry.Plan.AffectedSkills = append(entry.Plan.AffectedSkills, skill(id))
+		}
+	} else {
+		entry.UpdateTarget = &target
+	}
+	if _, ok := (storedRecord{record: entry}).updateItem(Item{}); !ok {
+		return invalidHistory
+	}
+	if err := a.append(entry); err != nil {
+		return fmt.Errorf("更新历史未确认，请检查 %s 的内容和写入权限：%w", a.path, err)
+	}
+	return nil
 }

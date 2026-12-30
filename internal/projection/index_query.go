@@ -94,7 +94,6 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		return indexQueryResult(p.Unchecked, link, "索引缺少查询链接。", repairIndexQuery)
 	}
 	var probe indexRow
-	owners := make(map[string]marker, len(disk.rows))
 	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {
 		row := disk.rows[path]
 		m, err := indexRowMarker(row, t)
@@ -104,7 +103,6 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		if err != nil {
 			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Reason, repairIndexQuery)
 		}
-		owners[path] = m
 		// 查询裁掉边缘空白及零宽空格，再做大小写折叠。折叠不会删掉这些字符。
 		// 排除会被裁剪或不能传入进程的名称后，最小路径在完全匹配组排第一。
 		if probe.Path == "" && row.Name != "" && !strings.ContainsRune(row.Name, 0) &&
@@ -134,7 +132,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	}
 	seen := make(map[string]bool, len(paths))
 	for _, path := range paths {
-		owner, indexed := owners[path]
+		row, indexed := disk.rows[path]
 		if !indexed {
 			return indexQueryResult(p.IndexQueryMismatch, t.IndexPath, "查询返回索引外的路径。", repairIndexQuery)
 		}
@@ -142,14 +140,14 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 			return indexQueryResult(p.IndexQueryMismatch, path, "查询返回重复路径。", reinstallIndexTool)
 		}
 		seen[path] = true
-		err := verifyIndexQueryBody(ctx, path, owner, records)
+		err := verifyIndexQueryHit(ctx, row, t, records)
 		if ctx.Err() != nil {
 			return interruptedIndexQuery(t.IndexPath, ctx.Err())
 		}
 		if err != nil {
 			problem := issue(path, err)
 			return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason,
-				"请恢复原件，或刷新该技能的受管入口后重新核对。")
+				"请恢复原件或受管入口后重新核对。")
 		}
 	}
 	err = s.recheckIndexQuery(t, disk, dirID)
@@ -158,7 +156,11 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	}
 	if err != nil {
 		problem := issue(t.IndexPath, err)
-		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason, retryIndexQuery)
+		next := retryIndexQuery
+		if problem.Path == link {
+			next = repairIndexQuery
+		}
+		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason, next)
 	}
 	return p.IndexQueryResult{Outcome: p.Verified}
 }
@@ -186,7 +188,15 @@ func (s *Projection) recheckIndexQuery(t p.InstallTarget, before indexDisk, dirI
 
 func indexQuerySpace(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' }
 
-func verifyIndexQueryBody(ctx context.Context, path string, owner marker, records p.Records) error {
+func verifyIndexQueryHit(ctx context.Context, row indexRow, t p.InstallTarget, records p.Records) error {
+	path := row.Path
+	owner, err := indexRowMarker(row, t)
+	if err == nil {
+		err = verifyRecordedRow(path, owner, records)
+	}
+	if err != nil {
+		return blocked(filepath.Join(filepath.Dir(path), markerName), "无法核实查询命中技能的归属标记与按需登记一致。")
+	}
 	m, _ := managed(records, p.SkillID{Source: owner.Source, RelativeDir: *owner.Relative})
 	o, ok := originalIn(records, m)
 	if !ok {

@@ -355,6 +355,7 @@ def mapping_window(phase, home, config, request, key, search, expect, capture):
     key("CmdOrCtrl+W")
 
 
+ONE = "one　2 个技能"
 RELEASE = "release　整理提交记录"
 REVIEW = "review　检查改动"
 OUTLINE = "two　提取文章提纲"
@@ -362,6 +363,14 @@ BOOK = "book　撰写公告"
 ATLAS = "release　核对桌面签名"
 DRAFT = "release　为文档站整理版本说明"
 LOCAL = "release　本地编辑"
+
+
+def expand_demo(press, expect, *labels):
+    collapsed = expect(*labels, "Demo　多个仓库", "展开 Demo")
+    assert not {ONE, OUTLINE, RELEASE, REVIEW}.intersection(collapsed), collapsed
+    press("account:Demo")
+    opened = expect(*labels, "收起 Demo", ONE, OUTLINE, "展开 one")
+    assert RELEASE not in opened and REVIEW not in opened, opened
 
 
 def open_row(request, key, label):
@@ -434,14 +443,12 @@ def exercise(stream, home, config, output, phase):
         projects(phase, home, config, request, press, key, search, expect, capture)
         return
     total = "个人 · 4 个技能"
-    repo = "one　2 个技能"
-    start = expect(total, repo, OUTLINE, BOOK, "搜索 4 个技能")
-    assert RELEASE not in start and REVIEW not in start
-    open_row(request, key, repo)
+    expand_demo(press, expect, total, BOOK, "搜索 4 个技能")
+    open_row(request, key, ONE)
     expect(RELEASE, REVIEW, "2 个技能来自 one")
     capture("groups")
     press("repo:github.com/Demo/one")
-    assert REVIEW not in expect(repo, "展开 one")
+    assert REVIEW not in expect(ONE, "展开 one")
     press("repo:github.com/Demo/one")
     expect(REVIEW)
     search("demo", 3, [RELEASE, REVIEW, OUTLINE])
@@ -566,7 +573,7 @@ def exercise(stream, home, config, output, phase):
         registry.write_text(data)
         key("CmdOrCtrl+R")
         blocked = expect(reason + "文件位置为 " + str(registry))
-        assert repo not in blocked and "个人 · 5 个技能" not in blocked and registry.read_text() == data
+        assert ONE not in blocked and "个人 · 5 个技能" not in blocked and registry.read_text() == data
     with ExitStack() as cleanup:
         if os.name == "nt":
             import _winapi
@@ -603,7 +610,7 @@ def exercise(stream, home, config, output, phase):
         print("S3 解锁后读回登记，原件未变", registry, flush=True)
     registry.write_text('{"schemaVersion":1,"projectScanRoots":[],"sourceMappings":{},"checkoutObservations":{}}')
     key("CmdOrCtrl+R")
-    expect("个人 · 5 个技能", repo, OUTLINE, BOOK)
+    expect("个人 · 5 个技能", ONE, OUTLINE, BOOK)
     root = home / ".agents/skills"
     root.rename(home / "outside")
     key("CmdOrCtrl+R")
@@ -716,6 +723,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
     else:
         expect("个人 · 3 个技能")
         selected("personal")
+        expand_demo(press, expect, "个人 · 3 个技能")
         press("repo:github.com/Demo/one")
         expect(REVIEW, RELEASE)
         search("ReLeAsE", 3, [RELEASE, ATLAS, DRAFT])

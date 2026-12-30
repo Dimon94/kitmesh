@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 
@@ -19,30 +20,62 @@ const (
 	exitRuleRemove
 )
 
-// previewExitBatch 按技能首次入批的次序安排宿主独占指引。最后一个所选技能负责撤除；存在未选消费者时全批保留。
+// indexConsumersRemain 按登记和获准档位判断指引与索引是否仍有消费者。缺行不改变归属。
+func indexConsumersRemain(records p.Records, host p.Host, changes []p.Claim) bool {
+	if slices.ContainsFunc(changes, func(c p.Claim) bool { return c.Host == host && c.Level == p.Indexed }) {
+		return true
+	}
+	return slices.ContainsFunc(indexed(records, host), func(m p.ManagedSkill) bool {
+		return !slices.ContainsFunc(changes, func(c p.Claim) bool { return c.Host == host && c.ID == m.ID })
+	})
+}
+
+// previewExitBatch 按整批档位安排末位指引。停用先提交，因此同宿主改档有待撤索引行时接手末位撤回。
 func (s *Projection) previewExitBatch(targets []p.InstallTarget, records p.Records) {
 	var order []p.SkillID
-	selected := map[p.Host]map[p.SkillID]bool{}
-	for _, t := range targets {
-		if t.Claim.Level != p.Disabled {
-			continue
+	stops := make(map[p.SkillID]bool)
+	var changes []p.Claim
+	lastActive := make(map[p.Host]int)
+	for i, t := range targets {
+		if t.Work.IndexIssue == nil {
+			changes = append(changes, t.Claim)
 		}
-		id, host := t.Claim.ID, t.Claim.Host
-		if !slices.Contains(order, id) {
-			order = append(order, id)
+		if t.Claim.Level == p.Disabled && !slices.Contains(order, t.Claim.ID) {
+			order = append(order, t.Claim.ID)
 		}
-		if selected[host] == nil {
-			selected[host] = map[p.SkillID]bool{}
+		if t.Work.IndexExit != nil && t.Work.IndexIssue == nil {
+			lastActive[t.Claim.Host] = i
 		}
-		selected[host][id] = true
+		if t.Claim.Host == p.Antigravity && t.Claim.Level == p.Disabled {
+			stops[t.Claim.ID] = true
+		}
+	}
+	for host, i := range lastActive {
+		if !indexConsumersRemain(records, host, changes) {
+			t := &targets[i]
+			t.Work.IndexExit.Retire = true
+			t.Work.IndexFiles = slices.Clone(t.Work.IndexExit.Artifacts)
+		}
 	}
 	var ruleOwner p.SkillID
-	if slots := selected[p.Antigravity]; len(slots) != 0 &&
-		!slices.ContainsFunc(indexed(records, p.Antigravity), func(m p.ManagedSkill) bool { return !slots[m.ID] }) {
-		for _, id := range slices.Backward(order) {
-			if slots[id] {
-				ruleOwner = id
-				break
+	if !indexConsumersRemain(records, p.Antigravity, changes) {
+		if i, ok := lastActive[p.Antigravity]; ok {
+			t := &targets[i]
+			index, _ := s.indexTarget(t.Claim.Host, p.IndexMode(t.IndexMode))
+			cut, err := planRuleRemoval(index.RulePath, index.Guidance)
+			if err != nil {
+				t.Work.RuleIssue = new(issue(index.RulePath, err))
+			} else if cut.path != "" {
+				t.Work.RemoveRulePath = cut.path
+				t.Work.RemoveRuleText = index.Guidance
+				t.Work.RemoveRuleDigest = bodyHash(cut.before)
+			}
+		} else {
+			for _, id := range slices.Backward(order) {
+				if stops[id] {
+					ruleOwner = id
+					break
+				}
 			}
 		}
 	}
@@ -66,20 +99,39 @@ func (s *Projection) previewExitBatch(targets []p.InstallTarget, records p.Recor
 		t.Work.AppendRule = planned.Work.AppendRule
 		t.Work.KeepExitRule = rule == exitRuleKeep
 		if err != nil {
-			t.Work.ExitDigest = "unverified"
+			t.Work.ExitIssue = new(issue(t.Path, err))
+		}
+	}
+}
+
+// WatchIndex 冻结获准改档使用的表，已提交的撤回才可更新它的摘要。
+func (b *ExitBatch) WatchIndex(targets []p.InstallTarget) {
+	for _, t := range targets {
+		if t.Work.IndexExit != nil {
+			scope := indexScopeOf(t)
+			b.indexExits[scope] = append(b.indexExits[scope], t)
+		}
+		if t.Work.IndexDigest != nil {
+			name, _ := dataFiles(t.IndexMode)
+			b.files[filepath.Join(t.IndexPath, name)] = *t.Work.IndexDigest
+		}
+		if path := t.Work.RemoveRulePath; path != "" {
+			b.files[path] = t.Work.RemoveRuleDigest
+			b.rules[path] = true
 		}
 	}
 }
 
 // ExitBatch 承接同一次确认内已提交的登记和共享实物字节。每次撤回只产出候选状态，提交成功才采用。
 type ExitBatch struct {
-	Records p.Records
-	files   map[string]string
-	rules   map[string]bool
+	Records    p.Records
+	files      map[string]string
+	rules      map[string]bool
+	indexExits map[indexBatchScope][]p.InstallTarget
 }
 
 func NewExitBatch(records p.Records, scopes []p.ExitScope) ExitBatch {
-	batch := ExitBatch{Records: records, files: make(map[string]string), rules: make(map[string]bool)}
+	batch := ExitBatch{Records: records, files: make(map[string]string), rules: make(map[string]bool), indexExits: make(map[indexBatchScope][]p.InstallTarget)}
 	for _, scope := range scopes {
 		for _, target := range scope.Targets {
 			if target.Work.AppendRule {
@@ -151,7 +203,7 @@ func (b *ExitBatch) trackPatch(target p.InstallTarget, patch exitTargetPatch, wr
 func (s *Projection) WithdrawNext(approved p.ExitScope, batch *ExitBatch) (p.Withdrawal, ExitBatch) {
 	written := make(map[string]string)
 	w := s.withdraw(approved, false, false, batch, written)
-	next := ExitBatch{Records: batch.Records, files: maps.Clone(batch.files), rules: batch.rules}
+	next := ExitBatch{Records: batch.Records, files: maps.Clone(batch.files), rules: batch.rules, indexExits: batch.indexExits}
 	maps.Copy(next.files, written)
 	return w, next
 }

@@ -198,27 +198,108 @@ func (a *App) ConfirmExposure(review ExposureReview) error {
 }
 
 func (a *App) applyExposure(review ExposureReview) error {
-	// 一次菜单操作只选一个档位。停用先撤回入口，核实后才写登记。
-	if len(review.exits) > 0 {
-		projector := a.projector()
-		batch := projection.NewExitBatch(review.records, review.exits)
-		for _, exit := range review.exits {
-			if _, err := a.commitNextExit(projector, exit, &batch); err != nil {
-				return err
+	readbacks, _ := a.applyPersonalTargets(context.Background(), review.Impact, review.exits, review.records)
+	return exposureErrors(readbacks)
+}
+
+// applyPersonalTargets 按各槽阶段提交，发布新入口前须有已核实的登记。结果沿用披露顺序。
+func (a *App) applyPersonalTargets(ctx context.Context, approved p.Impact, exits []p.ExitScope, records p.Records) ([]p.Readback, error) {
+	projector := a.projector()
+	batch := projection.NewExitBatch(records, exits)
+	batch.WatchIndex(approved.Targets)
+	results := make([]p.Readback, len(approved.Targets))
+	positions := make(map[string]int, len(results))
+	for i, t := range approved.Targets {
+		positions[t.Path] = i
+	}
+	var removed []string
+	for _, exit := range exits {
+		for i, t := range exit.Targets {
+			one := p.ExitScope{Scope: exit.Scope, ID: exit.ID, Claims: exit.Claims[i : i+1], Targets: exit.Targets[i : i+1]}
+			w, err := a.commitNextExit(projector, one, &batch)
+			r := p.Readback{Target: t, Entry: p.Verified, Index: p.NotApplicable, Rule: p.NotApplicable}
+			if err == nil {
+				removed = append(removed, w.Removed...)
+			} else {
+				r.Entry = p.VerificationFailed
+				r.Issues = w.Failed
+				if len(r.Issues) == 0 {
+					r.Issues = []p.Issue{{Path: registryFilePath(a.locations), Reason: err.Error()}}
+				}
+			}
+			results[positions[t.Path]] = r
+		}
+	}
+	active := approved
+	active.Targets = nil
+	var normal []p.InstallTarget
+	var claims []p.Claim
+	for _, t := range approved.Targets {
+		if t.Claim.Level == p.Disabled {
+			continue
+		}
+		t.Preserved = slices.DeleteFunc(slices.Clone(t.Preserved), func(i p.Installation) bool {
+			return i.Workspace == "" && slices.Contains(removed, i.AsFound)
+		})
+		if t.Work.IndexExit == nil {
+			normal = append(normal, t)
+			claims = append(claims, t.Claim)
+			continue
+		}
+		var r p.Readback
+		if err := a.registry.VerifyCurrent(); err != nil {
+			r = a.claimSaveFailure(p.Readback{Target: t}, err)
+		} else {
+			r = projector.WithdrawIndexChange(ctx, t, &batch)
+			if len(r.Issues) == 0 {
+				committed, err := a.registry.Commit(registry.SetExposure([]p.Claim{t.Claim}))
+				if err == nil {
+					batch.Records = committed
+					r.ClaimSaved = true
+					active.Targets = append(active.Targets, t)
+				} else {
+					r = a.claimSaveFailure(r, err)
+				}
 			}
 		}
-		return nil
+		results[positions[t.Path]] = r
 	}
-	impact := review.Impact
-	claims := make([]p.Claim, len(impact.Targets))
-	for i, t := range impact.Targets {
-		claims[i] = t.Claim
+	var commitErr error
+	if len(claims) > 0 {
+		var committed p.Records
+		committed, commitErr = a.registry.Commit(registry.SetExposure(claims))
+		if errors.Is(commitErr, registry.ErrNoChange) {
+			committed, commitErr = batch.Records, nil
+		}
+		if commitErr == nil {
+			batch.Records = committed
+			active.Targets = append(active.Targets, normal...)
+		} else {
+			for _, t := range normal {
+				results[positions[t.Path]] = a.claimSaveFailure(p.Readback{Target: t}, commitErr)
+			}
+		}
 	}
-	records, err := a.registry.Commit(registry.SetExposure(claims))
-	if err != nil {
-		return err
+	for _, r := range projector.ReconcileBatch(ctx, active, batch.Records, &batch) {
+		i := positions[r.Target.Path]
+		if prior := results[i]; r.Entry == p.VerificationFailed && prior.Index == p.Verified && r.Index == p.NotApplicable {
+			r.Index, r.Rule = prior.Index, prior.Rule
+		}
+		results[i] = r
 	}
-	return exposureErrors(a.projector().Reconcile(impact, records))
+	return results, commitErr
+}
+
+func (a *App) claimSaveFailure(r p.Readback, err error) p.Readback {
+	reason := err.Error()
+	var commit *registry.CommitError
+	if errors.As(err, &commit) && (commit.Reason == registry.DurabilityUnconfirmed || commit.Reason == registry.ExternallyModified) {
+		reason = "登记状态未知。请重新读取后核对。" + reason
+	} else if r.Index == p.Verified {
+		reason = "旧索引行已撤回，新档位未保存。请重新读取并选择。" + reason
+	}
+	r.Issues = append(r.Issues, p.Issue{Path: registryFilePath(a.locations), Reason: reason})
+	return r
 }
 
 func (a *App) commitNextExit(projector *projection.Projection, exit p.ExitScope, batch *projection.ExitBatch) (p.Withdrawal, error) {

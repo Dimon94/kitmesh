@@ -1,6 +1,7 @@
 package projection_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/pathmatch"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
 // levelSet 按目录行和登记原件为 ids 在 host 上选 level，名称不参与选择。
@@ -360,5 +363,125 @@ func TestS13S15PreviewModeAndRepair(t *testing.T) {
 		if !claudeBefore[path].Equal(at) {
 			t.Fatalf("修复越过授权宿主 %s", path)
 		}
+	}
+}
+
+func TestS6OtherOperationsKeepTheirEntryDiagnostics(t *testing.T) {
+	for _, operation := range []p.Operation{p.RepairIndex, p.SelectIndexMode, p.PersonalLevel, p.ReleaseManaged, projection.UpdateExisting} {
+		t.Run(string(operation), func(t *testing.T) {
+			r := newExposureRig(t)
+			body := filepath.Join(entryOf(r, p.Codex), "SKILL.md")
+			catalog := r.catalog(t, r.records)
+			set := p.SelectionSet{Operation: operation, Scope: p.SurfaceScope{Host: p.Codex}}
+			if operation == p.SelectIndexMode {
+				set.Mode = p.CLIIndex
+			}
+			set.Items = []p.Selection{{ID: r.x.ID, Host: p.Codex, Location: p.Location{Root: r.x.Main.Root}}}
+			want := "恢复受管内容"
+			switch operation {
+			case p.PersonalLevel:
+				set = r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Codex: p.Disabled})
+				fallthrough
+			case p.ReleaseManaged:
+				want = "恢复受管正文后重新撤回"
+			}
+			var approved p.Impact
+			if operation == p.RepairIndex || operation == p.SelectIndexMode {
+				var err error
+				approved, err = r.projector.PreviewExposure(set, catalog, r.records)
+				if err != nil || len(approved.Targets) != 1 {
+					t.Fatalf("改动前预览失败：%+v %v", approved, err)
+				}
+			}
+			testkit.Write(t, body, "用户正文")
+			keepsDiagnostic := func(issue p.Issue) bool {
+				return issue.Path == body && strings.Contains(issue.Reason, want) &&
+					!strings.Contains(issue.Reason, "所有 AI 的技能目录之外")
+			}
+			preview, err := r.projector.PreviewExposure(set, catalog, r.records)
+			if err != nil || !slices.ContainsFunc(preview.Skipped, func(skip p.Skip) bool {
+				return keepsDiagnostic(skip.Issue)
+			}) {
+				t.Errorf("预览改用了改档提示：%+v %v", preview, err)
+			}
+			if len(approved.Targets) != 0 {
+				if operation == p.SelectIndexMode {
+					r.records, err = r.reg.Commit(registry.SetIndexMode(p.Codex, p.CLIIndex))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				results := r.projector.Reconcile(approved, r.records)
+				if len(results) != 1 || results[0].Entry != p.VerificationFailed || !slices.ContainsFunc(results[0].Issues, keepsDiagnostic) {
+					t.Errorf("复核改用了改档提示：%+v", results)
+				}
+			}
+		})
+	}
+}
+
+func TestS6IndexPlanningKeepsArtifactDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		move       bool
+	}{
+		{"正文被改", "恢复受管内容", true},
+		{"缺摘要", "标记缺少正文摘要", true},
+		{"未知摘要", "标记的正文摘要与原件不符", true},
+		{"历史暂存", "临时文件归属未知", false},
+		{"外来文件", "入口包含外部文件", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newExposureRig(t)
+			catalog := r.catalog(t, r.records)
+			dir := entryOf(r, p.Codex)
+			path := filepath.Join(dir, "SKILL.md")
+			switch tc.name {
+			case "正文被改":
+				testkit.Write(t, path, "用户正文")
+			case "缺摘要", "未知摘要":
+				path = filepath.Join(dir, ".kitmesh-managed.json")
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(read(t, path)), &fields); err != nil {
+					t.Fatal(err)
+				}
+				delete(fields, "generatedBodySHA256")
+				if tc.name == "未知摘要" {
+					fields["generatedBodySHA256"] = json.RawMessage("\"unknown\"")
+				}
+				data, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, path, string(data))
+			case "历史暂存":
+				path += ".kitmesh-new"
+				testkit.Write(t, path, "旧暂存")
+			case "外来文件":
+				path = filepath.Join(dir, "notes.txt")
+				testkit.Write(t, path, "外来内容")
+			}
+			for _, operation := range []p.Operation{p.RepairIndex, p.SelectIndexMode} {
+				set := p.SelectionSet{Operation: operation, Scope: p.SurfaceScope{Host: p.Codex}}
+				if operation == p.SelectIndexMode {
+					set.Mode = p.CLIIndex
+				}
+				impact, err := r.projector.PreviewExposure(set, catalog, r.records)
+				if err != nil || len(impact.Targets) != 0 || !slices.ContainsFunc(impact.Skipped, func(skip p.Skip) bool {
+					return skip.Path == path && strings.Contains(skip.Reason, tc.want) &&
+						!strings.Contains(skip.Reason, "所有 AI 的技能目录之外")
+				}) {
+					t.Errorf("%s 应沿用索引操作诊断：%+v %v", operation, impact, err)
+				}
+			}
+			levels := r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+			impact, err := r.projector.PreviewExposure(levels, catalog, r.records)
+			if err != nil || len(impact.Targets) != 0 || !slices.ContainsFunc(impact.Skipped, func(skip p.Skip) bool {
+				return skip.Path == path && strings.Contains(skip.Reason, "所有 AI 的技能目录之外") == tc.move &&
+					(tc.move || strings.Contains(skip.Reason, "移走该文件"))
+			}) {
+				t.Errorf("改档诊断不符：%+v %v", impact, err)
+			}
+		})
 	}
 }

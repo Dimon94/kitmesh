@@ -103,10 +103,11 @@ type Reach struct {
 	Kind ReachKind
 }
 
-// Skip 是披露时已排除的项。确认不能使它获得写入权。
+// Skip 是披露时已排除的项。Unchanged 表示当前状态无需本次变更。
 type Skip struct {
-	Location Location
-	Host     Host
+	Location  Location
+	Host      Host
+	Unchanged bool
 	Issue
 }
 

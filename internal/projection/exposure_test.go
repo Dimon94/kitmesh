@@ -1,6 +1,7 @@
 package projection_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -93,24 +94,44 @@ func (r *exposureRig) apply(t *testing.T, levels map[p.Host]p.ExposureLevel) (p.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 启用档先提交再调和；停用逐宿主先撤回，再经 FinishExit 提交，撤回失败时登记不动。
 	var claims []p.Claim
 	var stops []p.InstallTarget
+	var readbacks []p.Readback
+	active := impact
+	active.Targets = nil
+	batch := projection.NewExitBatch(r.records, nil)
+	batch.WatchIndex(impact.Targets)
 	for _, target := range impact.Targets {
-		if target.Claim.Level == p.Disabled {
+		switch {
+		case target.Claim.Level == p.Disabled:
 			stops = append(stops, target)
-		} else {
+		case target.Work.IndexExit != nil:
+			checked := r.projector.WithdrawIndexChange(context.Background(), target, &batch)
+			if len(checked.Issues) != 0 {
+				checked.Entry = p.VerificationFailed
+				readbacks = append(readbacks, checked)
+				continue
+			}
+			records, err := r.reg.Commit(registry.SetExposure([]p.Claim{target.Claim}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch.Records, r.records = records, records
+			active.Targets = append(active.Targets, target)
+		default:
 			claims = append(claims, target.Claim)
+			active.Targets = append(active.Targets, target)
 		}
 	}
-	if records, err := r.reg.Commit(registry.SetExposure(claims)); err == nil {
-		r.records = records
-	} else if len(claims) > 0 && !errors.Is(err, registry.ErrNoChange) {
-		t.Fatal(err)
+	if len(claims) > 0 {
+		if records, err := r.reg.Commit(registry.SetExposure(claims)); err == nil {
+			batch.Records, r.records = records, records
+		} else if !errors.Is(err, registry.ErrNoChange) {
+			t.Fatal(err)
+		}
 	}
-	rest := impact
-	rest.Targets = slices.DeleteFunc(slices.Clone(impact.Targets), func(t p.InstallTarget) bool { return t.Claim.Level == p.Disabled })
-	readbacks := r.projector.Reconcile(rest, r.records)
+	readbacks = append(readbacks, r.projector.ReconcileBatch(context.Background(), active, r.records, &batch)...)
+
 	for _, target := range stops {
 		rb := p.Readback{Target: target, Entry: p.Verified}
 		i := slices.IndexFunc(r.records.Claims, func(c p.Claim) bool { return c.ID == target.Claim.ID && c.Host == target.Claim.Host })

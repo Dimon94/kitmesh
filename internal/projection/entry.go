@@ -206,6 +206,10 @@ func readRegular(path string) ([]byte, error) {
 }
 
 func (a artifact) missing() (bool, error) {
+	return a.missingWithRecovery("")
+}
+
+func (a artifact) missingWithRecovery(recovery string) (bool, error) {
 	if a.link == "" {
 		data, err := readRegular(a.path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -215,7 +219,10 @@ func (a artifact) missing() (bool, error) {
 			return false, err
 		}
 		if !bytes.Equal(data, a.data) {
-			return false, blocked(a.path, "文件内容与已确认产物不符。请保留修改并恢复受管内容后重新确认。")
+			if recovery == "" {
+				recovery = "请保留修改并恢复受管内容后重新确认。"
+			}
+			return false, blocked(a.path, "文件内容与已确认产物不符。"+recovery)
 		}
 		return false, nil
 	}
@@ -242,6 +249,11 @@ func (f entryFiles) inspect(t p.InstallTarget, authorized bool) ([]artifact, err
 	if err != nil || !authorized || !got.matches(t) {
 		return nil, blocked(path, "无法核实该入口的宿主、原件或所有权。请保留现有内容并改选，或恢复原标记。")
 	}
+	return f.inspectOwned(t, got, "")
+}
+
+func (f entryFiles) inspectOwned(t p.InstallTarget, got marker, recovery string) ([]artifact, error) {
+	path := filepath.Join(t.Path, markerName)
 	if got.BodyHash != "" && got.BodyHash != f.owner.BodyHash {
 		return nil, blocked(path, "标记的正文摘要与原件不符。请核对原标记及正文后重新确认。")
 	}
@@ -252,12 +264,12 @@ func (f entryFiles) inspect(t p.InstallTarget, authorized bool) ([]artifact, err
 	if t.Claim.Level == p.Direct {
 		policy := filepath.Join(agents, "openai.yaml")
 		if _, err := os.Lstat(policy); !errors.Is(err, os.ErrNotExist) {
-			return nil, blocked(policy, "常驻目标仍有额外的宿主策略。请核对原档位后重新确认。")
+			return nil, blocked(policy, "常驻入口有额外的宿主策略。请核对并移走该文件后重选。")
 		}
 	}
 	var missing []artifact
 	for _, file := range f.files[1:] {
-		absent, err := file.missing()
+		absent, err := file.missingWithRecovery(recovery)
 		if err != nil {
 			return nil, err
 		}

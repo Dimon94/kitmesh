@@ -160,7 +160,7 @@ func installImpact(plan *app.InstallReview) {
 			} else {
 				ui.Text("不加入按需索引").Style(muted)
 			}
-			if target.RulePath != "" && target.Claim.Level != p.Disabled {
+			if target.RulePath != "" && target.Claim.Level == p.Indexed {
 				label := "保留个人规则"
 				if target.Work.AppendRule {
 					label = "待添加个人指引"
@@ -171,11 +171,10 @@ func installImpact(plan *app.InstallReview) {
 				readable(target.Guidance)
 				readable(target.Undo)
 			}
-			for _, issue := range []*p.Issue{target.Work.IndexIssue, target.Work.RuleIssue} {
-				if issue != nil {
-					readable(issue.Path + "　" + issue.Reason)
-				}
+			if classifyTargetConflict(target) == targetBlockedBeforeCommit {
+				ui.Text("需先处理以下冲突（不会保存登记，处理前不执行）：").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
 			}
+			renderTargetIssues(target)
 			for _, entry := range target.Preserved {
 				label := "保留个人入口"
 				if entry.Workspace != "" {

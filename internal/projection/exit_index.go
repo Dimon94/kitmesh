@@ -12,6 +12,8 @@ import (
 type exitIndexCut struct {
 	before, after []byte
 	path, digest  string
+	row           []byte
+	position      int
 }
 
 // exitIndexRow 保留剩余行的编码、分隔和空白。CLI 只额外删除使 JSON 合法所需的一枚逗号。
@@ -19,14 +21,16 @@ func exitIndexRow(disk indexDisk, mode, path string) (exitIndexCut, error) {
 	if _, found := disk.rows[path]; !found {
 		return exitIndexCut{path: disk.file, before: disk.data}, nil
 	}
+	locateErr := blocked(disk.file, "无法定位待撤索引行。请核对原表后重新选择。")
 	data := disk.data
-	var start, end, comma int
+	var start, end, comma, position int
 	comma = -1
 	if mode != cliMode {
 		start = bytes.IndexByte(data, '\n') + 1
 		for line := range bytes.SplitAfterSeq(data[start:], []byte("\n")) {
 			if bytes.HasSuffix(bytes.TrimRight(line, "\r\n"), []byte("\t"+path)) {
 				end = start + len(line)
+				position = bytes.Count(data[:start], []byte("\n")) + 1
 				break
 			}
 			start += len(line)
@@ -37,7 +41,7 @@ func exitIndexRow(disk indexDisk, mode, path string) (exitIndexCut, error) {
 		_, err := dec.ReadToken()
 		previous := int(dec.InputOffset()) + bom
 		if err != nil {
-			return exitIndexCut{}, err
+			return exitIndexCut{}, locateErr
 		}
 		rows, err := parsedRows(&disk, mode)
 		if err != nil {
@@ -46,11 +50,12 @@ func exitIndexRow(disk indexDisk, mode, path string) (exitIndexCut, error) {
 		for i, row := range rows {
 			value, err := dec.ReadValue()
 			if err != nil {
-				return exitIndexCut{}, err
+				return exitIndexCut{}, locateErr
 			}
 			end = int(dec.InputOffset()) + bom
 			start = end - len(value)
 			if row.Path == path {
+				position = i + 1
 				if i > 0 {
 					comma = previous + bytes.IndexByte(data[previous:start], ',')
 				} else if i+1 < len(rows) {
@@ -62,7 +67,7 @@ func exitIndexRow(disk indexDisk, mode, path string) (exitIndexCut, error) {
 		}
 	}
 	if end <= start {
-		return exitIndexCut{}, blocked(disk.file, "无法定位待撤索引行。请核对原表后重新选择。")
+		return exitIndexCut{}, locateErr
 	}
 	var after []byte
 	switch {
@@ -75,7 +80,7 @@ func exitIndexRow(disk indexDisk, mode, path string) (exitIndexCut, error) {
 		after = append(bytes.Clone(data[:start]), data[end:comma]...)
 		after = append(after, data[comma+1:]...)
 	}
-	return exitIndexCut{before: data, after: after, path: disk.file, digest: bodyHash(data[start:end])}, nil
+	return exitIndexCut{before: data, after: after, path: disk.file, digest: bodyHash(data[start:end]), row: data[start:end], position: position}, nil
 }
 
 func readExitIndex(path, mode string) (indexDisk, error) {
@@ -88,7 +93,10 @@ func readExitIndex(path, mode string) (indexDisk, error) {
 		return disk, err
 	}
 	disk.data = data
-	return disk, decodeRows(&disk, mode)
+	if err := decodeRows(&disk, mode); err != nil {
+		return disk, blocked(disk.file, "索引中有无效或重复的行。请保留原表，修复格式或重复行后重新选择。")
+	}
+	return disk, nil
 }
 
 func exitIndexFingerprint(cuts []exitIndexCut) string {

@@ -112,11 +112,19 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 				}
 			}), mygo.Separator(), {Role: mygo.RoleHide}, {Role: mygo.RoleQuit}}},
 		{Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu},
-		{Label: "技能", Submenu: []*mygo.MenuItem{menuItem("技能索引…", "", func() {
-			if m := a.Model(); m.Blocked == nil && m.Inspection == nil {
-				a.InspectSurface(p.SurfaceScope{})
-			}
-		})}},
+		{Label: "技能", Submenu: []*mygo.MenuItem{
+			menuItem("技能索引…", "", func() {
+				if m := a.Model(); m.Blocked == nil && m.Inspection == nil {
+					a.InspectSurface(p.SurfaceScope{})
+				}
+			}),
+			menuItem("批量调整…", "", func() {
+				if m := a.Model(); m.Blocked == nil && m.Inspection == nil && state.batch != nil {
+					visible, _ := visibleManagedPersonal(m, state)
+					state.batch.enter(visible)
+				}
+			}),
+		}},
 		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{menuItem("操作记录…", "", a.OpenHistory)}},
 	}))
@@ -134,6 +142,7 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 
 	edit := exposureDialog(a)
+	edit.batch = state.batch
 	initialResult := ui.Untrack(a.Model).Exposure
 	ctx := ui.Current()
 	first := waiting(func() bool { m := a.Model(); return m.Loading && !m.Loaded })
@@ -258,11 +267,12 @@ type windowState struct {
 	skills   skillFilters
 	expanded map[string]*ui.Signal[bool]
 	avatars  *avatarStore
+	batch    *batchState
 }
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}}
+	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState()}
 	state.skills = skillFilters{ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")}
 	return state
 }
@@ -391,6 +401,7 @@ func library(a *app.App, state *windowState, edit editExposure) {
 		updatePanel(a)
 		maintenance(a)
 		currentSkill(a)
+		batchEntryBar(a, state)
 		ui.Dynamic(func() {
 			m := a.Model()
 			if m.Preserved != "" {

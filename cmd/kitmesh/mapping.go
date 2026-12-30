@@ -15,9 +15,17 @@ import (
 )
 
 func mappingPanel(a *app.App, open *ui.Signal[bool], title string, width int, content func(finish func(error))) {
+	mappingPanelWithMotion(a, open, title, width, true, content)
+}
+
+func mappingPanelWithMotion(a *app.App, open *ui.Signal[bool], title string, width int, animate bool, content func(finish func(error))) {
 	ui.Dialog(open, func(panel ui.Element) {
 		failure := ui.NewSignal("")
-		panel.Label(title).Style(transition(uimotion.Dialog), s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22))
+		style := []s.Attr{s.Width(width), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Background(s.Palette.Surface), s.Gap(12), s.Padding(22)}
+		if animate {
+			style = append([]s.Attr{transition(uimotion.Dialog)}, style...)
+		}
+		panel.Label(title).Style(style...)
 		ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Show(func() bool { return failure.Get() != "" }, func() {
 			ui.ScrollView().Style(s.MaxHeight(300)).Children(func() {

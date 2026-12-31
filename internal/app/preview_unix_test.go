@@ -175,9 +175,7 @@ func TestTerminateReleasesOnlyUnretainedPreviews(t *testing.T) {
 func TestTerminateCancelsReadingSource(t *testing.T) {
 	l := publicInstall(t)
 	pidFile := filepath.Join(l.Home, "clone-pid")
-	testkit.Write(t, filepath.Join(l.Home, "bin/git"), `#!/bin/sh
-
-echo "$$" > "`+pidFile+`"
+	testkit.Script(t, filepath.Join(l.Home, "bin/git"), `echo "$$" > "`+pidFile+`"
 exec /bin/sleep 30
 `)
 	a := Open(l)

@@ -1,11 +1,13 @@
 package testkit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +69,7 @@ func NewExposure(t testing.TB) Exposure {
 	return x
 }
 
-// SkillSearch 将 #194 的查询工具编译到 dir，返回可执行文件路径。
+// SkillSearch 将 #194 的查询工具编译到 dir 并完成首次启动，返回可执行文件路径。
 func SkillSearch(t testing.TB, dir string) string {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
@@ -85,7 +87,21 @@ func SkillSearch(t testing.TB, dir string) string {
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("编译 skill-search 失败 %v\n%s", err, text)
 	}
+	WarmSkillSearch(t, out)
 	return out
+}
+
+// WarmSkillSearch 在空目录启动一次查询工具或其包装脚本。
+// 新写入的程序首次启动可能超过产品的 2 秒查询上限。只接受缺少索引的退出，其余结果都使测试失败。
+func WarmSkillSearch(t testing.TB, path string) {
+	t.Helper()
+	cmd := exec.Command(path, "预热")
+	cmd.Dir = t.TempDir()
+	text, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(text), "无法读取或解析当前目录的 index.json") {
+		t.Fatalf("预热查询工具失败 %v\n%s", err, text)
+	}
 }
 
 // sessions 为 Codex 的三个维度各写一份独立会话证据，另附一份命中 Linked 的错目标样本。

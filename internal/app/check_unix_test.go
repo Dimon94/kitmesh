@@ -24,10 +24,7 @@ func TestTerminateRealGitS3S11(t *testing.T) {
 	t.Setenv("HOME", f.Home)
 	t.Setenv("PATH", f.Home+":"+os.Getenv("PATH"))
 	ssh := filepath.Join(f.Home, "ssh")
-	testkit.Write(t, ssh, "#!/bin/sh\necho $$ $PPID > \"$HOME/pids\"\nexec sleep 60\n")
-	if err := os.Chmod(ssh, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testkit.Script(t, ssh, "echo $$ $PPID > \"$HOME/pids\"\nexec sleep 60\n")
 	a := Open(f.Locations)
 	tr := testkit.NewTransport(f.Remote)
 	a.fetch = func(ctx context.Context, target p.Target) error {
@@ -88,10 +85,7 @@ func TestTerminateInspectS3(t *testing.T) {
 	t.Setenv("HOME", f.Home)
 	t.Setenv("PATH", f.Home+":"+os.Getenv("PATH"))
 	git := filepath.Join(f.Home, "git")
-	testkit.Write(t, git, "#!/bin/sh\ncase \"$*\" in *'status --porcelain=v2'*) echo $$ >> \"$HOME/inspect-pid\"; exec sleep 3;; esac\nPATH=${PATH#*:} exec git \"$@\"\n")
-	if err := os.Chmod(git, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testkit.Script(t, git, "case \"$*\" in *'status --porcelain=v2'*) echo $$ >> \"$HOME/inspect-pid\"; exec sleep 3;; esac\nPATH=${PATH#*:} exec git \"$@\"\n")
 	a.Rescan()
 	a.WindowOpened()
 	path := filepath.Join(f.Home, "inspect-pid")
@@ -120,10 +114,7 @@ func TestInterdiffExitDiscovery(t *testing.T) {
 	desktop(t, a)
 	pidFile := filepath.Join(f.Home, "config-calls")
 	script := filepath.Join(f.Home, "git")
-	testkit.Write(t, script, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in 'config --local --get remote.origin.url') if [ ! -f %q ]; then echo $$ >> %q; sleep 3; else echo $$ >> %q; fi;; esac\nexec /usr/bin/git \"$@\"\n", pidFile, pidFile, pidFile))
-	if err := os.Chmod(script, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testkit.Script(t, script, fmt.Sprintf("case \"$*\" in 'config --local --get remote.origin.url') if [ ! -f %q ]; then echo $$ >> %q; sleep 3; else echo $$ >> %q; fi;; esac\nexec /usr/bin/git \"$@\"\n", pidFile, pidFile, pidFile))
 	t.Setenv("PATH", f.Home+":/usr/bin:/bin")
 	a.Rescan()
 	for end := time.Now().Add(5 * time.Second); ; {

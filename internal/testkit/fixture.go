@@ -23,6 +23,21 @@ func New(t testing.TB) personal.Locations {
 	return personal.Locations{Home: dir(), ConfigDir: dir()}
 }
 
+// Script 写入可执行的 POSIX 脚本并完成首次启动。body 不含 #! 行。
+// macOS 上新程序首次启动可能耗时十几秒，会超过用例的等待上限。预热在 body 之前退出，不产生替身的副作用。
+func Script(t testing.TB, path, body string) {
+	t.Helper()
+	Write(t, path, "#!/bin/sh\n[ -z \"$KITMESH_SCRIPT_WARM\" ] || exit 0\n"+body)
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	warm := exec.Command(path)
+	warm.Env = []string{"KITMESH_SCRIPT_WARM=1"}
+	if text, err := warm.CombinedOutput(); err != nil {
+		t.Fatalf("预热脚本 %s 失败 %v\n%s", path, err, text)
+	}
+}
+
 func Write(t testing.TB, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

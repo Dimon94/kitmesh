@@ -26,14 +26,10 @@ func publicInstall(t *testing.T, hosts ...string) p.Locations {
 	}
 	testkit.SourceHosts(t, l, hosts...)
 	file := filepath.Join(l.Home, "bin/git")
-	testkit.Write(t, file, `#!/bin/sh
-export GIT_ALLOW_PROTOCOL=file
+	testkit.Script(t, file, `export GIT_ALLOW_PROTOCOL=file
 case " $* " in *" clone "*) echo clone >> "`+l.Home+`/clones";; esac
 exec "`+git+`" -c "url.file://`+root+`.insteadOf=https://github.com/Demo/Repo.git" "$@"
 `)
-	if err := os.Chmod(file, 0755); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("PATH", os.Getenv("PATH")+":/usr/bin:/bin")
 	return l
 }

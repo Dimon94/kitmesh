@@ -57,6 +57,11 @@ func newIndexActionFixture(t *testing.T) indexActionFixture {
 	if err = errors.Join(err, closeErr); err != nil {
 		t.Fatal(err)
 	}
+	testkit.WarmSkillSearch(t, f.helper)
+	// 预热也会记入调用。清掉后，用例仍从零次查询开始计数。
+	if err = os.Remove(f.calls); err != nil {
+		t.Fatal(err)
+	}
 	testkit.SourceHosts(t, l, "claude", "codex", "antigravity")
 	return f
 }

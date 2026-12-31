@@ -104,3 +104,82 @@ func TestS15IndependentIndexFields(t *testing.T) {
 	remove(t, data)
 	check("缺表", p.Count{}, p.Count{})
 }
+
+func TestInspectIndexProtectedMatchesCheckOwned(t *testing.T) {
+	t.Run("静态表未知行标Protected并带TablePath", func(t *testing.T) {
+		l := testkit.New(t)
+		f := newFixture(t, l, "", "codex")
+		f.installIndexed(map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}, "alpha")
+		table := filepath.Join(l.Home, ".codex", "skills", "kitmesh-skill-index", "catalog.tsv")
+		testkit.Write(t, table, read(t, table)+"rogue\tunknown\t/tmp/foreign/rogue/SKILL.md\n")
+
+		h := f.projector.InspectIndex(p.Codex, p.StaticIndex)
+		if !h.Protected || h.TablePath != table || h.State != p.IndexFailed {
+			t.Fatalf("静态表含未知行应标 Protected 且带 TablePath：%+v", h)
+		}
+	})
+
+	t.Run("CLI表未知行与占位标Protected且缺链接可修复", func(t *testing.T) {
+		l := testkit.New(t)
+		helper := testkit.SkillSearch(t, filepath.Join(l.Home, "app"))
+		f := newFixture(t, l, helper, "claude")
+		f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
+		healthy(t, f.projector.SyncIndex(p.Claude, withMode(f.records, p.Claude, p.CLIIndex)), p.CLIIndex, 1)
+
+		index := filepath.Join(l.Home, ".claude", "skills", "kitmesh-skill-index")
+		table := filepath.Join(index, "index.json")
+		link := filepath.Join(index, "search")
+		entry := filepath.Join(index, "SKILL.md")
+		marker := filepath.Join(index, ".kitmesh-managed.json")
+
+		// 对照：缺少 search 链接可修复，Protected 必须为 false
+		remove(t, link)
+		if h := inspectClaude(t, f, p.CLIIndex); h.Protected || h.State != p.IndexFailed {
+			t.Fatalf("仅缺少 search 链接应可修复（Protected=false）：%+v", h)
+		}
+		// search 被普通文件占用 -> Protected=true
+		testkit.Write(t, link, "foreign")
+		if h := inspectClaude(t, f, p.CLIIndex); !h.Protected {
+			t.Fatalf("search 被普通文件占用应标 Protected=true：%+v", h)
+		}
+		remove(t, link)
+		symlink(t, helper, link)
+
+		// CLI 表含未知行 -> Protected=true 且带 TablePath
+		origTable := read(t, table)
+		testkit.Write(t, table, strings.TrimSuffix(origTable, "]")+`,{"name":"rogue","description":"x","skill_md_path":"/tmp/foreign/rogue/SKILL.md"}]`)
+		if h := inspectClaude(t, f, p.CLIIndex); !h.Protected || h.TablePath != table {
+			t.Fatalf("CLI 表含未知行应标 Protected 且带 TablePath：%+v", h)
+		}
+		// 坏表无法解码 -> Protected=true 且带 TablePath
+		testkit.Write(t, table, "{bad")
+		if h := inspectClaude(t, f, p.CLIIndex); !h.Protected || h.TablePath != table {
+			t.Fatalf("无法解码的数据表应标 Protected 且带 TablePath：%+v", h)
+		}
+		testkit.Write(t, table, origTable)
+
+		// 正文被改 -> Protected=true
+		origEntry := read(t, entry)
+		testkit.Write(t, entry, origEntry+"改")
+		if h := inspectClaude(t, f, p.CLIIndex); !h.Protected {
+			t.Fatalf("正文被改应标 Protected=true：%+v", h)
+		}
+		testkit.Write(t, entry, origEntry)
+
+		// 归属标记不符 -> Protected=true
+		origMarker := read(t, marker)
+		testkit.Write(t, marker, `{"schemaVersion":1,"kind":"other"}`)
+		if h := inspectClaude(t, f, p.CLIIndex); !h.Protected {
+			t.Fatalf("归属标记不符应标 Protected=true：%+v", h)
+		}
+		testkit.Write(t, marker, origMarker)
+
+		// 对照：整个索引目录缺失可修复，Protected=false
+		if err := os.RemoveAll(index); err != nil {
+			t.Fatal(err)
+		}
+		if h := inspectClaude(t, f, p.CLIIndex); h.Protected || h.State != p.IndexUnavailable {
+			t.Fatalf("缺失索引目录应可修复（Protected=false）：%+v", h)
+		}
+	})
+}

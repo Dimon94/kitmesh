@@ -168,6 +168,7 @@ const (
 )
 
 // Selected 是偏好，Actual 是盘面模式。收录、命令与估算分列。
+// Protected 为真表示盘面存在外部占位、归属不明内容或被改正文等写入保护条件，显式重建会整表拒写。
 type IndexHealth struct {
 	Host                Host
 	Selected, Actual    IndexMode
@@ -176,6 +177,8 @@ type IndexHealth struct {
 	Command             Verification
 	FirstTurn, OnDemand Count
 	SuggestCLI          bool
+	Protected           bool
+	TablePath           string
 	Issues              []Issue
 }
 

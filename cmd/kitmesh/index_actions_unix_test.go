@@ -445,7 +445,7 @@ func TestIndexActionsUISkippedRepairAndProtection(t *testing.T) {
 	}
 	view.Frame()
 	open()
-	if err := view.Click("Claude Code 修复索引"); err != nil {
+	if err := view.Click("Claude Code 重查并重建"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
@@ -642,6 +642,90 @@ func TestIndexActionsUISkippedWithQueryFailure(t *testing.T) {
 	for _, want := range []string{"已写入、查询未通过", "其余 1 条已写入，但查询未通过", "「修复索引」"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("缺少预期文案 %q：%s", want, joined)
+		}
+	}
+}
+
+func TestIndexActionsUIPreClickProtectedVsRepairable(t *testing.T) {
+	f := newIndexUIFixture(t)
+	testkit.SourceHosts(t, f.loc, "codex", "claude", "pi")
+	f.install(t, []string{"alpha"}, p.Codex, p.Pi, p.Claude)
+
+	// 将 Pi 和 Claude 切到 CLI Top-5
+	r := registry.New(f.loc)
+	if _, err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []p.Host{p.Pi, p.Claude} {
+		rec, err := r.Commit(registry.SetIndexMode(host, p.CLIIndex))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h := projection.New(f.loc, f.helper).SyncIndex(host, rec); h.State != p.IndexHealthy {
+			t.Fatalf("初始化 %s CLI 索引失败：%+v", host, h)
+		}
+	}
+
+	// 1. Codex 静态表注入来源不明行（点击前即应保护）
+	codexTable := filepath.Join(f.loc.Home, ".codex", "skills", "kitmesh-skill-index", "catalog.tsv")
+	codexRaw, err := os.ReadFile(codexTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignCodex := "/tmp/foreign/codex-rogue/SKILL.md"
+	if err := os.WriteFile(codexTable, append(codexRaw, []byte("rogue\tunknown\t"+foreignCodex+"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Pi CLI 表注入来源不明行（点击前即应保护）
+	piTable := filepath.Join(f.loc.Home, ".pi", "agent", "skills", "kitmesh-skill-index", "index.json")
+	piRaw, err := os.ReadFile(piTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignPi := "/tmp/foreign/pi-rogue/SKILL.md"
+	piUpdated := strings.TrimSuffix(strings.TrimSpace(string(piRaw)), "]") + fmt.Sprintf(`,{"name":"rogue","description":"unknown","skill_md_path":%q}]`, foreignPi)
+	if err := os.WriteFile(piTable, []byte(piUpdated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 对照：Claude 仅缺 search 链接（点击前应标「可修复」并提供「修复索引」）
+	claudeSearch := filepath.Join(f.loc.Home, ".claude", "skills", "kitmesh-skill-index", "search")
+	if err := os.Remove(claudeSearch); err != nil {
+		t.Fatal(err)
+	}
+
+	a := app.Open(f.loc)
+	view, _ := openSkillIndexDialog(t, a, f.loc)
+	f.assertCalls(t)
+
+	joined := strings.Join(view.Texts(), "\n")
+	// 静态表与 CLI 表保护项：点击前即展示保护文案、收录未知、表路径、来源不明行路径、重查并重建
+	for _, want := range []string{
+		"包含未知内容 · 已保留原文件",
+		"收录 未知",
+		"已保留原索引表和外部文件，不会直接覆盖",
+		"位置：" + codexTable,
+		"异常来源行：" + foreignCodex,
+		"位置：" + piTable,
+		"异常来源行：" + foreignPi,
+		"Codex 重查并重建",
+		"Pi 重查并重建",
+		"下一步：手动核对或移走异常内容后点「重查并重建」；其他目录保持不变。",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("点击前受保护索引缺少 %q：\n%s", want, joined)
+		}
+	}
+	for _, forbid := range []string{"Codex 修复索引", "Pi 修复索引", "索引异常 · 可修复"} {
+		if strings.Contains(joined, forbid) {
+			t.Fatalf("受保护索引不得标可修复或提供修复索引按钮（发现 %q）：\n%s", forbid, joined)
+		}
+	}
+	// 可修复对照项（Claude 缺 search 链接）：仍标「CLI 不可用 · 可修复」与「Claude Code 修复索引」
+	for _, want := range []string{"CLI 不可用 · 可修复", "Claude Code 修复索引"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("可修复对照项缺少 %q：\n%s", want, joined)
 		}
 	}
 }

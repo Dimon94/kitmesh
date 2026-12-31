@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
@@ -32,7 +33,7 @@ func indexPanel(a *app.App, panel ui.Element) {
 		ui.Text("按各 AI 分别管理静态索引或 CLI Top-5").Style(muted, s.FontSize(12), s.Grow(1))
 		pill("完成", false).OnClick(a.CloseInspection)
 	})
-	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.BreakAll(true)).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(0, 16, 4, 0), s.BreakAll(true)).Children(func() {
 		ui.DynamicOn(func() indexPanelSnapshot {
 			m := a.Model()
 			return indexPanelSnapshot{
@@ -117,23 +118,6 @@ func isIndexQueryFailed(q p.IndexQueryResult) bool {
 	}
 }
 
-func indexIssuesNeedProtection(issues []p.Issue) bool {
-	for _, iss := range issues {
-		text := iss.Reason + " " + iss.RawErr
-		if iss.RawErr != "" ||
-			strings.Contains(text, "占位") ||
-			strings.Contains(text, "外部") ||
-			strings.Contains(text, "外来") ||
-			strings.Contains(text, "无法识别") ||
-			strings.Contains(text, "不是目录") ||
-			strings.Contains(text, "普通文件") ||
-			strings.Contains(text, "未知") {
-			return true
-		}
-	}
-	return false
-}
-
 // indexHost 保留供静态字段单测直接渲染单个宿主健康概览。
 func indexHost(h p.IndexHealth) {
 	indexHostCard(nil, h, nil, nil, false)
@@ -201,7 +185,7 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 				} else {
 					exitBadge("实际查询通过", greenFg, greenBg, greenBd)
 				}
-			case unhealthy && indexIssuesNeedProtection(h.Issues):
+			case unhealthy && h.Protected:
 				exitBadge("包含未知内容 · 已保留原文件", redFg, redBg, redBd)
 			case unhealthy && h.Selected == p.CLIIndex && h.Command == p.VerificationFailed:
 				exitBadge("CLI 不可用 · 可修复", amberFg, amberBg, amberBd)
@@ -227,7 +211,11 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 		// 第二行：盘面状态与预算估算 + 操作按钮
 		ui.Row().Style(s.Align(s.Start), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(3)).Children(func() {
-				ui.Text("实际：" + actual + " · 收录 " + indexCountText(h.Rows, "条") + " · CLI " + command)
+				rowCount := indexCountText(h.Rows, "条")
+				if h.Protected {
+					rowCount = "未知"
+				}
+				ui.Text("实际：" + actual + " · 收录 " + rowCount + " · CLI " + command)
 				ui.Text("发现预算估算　L1 " + indexCountText(h.FirstTurn, "token") + " · L2 " + indexCountText(h.OnDemand, "token")).Style(muted, s.FontSize(12))
 				if zeroCLIKept {
 					ui.Text("新增按需技能后将直接按 CLI Top-5 生成").Style(muted, s.FontSize(12))
@@ -246,8 +234,9 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 							OnClick(func() { _ = a.RecheckIndexQuery(h.Host) })
 					}
 					if unhealthy || hasWriteFailure || hasQueryFailure || hasSkipped {
-						repairLabel := indexRepairButtonLabel(hasWriteFailure, hasQueryFailure, hasSkipped, result != nil && result.WriteSucceeded)
-						pill(repairLabel, true).
+						repairLabel := indexRepairButtonLabel(h.Protected, hasWriteFailure, hasQueryFailure, hasSkipped, result != nil && result.WriteSucceeded)
+						primary := !(h.Protected && !hasWriteFailure)
+						pill(repairLabel, primary).
 							Key("index-repair-" + string(h.Host)).
 							Label(hostName + " " + repairLabel).
 							Disabled(busy).
@@ -270,22 +259,25 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 			}
 		})
 
+		// 当前宿主内联确认区（紧邻操作按钮下方，避免被长诊断块挤出首屏）
+		if preview != nil && a != nil {
+			renderIndexPreview(a, hostName, preview, busy, amberFg, amberBg, amberBd, redFg, redBg, redBd)
+		}
+
 		// 盘面既有问题（当前无新的操作结果覆盖时展示）
 		if len(h.Issues) > 0 && (result == nil || result.Saving || result.Verifying) {
-			if indexIssuesNeedProtection(h.Issues) {
+			if h.Protected {
 				ui.Column().Style(s.Gap(4), s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(amberBd), s.Background(amberBg)).Children(func() {
 					ui.Text("已保留原索引表和外部文件，不会直接覆盖").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(amberFg))
-					renderIndexIssues(h.Issues, h.Selected, h.State)
-					ui.Text("下一步：手动核对或移走异常内容后点「修复索引」；其他目录保持不变。").Style(muted, s.FontSize(11))
+					if strings.TrimSpace(h.TablePath) != "" {
+						ui.Text("位置：" + h.TablePath).Style(s.FontSize(11)).Selectable()
+					}
+					renderProtectedIndexIssues(h.Issues, h.TablePath, h.Selected, h.State)
+					ui.Text("下一步：手动核对或移走异常内容后点「重查并重建」；其他目录保持不变。").Style(muted, s.FontSize(11))
 				})
 			} else {
 				renderIndexIssues(h.Issues, h.Selected, h.State)
 			}
-		}
-
-		// 当前宿主内联确认区
-		if preview != nil && a != nil {
-			renderIndexPreview(a, hostName, preview, busy, amberFg, amberBg, amberBd, redFg, redBg, redBd)
 		}
 
 		// 执行中加载反馈
@@ -309,6 +301,38 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 			renderIndexResult(hostName, h, result, redFg, redBg, redBd, amberFg, amberBg, amberBd, greenFg, greenBg, greenBd)
 		}
 	})
+}
+
+func renderProtectedIndexIssues(issues []p.Issue, tablePath string, selected p.IndexMode, state p.IndexState) {
+	for _, issue := range issues {
+		prefix := ""
+		if state != p.IndexHealthy {
+			prefix = "静态索引未就绪。"
+			if selected == p.CLIIndex {
+				prefix = "CLI 索引不可用。"
+			}
+		}
+		reason := dedupFailureReason(issue.Reason, []string{issue.Path, tablePath})
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			if strings.TrimSpace(issue.Path) != "" && issue.Path != tablePath {
+				if strings.TrimSpace(tablePath) != "" {
+					lbl := "异常位置："
+					if filepath.Base(issue.Path) == "SKILL.md" && filepath.Dir(issue.Path) != filepath.Dir(tablePath) {
+						lbl = "异常来源行："
+					}
+					ui.Text(lbl + issue.Path).Style(muted, s.FontSize(11)).Selectable()
+				} else {
+					ui.Text("位置：" + issue.Path).Style(muted, s.FontSize(11)).Selectable()
+				}
+			}
+			if reason != "" {
+				ui.Text(prefix + reason).Role(ui.RoleAlert).Style(s.FontSize(12)).Selectable()
+			}
+			if strings.TrimSpace(issue.RawErr) != "" {
+				ui.Text("原文：" + issue.RawErr).Style(muted, s.FontSize(11)).Selectable()
+			}
+		})
+	}
 }
 
 func renderIndexIssues(issues []p.Issue, selected p.IndexMode, state p.IndexState) {
@@ -498,7 +522,7 @@ func renderIndexResult(
 	if len(result.Skipped) > 0 {
 		queryFailed := isIndexQueryFailed(result.QueryResult)
 		writeFailed := result.Err != nil && !result.RegistryUnknown
-		repairLabel := indexRepairButtonLabel(writeFailed, queryFailed, true, result.WriteSucceeded)
+		repairLabel := indexRepairButtonLabel(h.Protected, writeFailed, queryFailed, true, result.WriteSucceeded)
 		ui.Column().Style(s.Gap(4), s.Padding(10, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(redBd), s.Background(redBg)).Children(func() {
 			head := fmt.Sprintf("有 %d 条无效路径未写入索引", len(result.Skipped))
 			if h.Rows.Known && h.Rows.Value > 0 {
@@ -533,10 +557,12 @@ func renderIndexResult(
 	}
 }
 
-func indexRepairButtonLabel(hasWriteFailure, hasQueryFailure, hasSkipped, writeSucceeded bool) string {
+func indexRepairButtonLabel(protected, hasWriteFailure, hasQueryFailure, hasSkipped, writeSucceeded bool) string {
 	switch {
 	case hasWriteFailure:
 		return "重新检查并修复"
+	case protected:
+		return "重查并重建"
 	case hasSkipped && writeSucceeded && !hasQueryFailure:
 		return "重新生成"
 	default:

@@ -86,6 +86,7 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	want := indexed(records, host)
 	exists, err := directory(t.IndexPath)
 	if err != nil {
+		h.Protected = true
 		return failed(t.IndexPath, err)
 	}
 	if !exists {
@@ -98,6 +99,9 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 		}
 		h.State = p.IndexUnavailable
 		return failed(t.IndexPath, blocked(t.IndexPath, "已有按需技能，但索引目录缺失。请修复索引。"))
+	}
+	if _, ownErr := s.checkOwned(t, true); ownErr != nil {
+		h.Protected = true
 	}
 	ownerFile := filepath.Join(t.IndexPath, markerName)
 	if got, err := readMarker(ownerFile); err != nil || got != indexOwner(host) {
@@ -136,6 +140,7 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	disk := indexDisk{rows: make(map[string]indexRow)}
 	file, _ := dataFiles(string(h.Actual))
 	disk.file = filepath.Join(t.IndexPath, file)
+	h.TablePath = disk.file
 	if disk.data, err = readRegular(disk.file); err == nil {
 		err = decodeRows(&disk, string(h.Actual))
 	}

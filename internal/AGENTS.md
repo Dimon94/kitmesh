@@ -163,6 +163,7 @@
 - repo://internal/app/exposure.go 的 `PreviewExposure(items)` 预览同一工作区内所选规范目录、宿主和档位。`ConfirmExposure` 对个人按技能身份、项目按规范目录去重。后续批次使用前一批重新读取的登记，逐宿主执行 `ApplyProject`。全部读回通过才提交一次 `SetProjectExposure`。写入失败仍重扫并报告已应用的目标。运行 `go test ./internal/app -run ProjectExposure` 检查队列和拒写前后登记字节。
 - repo://internal/projection/project_read.go 的 `InspectProjectConfigs` 从 Pi 配置、扩展、所属工作区索引或 Codex TOML 取得实际档位。缺失、无法读取、归属不符或冲突的证据显示未知。repo://internal/app/project_read.go 在打开、重扫和重查时按工作区、物理目录和宿主生成 `ProjectUse`。项目行与使用检查共用该结果，分别显示登记或默认用法和实际配置。只有当前检查可发布读回，重查不写配置、索引或登记。
 - repo://internal/app/exposure_confirm.go 的 `PreviewExposurePlan` 重新读取所选项目技能的实际配置。桌面先发布 `Reading`，读取完成且预览仍有效才发布结果并签发可用的确认凭据。无事件循环时同步返回。取消、改选或重扫使旧读取失效。确认执行前由 `projectPlanDrift` 核对项目入口、登记和实际配置，发现变化时拒写。
+- repo://internal/projection/project.go 的 `parsePi` 区分缺失与空文件。缺失时可新建，已有空文件在写入前拒绝。Pi JSON 解析失败的回执分别保留路径、原因与解析器原文。项目确认同时选择 Pi 与 Codex 时，已披露的 Pi 空文件在 Codex 写入前拒绝。
 - repo://cmd/kitmesh/exposure.go 只让实际读者参与项目改档。宿主开关依据已核实的实际配置，混合时只恢复停用项，存在未知时要求明确选档。明确选档只有登记或默认和实际都等于目标才跳过。repo://internal/app/exposure_confirm.go 逐项绑定工作区、物理目录、宿主、当前配置和目标。执行前重核宿主程序、物理目标与当前配置，变化时作废确认。实物全部核实且登记核对返回同值时，按成功回执处理，后续队列继承本次配置变化。运行 `go test ./cmd/kitmesh -run ProjectConfigurationReadbackAndTargets` 和 `go test ./internal/app ./internal/projection -run 'ProjectInspectionReadbackLateResult|ApplyProjectCodexKeepsUnselectedDiskOverride'` 核对差异、切换、漂移和未选项保留。
 
 | 场景 | 公开入口 |

@@ -5,14 +5,134 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
+	for _, mode := range []string{"Synchronous", "Background"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, tc := range []struct {
+				name       string
+				beforeScan string
+				truncate   bool
+				mixed      bool
+				wantRaw    string
+			}{
+				{name: "EmptyBeforeScan", wantRaw: "unexpected end of JSON input"},
+				{name: "EmptyAfterScan", beforeScan: "{}", truncate: true, wantRaw: "unexpected end of JSON input"},
+				{name: "EmptyMixed", beforeScan: "{}", truncate: true, mixed: true, wantRaw: "unexpected end of JSON input"},
+				{name: "Missing"},
+				{name: "Malformed", beforeScan: "{]", wantRaw: "invalid character ']' looking for beginning of object key string"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					l := testkit.New(t)
+					testkit.SourceHosts(t, l, "pi", "codex")
+					root := filepath.Join(l.Home, "Atlas")
+					dir := filepath.Join(root, ".agents/skills/beta")
+					config := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+					testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("beta"))
+					if tc.wantRaw != "" {
+						testkit.Write(t, config, tc.beforeScan)
+					}
+					if tc.mixed {
+						testkit.Write(t, filepath.Join(l.Home, ".codex/config.toml"), "# 保留原配置\n")
+					}
+					a := app.Open(l)
+					if err := a.AddProject(root); err != nil {
+						t.Fatal(err)
+					}
+					posted := make(chan func(), 2)
+					publish := func() {
+						t.Helper()
+						select {
+						case f := <-posted:
+							f()
+						case <-time.After(5 * time.Second):
+							t.Fatal("未收到项目读取或提交结果")
+						}
+					}
+					background := mode == "Background"
+					if background {
+						a = app.OpenWithPost(l, func(f func()) { posted <- f })
+						defer a.TerminateInFlight()
+						publish()
+					}
+					if tc.truncate {
+						testkit.Write(t, config, "")
+					}
+					items := []p.Selection{{
+						Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
+						Host:     p.Pi, Level: p.Disabled,
+					}}
+					if tc.mixed {
+						codex := items[0]
+						codex.Host = p.Codex
+						items = append(items, codex)
+					}
+					a.PreviewExposurePlan("beta", items)
+					if background {
+						publish()
+					}
+					plan := a.Model().ExposurePreview
+					if plan == nil || plan.ID == 0 || plan.Err != nil {
+						t.Fatalf("缺少可确认的项目预览：%+v", plan)
+					}
+					if tc.wantRaw != "" {
+						key := projection.ProjectTarget{
+							SurfaceScope: p.SurfaceScope{Workspace: p.CanonicalPath(root), Host: p.Pi},
+							Dir:          p.CanonicalPath(dir),
+						}
+						actual := plan.ProjectUses[key]
+						if actual.Level != p.Unselected || !strings.Contains(actual.Gap.Reason, "项目配置不可解析") {
+							t.Errorf("无效配置应显示未知：%+v", actual)
+						}
+					}
+					before := disk(t, l)
+					err := a.ConfirmExposurePlan(plan.ID)
+					if background {
+						if err != nil {
+							t.Fatal(err)
+						}
+						publish()
+					}
+					report := a.Model().ExposureReport
+					after := disk(t, l)
+					registry := filepath.Join(support(l), "registry.json")
+					if tc.wantRaw == "" {
+						if err != nil || report == nil || report.Err != nil || after[config] == "" ||
+							before[registry] == after[registry] || len(a.Model().Records.ProjectClaims) != 1 ||
+							a.Model().Records.ProjectClaims[0].Level != p.Disabled {
+							t.Fatalf("缺失配置应正常新建并登记停用：错误=%v，回执=%+v", err, report)
+						}
+						return
+					}
+					if !reflect.DeepEqual(before, after) {
+						t.Errorf("拒写后磁盘字节或目录发生变化：Pi 配置 %d→%d 字节，登记 %d→%d 字节",
+							len(before[config]), len(after[config]), len(before[registry]), len(after[registry]))
+					}
+					if (!background && err == nil) || report == nil || report.Err == nil {
+						t.Fatalf("无效 Pi 配置必须拒绝确认：%v，回执 %+v", err, report)
+					}
+					if !slices.ContainsFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool {
+						return o.Host == p.Pi && slices.ContainsFunc(o.Readback.Issues, func(i p.Issue) bool {
+							return i.Path == config && strings.Contains(i.Reason, "项目配置不可解析") && i.RawErr == tc.wantRaw
+						})
+					}) {
+						t.Fatalf("Pi 回执缺少配置路径、原因或解析器原文 %q：%+v", tc.wantRaw, report.Outcomes)
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestProjectPreviewReadsCurrentConfig(t *testing.T) {
 	for _, tc := range []struct {

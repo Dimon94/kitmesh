@@ -1018,7 +1018,12 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	var appliedOutcomes []ExposureTargetOutcome
 	var transition *codexTransition
 	var piTrans *piTransition
-	for _, h := range slices.Sorted(maps.Keys(grouped)) {
+	hosts := slices.Sorted(maps.Keys(grouped))
+	// 已披露的 Pi 空文件必须在同一次确认写入 Codex 之前拒绝。
+	if len(hosts) > 1 && plan.piConfig.Existed && len(plan.piConfig.Data) == 0 {
+		slices.Reverse(hosts)
+	}
+	for _, h := range hosts {
 		sub := plan.Impact
 		sub.Scope.Host, sub.Targets = h, grouped[h]
 		var results []p.Readback

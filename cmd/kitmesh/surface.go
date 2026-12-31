@@ -254,8 +254,8 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 	})
 	// 同一路径只出一张卡：受限与读取问题的原因都保留，未核实路径已有卡时不再重复。
 	type issueCard struct {
-		path          string
-		reasons, raws []string
+		path    string
+		reasons []string
 	}
 	var cards []issueCard
 	add := func(issue p.Issue) {
@@ -266,9 +266,6 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 		}
 		if !slices.Contains(cards[i].reasons, issue.Reason) {
 			cards[i].reasons = append(cards[i].reasons, issue.Reason)
-		}
-		if issue.RawErr != "" {
-			cards[i].raws = append(cards[i].raws, issue.RawErr)
 		}
 	}
 	if b := d.Blocked; b != nil {
@@ -288,9 +285,6 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 				ui.Text(reason).Selectable()
 			}
 			surfacePath(c.path)
-			for _, raw := range c.raws {
-				ui.Text("原文："+raw).Style(muted, s.BreakAll(true)).Selectable()
-			}
 		})
 	}
 	usage := map[p.ExposureLevel]string{p.Unselected: "未设置（默认由宿主自动加载）", p.Direct: "常驻自动（每次对话自动加载）", p.Indexed: "按需搜索（AI 需要时自动查找）", p.ManualOnly: "仅手动（输入命令才触发）", p.Disabled: "已停用"}[d.Host.Expected]

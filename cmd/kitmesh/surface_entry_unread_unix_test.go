@@ -291,3 +291,26 @@ func TestSurfaceSamePathOneCardF1(t *testing.T) {
 		}
 	}
 }
+
+// 入口名只差大小写的悬空链接按读不到写，路径显示磁盘上的名字；Alpha-2 不算。
+func TestSurfaceEntryUnreadCaseF1(t *testing.T) {
+	for _, tc := range []struct {
+		slug   string
+		unread bool
+	}{{"Alpha", true}, {"Alpha-2", false}} {
+		t.Run(tc.slug, func(t *testing.T) {
+			var entry string
+			w, _ := alphaWindow(t, []string{"codex", "claude"}, false, func(l p.Locations) {
+				entry = filepath.Join(l.Home, ".claude/skills", tc.slug)
+				dangleLink(t, entry)
+			})
+			if !tc.unread {
+				w.missing(p.Claude)
+				return
+			}
+			if panel := w.unread(entry); strings.Contains(panel, filepath.Join(filepath.Dir(entry), "alpha")) {
+				t.Errorf("路径应按磁盘上的 Alpha 显示\n%s", panel)
+			}
+		})
+	}
+}

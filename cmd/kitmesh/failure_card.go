@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -150,6 +152,68 @@ type failureCardData struct {
 	inspect     func()
 }
 
+func isPathBoundaryBefore(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("：:（(「\"'，,。；;", r)
+}
+
+func isPathBoundaryAfter(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("：:）)」\"'，,。；;！!？?", r)
+}
+
+func removeStandalonePath(text, path string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(text) {
+		rel := strings.Index(text[i:], path)
+		if rel < 0 {
+			b.WriteString(text[i:])
+			break
+		}
+		start := i + rel
+		end := start + len(path)
+		beforeOK := start == 0
+		var prevRune rune
+		var prevSize int
+		if !beforeOK {
+			prevRune, prevSize = utf8.DecodeLastRuneInString(text[:start])
+			beforeOK = isPathBoundaryBefore(prevRune)
+		}
+		afterOK := end == len(text)
+		var nextRune rune
+		var nextSize int
+		if !afterOK {
+			nextRune, nextSize = utf8.DecodeRuneInString(text[end:])
+			afterOK = isPathBoundaryAfter(nextRune)
+		}
+		if !beforeOK || !afterOK {
+			b.WriteString(text[i : start+1])
+			i = start + 1
+			continue
+		}
+		prefixEnd := start
+		if !beforeOK {
+			prefixEnd = start
+		} else if start > i && prevRune == ' ' {
+			prefixEnd = start - prevSize
+		}
+		b.WriteString(text[i:prefixEnd])
+		advance := end
+		switch {
+		case end < len(text) && nextRune == ' ' && start > 0 && prevRune == ' ':
+			advance = end + nextSize
+		case end < len(text) && (nextRune == '：' || nextRune == ':'):
+			advance = end + nextSize
+			if advance < len(text) && text[advance] == ' ' {
+				advance++
+			}
+		case end < len(text) && nextRune == ' ' && prefixEnd == 0:
+			advance = end + nextSize
+		}
+		i = advance
+	}
+	return b.String()
+}
+
 func dedupFailureReason(reason string, paths []string) string {
 	out := strings.TrimSpace(reason)
 	if out == "" || len(paths) == 0 {
@@ -160,13 +224,7 @@ func dedupFailureReason(reason string, paths []string) string {
 		if path == "" || !strings.Contains(out, path) {
 			continue
 		}
-		out = strings.ReplaceAll(out, " "+path+" ", "")
-		out = strings.ReplaceAll(out, path+"：", "")
-		out = strings.ReplaceAll(out, path+": ", "")
-		out = strings.ReplaceAll(out, path+":", "")
-		out = strings.ReplaceAll(out, " "+path, "")
-		out = strings.ReplaceAll(out, path+" ", "")
-		out = strings.ReplaceAll(out, path, "")
+		out = removeStandalonePath(out, path)
 	}
 	for strings.Contains(out, "  ") {
 		out = strings.ReplaceAll(out, "  ", " ")

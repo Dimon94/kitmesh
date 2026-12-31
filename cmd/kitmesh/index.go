@@ -246,13 +246,7 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 							OnClick(func() { _ = a.RecheckIndexQuery(h.Host) })
 					}
 					if unhealthy || hasWriteFailure || hasQueryFailure || hasSkipped {
-						repairLabel := "修复索引"
-						switch {
-						case hasWriteFailure:
-							repairLabel = "重新检查并修复"
-						case hasSkipped && result.WriteSucceeded && !hasQueryFailure:
-							repairLabel = "重新生成"
-						}
+						repairLabel := indexRepairButtonLabel(hasWriteFailure, hasQueryFailure, hasSkipped, result != nil && result.WriteSucceeded)
 						pill(repairLabel, true).
 							Key("index-repair-" + string(h.Host)).
 							Label(hostName + " " + repairLabel).
@@ -468,9 +462,12 @@ func renderIndexResult(
 
 	case result.WriteSucceeded && result.QueryResult.Outcome == p.NotApplicable:
 		ui.Column().Style(s.Gap(4), s.Padding(10, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(greenBd), s.Background(greenBg)).Children(func() {
-			if h.Selected == p.CLIIndex && h.State == p.IndexNotGenerated {
+			switch {
+			case h.State == p.IndexNotGenerated && h.Selected == p.CLIIndex:
 				ui.Text("已保存 CLI Top-5 偏好（0 条也保留偏好），新增按需技能后将直接按 CLI Top-5 生成。").Style(s.FontSize(12), s.TextColor(greenFg))
-			} else {
+			case h.State == p.IndexNotGenerated:
+				ui.Text(fmt.Sprintf("已保存%s偏好；当前 0 条按需技能，尚未生成索引。", indexModeLabel(h.Selected))).Style(s.FontSize(12), s.TextColor(greenFg))
+			default:
 				ui.Text(fmt.Sprintf("已完成并生成 %s（收录 %s）。", indexModeLabel(h.Actual), indexCountText(h.Rows, "条"))).Style(s.FontSize(12), s.TextColor(greenFg))
 			}
 		})
@@ -499,10 +496,17 @@ func renderIndexResult(
 	}
 
 	if len(result.Skipped) > 0 {
+		queryFailed := isIndexQueryFailed(result.QueryResult)
+		writeFailed := result.Err != nil && !result.RegistryUnknown
+		repairLabel := indexRepairButtonLabel(writeFailed, queryFailed, true, result.WriteSucceeded)
 		ui.Column().Style(s.Gap(4), s.Padding(10, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(redBd), s.Background(redBg)).Children(func() {
 			head := fmt.Sprintf("有 %d 条无效路径未写入索引", len(result.Skipped))
 			if h.Rows.Known && h.Rows.Value > 0 {
-				head = fmt.Sprintf("有 %d 条无效路径未写入索引（其余 %d 条正常可用）", len(result.Skipped), h.Rows.Value)
+				if queryFailed {
+					head = fmt.Sprintf("有 %d 条无效路径未写入索引（其余 %d 条已写入，但查询未通过）", len(result.Skipped), h.Rows.Value)
+				} else {
+					head = fmt.Sprintf("有 %d 条无效路径未写入索引（其余 %d 条正常可用）", len(result.Skipped), h.Rows.Value)
+				}
 			}
 			ui.Text(head).Role(ui.RoleAlert).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(redFg))
 			for _, sk := range result.Skipped {
@@ -515,9 +519,28 @@ func renderIndexResult(
 					}
 				})
 			}
-			ui.Text("保留内容：已有记录和其余有效索引保持可用，不会整份作废。").Style(s.FontSize(11))
-			ui.Text("下一步：修复或移走该失效路径后点「重新生成」；也可随时切回静态索引。").Style(muted, s.FontSize(11))
+			if queryFailed {
+				ui.Text("保留内容：已有记录和其余有效索引条目已保留，但查询尚未通过。").Style(s.FontSize(11))
+			} else {
+				ui.Text("保留内容：已有记录和其余有效索引保持可用，不会整份作废。").Style(s.FontSize(11))
+			}
+			next := fmt.Sprintf("下一步：修复或移走该失效路径后点「%s」。", repairLabel)
+			if h.Selected == p.CLIIndex {
+				next = fmt.Sprintf("下一步：修复或移走该失效路径后点「%s」；也可随时切回静态索引。", repairLabel)
+			}
+			ui.Text(next).Style(muted, s.FontSize(11))
 		})
+	}
+}
+
+func indexRepairButtonLabel(hasWriteFailure, hasQueryFailure, hasSkipped, writeSucceeded bool) string {
+	switch {
+	case hasWriteFailure:
+		return "重新检查并修复"
+	case hasSkipped && writeSucceeded && !hasQueryFailure:
+		return "重新生成"
+	default:
+		return "修复索引"
 	}
 }
 

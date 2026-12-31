@@ -546,3 +546,97 @@ func TestFailureCardDedupExternalModifiedPath(t *testing.T) {
 		t.Fatalf("复制详情应保留路径行：%s", clip)
 	}
 }
+
+func TestFailureCardDedupPreservesPrefixOfOtherPaths(t *testing.T) {
+	path := "/tmp/项目"
+	reason := "请先移走 /tmp/项目-旧 中的文件。"
+	card := failureCardData{
+		statusLabel: "写入失败",
+		subject:     "alpha · Codex",
+		reason:      reason,
+		paths:       []string{path},
+		copyKey:     "copy-prefix-safe",
+	}
+	view := ui.NewTester(func() {
+		setTheme()
+		renderFailureCard(card)
+	}, 640, 260)
+	defer view.Close()
+
+	joined := strings.Join(view.Texts(), "\n")
+	if !strings.Contains(joined, reason) {
+		t.Fatalf("原因中其他路径前缀被误删：%s", joined)
+	}
+	if err := view.Click("复制详情"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	clip := view.Clipboard()
+	if !strings.Contains(clip, reason) {
+		t.Fatalf("复制详情中其他路径前缀被误删：%s", clip)
+	}
+}
+
+func TestIndexActionsUIZeroRowsSwitchBackToStatic(t *testing.T) {
+	f := newIndexUIFixture(t)
+	a := app.Open(f.loc)
+	view, _ := openSkillIndexDialog(t, a, f.loc)
+
+	clickAll(t, view, "Codex 使用 CLI Top-5", "确认切至 CLI Top-5")
+	view.Frame()
+	clickAll(t, view, "Codex 切回静态", "确认切回静态")
+	view.Frame()
+
+	joined := strings.Join(view.Texts(), "\n")
+	if strings.Contains(joined, "已完成并生成 未知") {
+		t.Fatalf("0 条切回静态不得误报已生成未知：%s", joined)
+	}
+	if !strings.Contains(joined, "尚未生成索引") {
+		t.Fatalf("0 条切回静态应明确尚未生成索引：%s", joined)
+	}
+}
+
+func TestIndexActionsUISkippedWithQueryFailure(t *testing.T) {
+	h := p.IndexHealth{
+		Host:     p.Codex,
+		Selected: p.CLIIndex,
+		Actual:   p.CLIIndex,
+		State:    p.IndexHealthy,
+		Rows:     p.Count{Known: true, Value: 1},
+		Command:  p.Verified,
+	}
+	res := &app.IndexActionResult{
+		Host:           p.Codex,
+		Operation:      p.SelectIndexMode,
+		WriteSucceeded: true,
+		Skipped: []p.Skip{
+			{Host: p.Codex, Issue: p.Issue{Path: "/tmp/bad\tname", Reason: "路径包含制表符，无法写入索引。"}},
+		},
+		QueryResult: p.IndexQueryResult{
+			Outcome:  p.IndexQueryExit,
+			ExitCode: 23,
+			Issue:    p.Issue{Path: "/tmp/.codex/skills/kitmesh-skill-index/search", Reason: "查询命令执行失败。"},
+			Next:     "请修复该宿主的索引后重新核对。",
+		},
+	}
+	view := ui.NewTester(func() {
+		setTheme()
+		ui.Column().Children(func() {
+			indexHostCard(nil, h, nil, res, false)
+		})
+	}, 640, 460)
+	defer view.Close()
+
+	joined := strings.Join(view.Texts(), "\n")
+	if strings.Contains(joined, "正常可用") {
+		t.Fatalf("查询未通过时不得宣称其余条目正常可用：%s", joined)
+	}
+	if strings.Contains(joined, "「重新生成」") {
+		t.Fatalf("查询未通过时按钮为修复索引，不得指引点击重新生成：%s", joined)
+	}
+	for _, want := range []string{"已写入、查询未通过", "其余 1 条已写入，但查询未通过", "「修复索引」"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("缺少预期文案 %q：%s", want, joined)
+		}
+	}
+}

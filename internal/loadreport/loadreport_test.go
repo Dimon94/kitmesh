@@ -1,6 +1,7 @@
 package loadreport_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -365,8 +366,38 @@ func TestS28SessionResidueAndCorruptHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(path, 0o600) })
-		if _, err := h.Load(); err == nil && os.Geteuid() != 0 {
-			t.Fatal("unreadable history loaded")
+		if _, err := h.Load(); os.Geteuid() != 0 && (!errors.Is(err, os.ErrPermission) ||
+			!strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "修复后重新扫描")) {
+			t.Fatalf("历史读取错误缺少权限、路径或恢复操作：%v", err)
 		}
+	}
+}
+
+func TestHistoryAppendPermissionFailureReportsDestination(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("需要可限制的目录写入权限")
+	}
+	l := testkit.New(t)
+	h := loadreport.NewHistory(l)
+	now := time.Now()
+	if err := h.Append([]p.LoadSnapshot{snapshot(now, p.Codex, 10)}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+	path := filepath.Join(dir, "load-history.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	err = h.Append([]p.LoadSnapshot{snapshot(now, p.Codex, 20)})
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "修复后重新扫描") {
+		t.Errorf("历史写入错误缺少权限、目标路径或恢复操作：%v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(before) != string(after) {
+		t.Fatalf("写入失败改动了历史：%v", err)
 	}
 }

@@ -5,6 +5,7 @@ package loadreport
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,6 +23,14 @@ type History struct {
 	path string
 	mu   sync.Mutex
 }
+
+type historyIOError struct {
+	message string
+	cause   error
+}
+
+func (e historyIOError) Error() string { return e.message }
+func (e historyIOError) Unwrap() error { return e.cause }
 
 func NewHistory(locations personal.Locations) *History {
 	return &History{path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "load-history.json")}
@@ -54,17 +63,17 @@ func (h *History) load() ([]personal.LoadSnapshot, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, historyIOError{fmt.Sprintf("无法读取用法历史 %s。请检查文件和读取权限，修复后重新扫描。", h.path), err}
 	}
 	var records []snapshotRecord
 	if err := json.Unmarshal(data, &records); err != nil {
-		return nil, errors.New("用法历史 load-history.json 格式错误，请修复文件后重新加载")
+		return nil, fmt.Errorf("用法历史 %s 格式错误。请修复后重新扫描。", h.path)
 	}
 	snapshots := make([]personal.LoadSnapshot, 0, len(records))
 	for _, r := range records {
 		at, err := time.Parse(time.RFC3339, r.At)
 		if err != nil {
-			return nil, errors.New("用法历史 load-history.json 时间无效，请修复 at 字段后重新加载")
+			return nil, fmt.Errorf("用法历史 %s 的 at 字段时间无效。请修复后重新扫描。", h.path)
 		}
 		skills := make([]personal.SkillUsage, 0, len(r.Skills))
 		for _, s := range r.Skills {
@@ -97,7 +106,10 @@ func (h *History) Append(changes []personal.LoadSnapshot) error {
 	if len(result) == len(existing) {
 		return nil
 	}
-	return h.replace(result)
+	if err := h.replace(result); err != nil {
+		return historyIOError{fmt.Sprintf("无法保存用法历史 %s。请检查写入权限和磁盘空间，修复后重新扫描。", h.path), err}
+	}
+	return nil
 }
 
 func lastOf(history []personal.LoadSnapshot, host personal.Host) (personal.LoadSnapshot, bool) {

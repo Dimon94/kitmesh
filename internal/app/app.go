@@ -227,7 +227,7 @@ func (a *App) commitProject(change registry.Change) error {
 // 后台只返回本轮扫描事实。回到主线程后在当前窗口模型上发布，保留其他意图的结果。
 func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *CheckView)) {
 	current := a.model.Peek()
-	refreshUsage := !current.Loaded || current.Blocked != nil
+	refreshUsage := !current.Loaded || current.Blocked != nil || (current.Load != nil && current.Load.Err != nil)
 	read := func(ctx context.Context) (Scan, CheckView, loadUpdate) {
 		next := a.scanForDisplay(ctx, load)
 		view := a.inspect(ctx, next)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -487,6 +488,30 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 	}
 }
 
+// 目录保持可写，让撤回在删除正文时才中断。
+func lockExitBody(t *testing.T, entry string) func() {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("仅 macOS 使用 chflags uchg 模拟撤回中断")
+	}
+	path := filepath.Join(entry, "SKILL.md")
+	if out, err := exec.Command("/usr/bin/chflags", "uchg", path).CombinedOutput(); err != nil {
+		t.Fatalf("锁定 %s：%v %s", path, err, out)
+	}
+	locked := true
+	unlock := func() {
+		if !locked {
+			return
+		}
+		if out, err := exec.Command("/usr/bin/chflags", "nouchg", path).CombinedOutput(); err != nil {
+			t.Fatalf("解锁 %s：%v %s", path, err, out)
+		}
+		locked = false
+	}
+	t.Cleanup(unlock)
+	return unlock
+}
+
 func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 	for _, phase := range []app.ExitStage{app.ExitWithdraw, app.ExitCommit} {
 		t.Run(string(phase), func(t *testing.T) {
@@ -530,17 +555,14 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 			regDir := filepath.Dir(regPath)
 			var restore func()
 			if phase == app.ExitWithdraw {
-				if err := os.Chmod(piEntry, 0o500); err != nil {
-					t.Fatal(err)
-				}
-				restore = func() { _ = os.Chmod(piEntry, 0o755) }
+				restore = lockExitBody(t, piEntry)
 			} else {
 				if err := os.Chmod(regDir, 0o500); err != nil {
 					t.Fatal(err)
 				}
 				restore = func() { _ = os.Chmod(regDir, 0o700) }
+				t.Cleanup(restore)
 			}
-			t.Cleanup(restore)
 
 			clickAll(t, v, "确认停用")
 			restore()

@@ -25,19 +25,14 @@ func TestBatch4FailureCardLayeredAndSingleScroll860x594(t *testing.T) {
 		testkit.SourceHosts(t, l, "codex")
 		a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
 
-		policyDir := filepath.Join(l.Home, ".codex", "skills", "beta", "agents")
 		state := newWindowState(a)
 		v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
 		defer v.Close()
 
-		// 触发单宿主停用预览，随后锁 agents 目录导致撤回阶段中断
 		clickAll(t, v, "beta · Codex")
-		if err := os.Chmod(policyDir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(policyDir, 0o755) })
+		unlock := lockExitBody(t, filepath.Join(l.Home, ".codex/skills/beta"))
 		clickAll(t, v, "确认停用")
-		_ = os.Chmod(policyDir, 0o755)
+		unlock()
 
 		texts := v.Texts()
 		joined := strings.Join(texts, "\n")
@@ -1086,13 +1081,9 @@ func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
 		defer v.Close()
 
 		clickAll(t, v, "更多 alpha", "全部停用")
-		dir := filepath.Join(l.Home, ".codex", "skills", "alpha", "agents")
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		unlock := lockExitBody(t, filepath.Join(l.Home, ".codex/skills/alpha"))
 		clickAll(t, v, "确认停用")
-		_ = os.Chmod(dir, 0o755)
+		unlock()
 
 		if err := v.Focus("关闭"); err != nil {
 			t.Fatal(err)
@@ -1101,8 +1092,8 @@ func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
 		v.Advance(time.Second)
 
 		joined := strings.Join(v.Texts(), " ")
-		if got := strings.Count(joined, "permission denied"); got != 1 {
-			t.Fatalf("关闭全停结果后错误不应挂到已撤回宿主，permission denied 应只出现 1 次，实际=%d：%s", got, joined)
+		if got := strings.Count(joined, "operation not permitted"); got != 1 {
+			t.Fatalf("关闭全停结果后错误不应挂到已撤回宿主，operation not permitted 应只出现 1 次，实际=%d：%s", got, joined)
 		}
 		if !strings.Contains(joined, "alpha · Claude Code 专属入口已撤回，登记未保存，仍按原用法登记。") {
 			t.Fatalf("撤回阶段中断且登记未保存时，已撤回的 Claude Code 应说明专属入口已撤回且登记未保存：%s", joined)

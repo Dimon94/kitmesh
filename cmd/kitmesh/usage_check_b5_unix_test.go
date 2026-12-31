@@ -382,12 +382,18 @@ func TestUsageB5RestrictedWithBrokenHistory(t *testing.T) {
 	t.Setenv("HOME", l.Home)
 	testkit.SourceHosts(t, l, "codex")
 	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	app.Open(l)
+	history := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+	good, err := os.ReadFile(history)
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := filepath.Join(l.Home, ".codex", "skills")
 	if err := os.Chmod(root, 0); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(root, 0755)
-	testkit.Write(t, filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json"), "bad")
+	testkit.Write(t, history, "bad")
 	a := app.Open(l)
 	v := exposureView(a)
 	defer v.Close()
@@ -400,5 +406,113 @@ func TestUsageB5RestrictedWithBrokenHistory(t *testing.T) {
 	}
 	if button, ok := v.AccessNamed("重新检查"); !ok || button.Disabled {
 		t.Fatal(v.Texts())
+	}
+
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, history, string(good))
+	clickAll(t, v, "重新检查")
+	m = a.Model()
+	if m.Load.Err != nil || m.Outcome != p.Complete || len(m.Issues) != 0 || v.HasText("用法统计未能更新") || v.HasText("个人技能目录读取受限") {
+		t.Fatal(v.Texts(), m.Load.Err, m.Issues)
+	}
+}
+
+func TestUsageB5HistoryRescan(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "codex")
+	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	app.Open(l)
+	history := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+	read := func() []byte {
+		t.Helper()
+		data, err := os.ReadFile(history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	good := read()
+	const damaged = "broken-history"
+	testkit.Write(t, history, damaged)
+	posts := make(chan func(), 8)
+	a := app.OpenWithPost(l, func(f func()) { posts <- f })
+	defer a.TerminateInFlight()
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+	defer v.Close()
+	finish := func() {
+		t.Helper()
+		if !a.Model().Loading {
+			t.Fatal("未开始扫描", v.Texts())
+		}
+		for a.Model().Loading {
+			select {
+			case f := <-posts:
+				f()
+			case <-time.After(5 * time.Second):
+				t.Fatal("等待扫描结果超时")
+			}
+		}
+		v.Advance(time.Second)
+	}
+	finish()
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			v.Key(ui.Cmd, ui.KeyR)
+			finish()
+		}
+		if a.Model().Load.Err == nil || !v.HasText("用法统计未能更新。用法历史 "+history+" 格式错误。请修复后重新扫描。") || string(read()) != damaged {
+			t.Fatal(v.Texts())
+		}
+	}
+	testkit.Write(t, history, string(good))
+	for i := 0; i < 2; i++ {
+		v.Key(ui.Cmd, ui.KeyR)
+		finish()
+		if a.Model().Load.Err != nil || v.HasText("用法统计未能更新") || !bytes.Equal(good, read()) {
+			t.Fatal("恢复后历史或提示不符", i, v.Texts())
+		}
+	}
+}
+
+func TestUsageB5HistoryExitViewport(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "codex")
+	l.ConfigDir = filepath.Join(l.ConfigDir, strings.Repeat("long-history-path-", 6))
+	installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+	app.Open(l)
+	history := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+	if err := os.Chmod(history, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(history, 0600)
+	_, readErr := os.ReadFile(history)
+	if readErr == nil {
+		t.Fatal("未触发历史读取失败")
+	}
+	a := app.Open(l)
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+	defer v.Close()
+	clickAll(t, v, "beta · Codex")
+	policy := filepath.Join(l.Home, ".codex", "skills", "beta", "agents")
+	if err := os.Chmod(policy, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(policy, 0755)
+	clickAll(t, v, "确认停用")
+	if !v.HasText("用法统计未能更新。无法读取用法历史 " + history + "。请检查文件和读取权限，修复后重新扫描。系统原文：" + readErr.Error()) {
+		t.Fatal(v.Texts())
+	}
+	for _, label := range []string{"关闭", "重新检查"} {
+		r, ok := v.Find(label)
+		t.Logf("%s %+v", label, r)
+		if !ok || r.Y < 0 || r.Y+r.H > 594 || r.H <= 0 || r.X < 0 || r.X+r.W > 860 || r.W <= 0 {
+			t.Errorf("%s 不在首屏：%+v", label, r)
+		}
 	}
 }

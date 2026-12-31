@@ -171,6 +171,12 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 		hint = "部分路径未核实，请检查下方入口后重查。"
 		status = "未知（部分路径未核实）"
 		icon = "?"
+		// 没有入口但读不到它读取的位置时，不能断定未安装。
+		if d.EntryUnread {
+			headline = "读不到技能位置，无法确认是否已安装"
+			hint = "请先按下方提示处理，再点「重查」。"
+			status = "未知（读不到技能位置）"
+		}
 	case readmodel.SurfaceConflict:
 		headline = "检测到同名入口，可能读错版本"
 		hint = "请在技术详情中核对实际读取位置。"
@@ -207,7 +213,7 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			status = "已找到入口，" + host + " 受限"
 		case readmodel.SurfaceUnverified:
 			hint = "请先按下方提示处理，再点「重查」。"
-			if slices.ContainsFunc(d.Gaps, func(path string) bool { return path != b.Path }) {
+			if !d.EntryUnread && slices.ContainsFunc(d.Gaps, func(path string) bool { return path != b.Path }) {
 				hint = "请先按下方提示处理受限原因，再检查未核实的路径，然后点「重查」。"
 			}
 			status += "，" + host + " 受限"
@@ -244,6 +250,15 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 	})
 	if b := d.Blocked; b != nil {
 		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text(b.Reason).Selectable(); surfacePath(b.Path) })
+	}
+	for _, issue := range d.Unread {
+		ui.Column().Style(card, s.Padding(12)).Children(func() {
+			ui.Text(issue.Reason).Selectable()
+			surfacePath(issue.Path)
+			if issue.RawErr != "" {
+				ui.Text("原文："+issue.RawErr).Style(muted, s.BreakAll(true)).Selectable()
+			}
+		})
 	}
 	for _, path := range d.Gaps {
 		if b := d.Blocked; b != nil && b.Path == path {

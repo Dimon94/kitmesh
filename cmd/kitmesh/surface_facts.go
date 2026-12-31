@@ -50,7 +50,7 @@ func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath, fo
 			ui.Text("入口 " + state[b.Entry] + "　索引 " + state[b.Index] + "　规则 " + state[b.Rule]).Selectable()
 		} else if u := d.Host.ProjectUse; u != nil {
 			if u.Gap.Path != "" {
-				ui.Text(u.Gap.Detail()).Selectable()
+				ui.Text(projectGapDetail(u.Gap)).Selectable()
 				surfacePath(u.Gap.Path)
 			}
 		} else if v.Report.Scope.Workspace == "" {

@@ -271,7 +271,7 @@ func (s *Projection) applyPi(workspace string, targets []p.InstallTarget, expect
 	if expected != nil && (existed != expected.Existed || !bytes.Equal(before, expected.Data)) {
 		return nil, driftError{blocked(cfgPath, "文件在预览后已变化，未覆盖。请核对当前内容后重新确认。")}
 	}
-	old, err := parsePi(cfgPath, before)
+	old, err := parsePi(cfgPath, before, existed)
 	if err != nil {
 		return nil, err
 	}
@@ -366,10 +366,17 @@ func (s *Projection) applyPi(workspace string, targets []p.InstallTarget, expect
 	return &PiConfigSnapshot{Path: cfgPath, Existed: writtenExisted, Data: writtenData}, nil
 }
 
-func parsePi(path string, data []byte) (piConfig, error) {
+func parsePi(path string, data []byte, existed bool) (piConfig, error) {
 	var cfg piConfig
-	if len(data) > 0 && json.Unmarshal(data, &cfg) != nil {
-		return cfg, blocked(path, "Pi 项目配置不可解析。请修复或移走该文件后重试。")
+	if !existed {
+		return cfg, nil
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		reason := "Pi 项目配置不可解析。请修复或移走该文件后重试。"
+		if len(data) == 0 {
+			reason = "Pi 项目配置不可解析，文件为空。请修复或移走该文件后重试。"
+		}
+		return cfg, issueError{Path: path, Reason: reason, RawErr: err.Error()}
 	}
 	return cfg, nil
 }
@@ -409,12 +416,12 @@ func (s *Projection) readPi(t p.InstallTarget) p.Readback {
 	rb := p.Readback{Target: t, Index: p.NotApplicable, Rule: p.NotApplicable, Entry: p.VerificationFailed}
 	cfgPath, extPath, _ := s.piPaths()
 	file := filepath.Join(t.Path, "SKILL.md")
-	data, _, err := readOptional(cfgPath)
+	data, existed, err := readOptional(cfgPath)
 	if err != nil {
 		rb.Issues = append(rb.Issues, issue(cfgPath, err))
 		return rb
 	}
-	cfg, err := parsePi(cfgPath, data)
+	cfg, err := parsePi(cfgPath, data, existed)
 	if err != nil {
 		rb.Issues = append(rb.Issues, issue(cfgPath, err))
 		return rb
@@ -653,7 +660,7 @@ func setEnabled(block []string, value string) []string {
 func (s *Projection) readCodex(t p.InstallTarget) p.Readback {
 	rb := p.Readback{Target: t, Index: p.NotApplicable, Rule: p.NotApplicable, Entry: p.VerificationFailed}
 	target := ProjectTarget{SurfaceScope: p.SurfaceScope{Host: p.Codex}, Dir: p.CanonicalPath(t.Path)}
-	config := s.codexProjectReader()(target, "")
+	config := s.codexProjectReader(nil)(target, "")
 	switch {
 	case config.Gap != (p.Issue{}):
 		rb.Issues = append(rb.Issues, config.Gap)

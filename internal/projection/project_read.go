@@ -18,23 +18,43 @@ type ProjectConfig struct {
 	Gap   p.Issue
 }
 
+const (
+	malformedProjectConfig  = "项目配置不可解析"
+	unreadableProjectConfig = "无法读取项目配置"
+	changedProjectConfig    = "配置文件在预览后被改动。"
+)
+
+// Malformed 区分配置解析失败与配置可解析但入口或索引无法核实。
+func (c ProjectConfig) Malformed() bool {
+	return strings.HasPrefix(c.Gap.Reason, malformedProjectConfig)
+}
+
+func (c ProjectConfig) BlocksConfirmation() bool {
+	return c.Malformed() || strings.HasPrefix(c.Gap.Reason, unreadableProjectConfig) || c.Gap.Reason == changedProjectConfig
+}
+
 func projectConfigGap(path, reason string) ProjectConfig {
 	return ProjectConfig{Gap: p.Issue{Path: path, Reason: reason}}
 }
 
 func (s *Projection) InspectProjectConfigs(targets map[ProjectTarget]string) map[ProjectTarget]ProjectConfig {
+	return s.InspectProjectConfigsChecked(targets, nil, nil)
+}
+
+// InspectProjectConfigsChecked 从每个宿主的一次读取核对配置字节、解析结果和目标档位。
+func (s *Projection) InspectProjectConfigsChecked(targets map[ProjectTarget]string, codex *CodexConfigSnapshot, pi *PiConfigSnapshot) map[ProjectTarget]ProjectConfig {
 	out := make(map[ProjectTarget]ProjectConfig, len(targets))
 	var readPi, readCodex func(ProjectTarget, string) ProjectConfig
 	for target, name := range targets {
 		switch target.Host {
 		case p.Pi:
 			if readPi == nil {
-				readPi = s.piProjectReader()
+				readPi = s.piProjectReader(pi)
 			}
 			out[target] = readPi(target, name)
 		case p.Codex:
 			if readCodex == nil {
-				readCodex = s.codexProjectReader()
+				readCodex = s.codexProjectReader(codex)
 			}
 			out[target] = readCodex(target, name)
 		}
@@ -42,15 +62,32 @@ func (s *Projection) InspectProjectConfigs(targets map[ProjectTarget]string) map
 	return out
 }
 
-func (s *Projection) piProjectReader() func(ProjectTarget, string) ProjectConfig {
+func unreadableProjectReader(path string, err error, checked bool) func(ProjectTarget, string) ProjectConfig {
+	if !checked {
+		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, unreadableProjectConfig) }
+	}
+	gap := issue(path, err)
+	gap.Reason = unreadableProjectConfig + "。" + gap.Reason
+	return func(ProjectTarget, string) ProjectConfig { return ProjectConfig{Gap: gap} }
+}
+
+func (s *Projection) piProjectReader(expected *PiConfigSnapshot) func(ProjectTarget, string) ProjectConfig {
 	path, extension, indexRoot := s.piPaths()
 	snap, err := s.ReadPiConfig()
 	if err != nil {
-		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, "无法读取项目配置") }
+		return unreadableProjectReader(path, err, expected != nil)
 	}
-	cfg, err := parsePi(path, snap.Data)
-	if err != nil || snap.Existed && len(snap.Data) == 0 {
-		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, "项目配置不可解析") }
+	cfg, err := parsePi(path, snap.Data, snap.Existed)
+	if err != nil {
+		gap := issue(path, err)
+		gap.Reason = malformedProjectConfig
+		if len(snap.Data) == 0 {
+			gap.Reason += "，文件为空"
+		}
+		return func(ProjectTarget, string) ProjectConfig { return ProjectConfig{Gap: gap} }
+	}
+	if expected != nil && !snap.Equal(*expected) {
+		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, changedProjectConfig) }
 	}
 	readExtension := false
 	var extensionGap p.Issue
@@ -144,17 +181,19 @@ func piIndexContains(rows, skill string) bool {
 	return strings.Contains(rows, "\t"+tsvCell(skill)+"\n")
 }
 
-func (s *Projection) codexProjectReader() func(ProjectTarget, string) ProjectConfig {
+func (s *Projection) codexProjectReader(expected *CodexConfigSnapshot) func(ProjectTarget, string) ProjectConfig {
 	snap, err := s.ReadCodexConfig()
 	if err != nil {
-		path := s.codexPath()
-		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, "无法读取项目配置") }
+		return unreadableProjectReader(s.codexPath(), err, expected != nil)
 	}
 	levels, err := parseCodexProjectConfig(snap.Path, snap.Data)
 	if err != nil {
 		return func(ProjectTarget, string) ProjectConfig {
-			return projectConfigGap(snap.Path, "项目配置不可解析")
+			return projectConfigGap(snap.Path, malformedProjectConfig)
 		}
+	}
+	if expected != nil && !snap.Equal(*expected) {
+		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(snap.Path, changedProjectConfig) }
 	}
 	return func(target ProjectTarget, _ string) ProjectConfig {
 		if got, ok := levels[filepath.Join(string(target.Dir), "SKILL.md")]; ok {

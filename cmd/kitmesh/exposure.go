@@ -966,8 +966,8 @@ func exposureDialog(a *app.App) editExposure {
 		return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c)
 	}
 	ui.Watch(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c, _ *app.ExposureConfirm) {
-		// 提交失败时预览已清空，弹窗仍需展示错误。
-		if c != nil && !inDialog(c) {
+		// 扫描或提交结果会清空预览。未受理的提交仍有预览，错误留在弹窗内。
+		if !inDialog(c) {
 			open.Set(false)
 		}
 		if c == nil || !c.Stale {
@@ -989,19 +989,35 @@ func exposureDialog(a *app.App) editExposure {
 		}
 	})
 	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
-		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+		preview := func() *app.ExposureConfirm { return a.Model().ExposurePreview }
+		var readingHeight float32
+		ui.DynamicOn(preview, func(c *app.ExposureConfirm) {
 			if !inDialog(c) {
 				return
 			}
-			for _, line := range confirmErrLines(c) {
-				readable(line)
+			project := c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0
+			showErrors := func() {
+				for _, line := range confirmErrLines(c) {
+					readable(line)
+				}
+			}
+			if !project {
+				showErrors()
 			}
 			if c.Stale {
 				staleBanner(c)
 			}
-			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
-				if c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0 {
-					renderProjectExposure(c)
+			body := ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6))
+			if c.Reading {
+				ui.AfterFrame(func() { readingHeight = body.LayoutBounds().H })
+			} else if project && c.Err != nil && readingHeight > 0 {
+				// 读取错误占用原有正文空间，避免把确认按钮推离原位。
+				body.Style(s.Height(readingHeight))
+			}
+			body.Children(func() {
+				if project {
+					showErrors()
+					renderProjectExposure(a, c)
 				} else if len(c.Impact.Targets) > 0 {
 					renderExitGuidance(c.ExitGuidance)
 					renderPreservedIndexRows(c.Impact.PreservedIndexRows)
@@ -1011,22 +1027,32 @@ func exposureDialog(a *app.App) editExposure {
 					readable(skipSummaryLine(skip))
 				}
 			})
+		})
+		// 重查后重新聚焦取消。项目配置读完时保留按钮和当前焦点。
+		ui.DynamicOn(func() bool { c := preview(); return inDialog(c) && c.Stale }, func(stale bool) {
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 				ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
-				if c.Stale {
+				if stale {
 					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+					return
 				}
-				if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
-					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
-						err := e.confirm(c)
+				ui.Show(func() bool {
+					c := preview()
+					return inDialog(c) && hasExecutableTargets(c) && (c.Impact.Operation == p.ProjectLevel || c.Err == nil && c.ID != 0)
+				}, func() {
+					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool {
+						m := a.Model()
+						return m.ExposurePreview == nil || m.ExposurePreview.ID == 0 || m.Loading || m.Progress != nil
+					}).OnClick(func() {
+						err := e.confirm(preview())
 						if err != nil {
-							if cur := a.Model().ExposurePreview; cur != nil && cur.Stale {
+							if cur := preview(); cur != nil && cur.Stale {
 								return
 							}
 						}
 						finish(err)
 					})
-				}
+				})
 			})
 		})
 	})

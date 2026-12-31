@@ -264,7 +264,7 @@ func TestBatch2S16WindowProjectDiscrepancyAndRecheck(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(regDir, 0o700) })
 
-	clickAll(t, v, "确认更改", "关闭")
+	clickAll(t, v, "确认更改")
 	for _, want := range []string{"状态待核实", "未核实 · 不报成功"} {
 		if !has(want) {
 			t.Fatalf("差异状态应明确标待核实且不报成功，缺少 %q：%v", want, v.Texts())
@@ -402,7 +402,7 @@ func TestProjectConfigurationReadbackAndTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		drifted := treeDigests(t, l.Home, l.ConfigDir)
-		clickAll(t, view, "确认更改", "关闭")
+		clickAll(t, view, "确认更改")
 		rep := a.Model().ExposureReport
 		if rep == nil || rep.Err == nil || !strings.Contains(rep.Err.Error(), "上次确认已失效") ||
 			len(rep.Outcomes) != 1 || rep.Outcomes[0].Dir != p.CanonicalPath(beta) || rep.Outcomes[0].AppliedProject {

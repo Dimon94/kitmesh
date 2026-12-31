@@ -1172,7 +1172,7 @@ func TestBatch4ReviewFE4Counterexamples(t *testing.T) {
 
 		clickAll(t, v, "lint 档位 常驻自动", "仅手动")
 		testkit.Write(t, regPath, string(beforeReg)+" ")
-		clickAll(t, v, "确认更改", "关闭")
+		clickAll(t, v, "确认更改")
 
 		joined := strings.Join(v.Texts(), " ")
 		if strings.Contains(joined, "解除记录目录限制") {

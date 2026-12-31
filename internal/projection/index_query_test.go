@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -113,20 +112,6 @@ func TestIndexQuerySelectsUsableName(t *testing.T) {
 	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.Unchecked, data, "无效")
 }
 
-func scriptProbe(t *testing.T, path, body string) {
-	t.Helper()
-	testkit.Write(t, path, "#!/bin/sh\n[ -z \"$KITMESH_PROBE_WARM\" ] || exit 0\n"+body+"\n")
-	if err := os.Chmod(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// 新脚本首次启动可能超过 2 秒查询上限。预热在 body 之前退出，不产生替身的副作用。
-	warm := exec.Command(path)
-	warm.Env = []string{"KITMESH_PROBE_WARM=1"}
-	if text, err := warm.CombinedOutput(); err != nil {
-		t.Fatalf("预热查询替身失败 %v\n%s", err, text)
-	}
-}
-
 func TestIndexQueryExecutionGuards(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 POSIX 进程替身验证零执行")
@@ -136,7 +121,7 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 			l := testkit.New(t)
 			helper := filepath.Join(l.Home, "app", "skill-search")
 			marker := filepath.Join(l.Home, "launched")
-			scriptProbe(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
+			testkit.Script(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
 			f := newFixture(t, l, helper, "claude")
 			f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
 			f.commit(registry.SetIndexMode(p.Claude, p.CLIIndex))
@@ -153,11 +138,11 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 			case "错指":
 				remove(t, link)
 				foreign := filepath.Join(l.Home, "foreign")
-				scriptProbe(t, foreign, fmt.Sprintf("printf foreign > '%s'", marker))
+				testkit.Script(t, foreign, fmt.Sprintf("printf foreign > '%s'", marker))
 				symlink(t, foreign, link)
 			case "普通文件":
 				remove(t, link)
-				scriptProbe(t, link, fmt.Sprintf("printf foreign > '%s'", marker))
+				testkit.Script(t, link, fmt.Sprintf("printf foreign > '%s'", marker))
 			case "应用工具是外链":
 				foreign := filepath.Join(l.Home, "foreign")
 				if err := os.Rename(helper, foreign); err != nil {
@@ -210,7 +195,7 @@ func TestIndexQueryStaticZeroAndBackgroundPaths(t *testing.T) {
 	l := testkit.New(t)
 	helper := filepath.Join(l.Home, "app", "skill-search")
 	marker := filepath.Join(l.Home, "launched")
-	scriptProbe(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
+	testkit.Script(t, helper, fmt.Sprintf("printf ran > '%s'", marker))
 	f := newFixture(t, l, helper, "claude")
 	ids := f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
 	index := claudeIndex(f)
@@ -242,7 +227,7 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 	}
 	l := testkit.New(t)
 	helper := filepath.Join(l.Home, "app", "skill-search")
-	scriptProbe(t, helper, "exit 0")
+	testkit.Script(t, helper, "exit 0")
 	f := newFixture(t, l, helper, "claude")
 	f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha", "beta")
 	index := commitCLI(f, 2)
@@ -265,7 +250,7 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 		{"正文不符", fmt.Sprintf("printf '%%s\n' '%s'", alpha), alpha, "正文", p.IndexQueryMismatch, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			scriptProbe(t, helper, tt.script)
+			testkit.Script(t, helper, tt.script)
 			if tt.name == "正文不符" {
 				testkit.Write(t, alpha, strings.Replace(read(t, alpha), "正文。", "内容被换。", 1))
 			}
@@ -294,7 +279,7 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := testkit.New(t)
 			helper := filepath.Join(l.Home, "app", "skill-search")
-			scriptProbe(t, helper, "exit 0")
+			testkit.Script(t, helper, "exit 0")
 			f := newFixture(t, l, helper, "claude")
 			levels := map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}
 			alphaSource := f.local("src/alpha", "---\nname: alpha\ndescription: 首条命中\n---\n第一份正文。\n", levels)
@@ -318,7 +303,7 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 				action = "/bin/rm search"
 			case "改指链接":
 				elsewhere := filepath.Join(l.Home, "elsewhere")
-				scriptProbe(t, elsewhere, "exit 9")
+				testkit.Script(t, elsewhere, "exit 9")
 				action = fmt.Sprintf("/bin/rm search && /bin/ln -s '%s' search", elsewhere)
 				reason = "未指向"
 			case "修改数据行":
@@ -341,7 +326,7 @@ func TestIndexQueryRechecksIndexAfterExecution(t *testing.T) {
 				path, reason = beta, "正文"
 				action = fmt.Sprintf("printf '查询期间改动正文\n' > '%s'", path)
 			}
-			scriptProbe(t, helper, fmt.Sprintf("set -e\n%s\nprintf '%%s\\n' '%s' '%s'", action, alpha, beta))
+			testkit.Script(t, helper, fmt.Sprintf("set -e\n%s\nprintf '%%s\\n' '%s' '%s'", action, alpha, beta))
 			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
 			queryResult(t, r, outcome, path, reason)
 			if outcome != p.Verified && !strings.Contains(r.Next, "重新核对") {
@@ -368,7 +353,7 @@ func TestIndexQueryTimeoutAndCancelReap(t *testing.T) {
 	l := testkit.New(t)
 	helper := filepath.Join(l.Home, "app", "skill-search")
 	pidFile := filepath.Join(l.Home, "pid")
-	scriptProbe(t, helper, fmt.Sprintf("printf '%%s\n' \"$$\" > '%s'; exec /bin/sleep 30", pidFile))
+	testkit.Script(t, helper, fmt.Sprintf("printf '%%s\n' \"$$\" > '%s'; exec /bin/sleep 30", pidFile))
 	f := newFixture(t, l, helper, "claude")
 	f.installIndexed(map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}, "alpha")
 	index := commitCLI(f, 1)

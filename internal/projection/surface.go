@@ -19,7 +19,7 @@ func (s *Projection) ClaimTargets(records p.Records) ([]p.InstallTarget, []p.Iss
 		}
 		profile, ok := profiles[claim.Host]
 		if !ok {
-			issues = append(issues, p.Issue{Path: s.hostRoot(claim.Host), Reason: "宿主当前不可用，无法读回 " + string(claim.Host) + " 入口。恢复宿主后重新核对。"})
+			issues = append(issues, p.Issue{Path: s.hostRoot(claim.Host), Reason: "宿主当前不可用，无法读回 " + string(claim.Host) + " 入口。恢复宿主后点「重查」。"})
 			continue
 		}
 		targets = append(targets, choice(claim, original, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[claim.Host]))

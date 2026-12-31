@@ -83,6 +83,19 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 	}
 }
 
+// entryName 返回受管入口的目录名。已登记的沿用原名，仓库根技能取来源名，其余取原件目录名。
+func entryName(original p.CanonicalPath, id p.SkillID, checkout bool, records p.Records) string {
+	for _, managed := range records.Managed {
+		if managed.ID == id {
+			return managed.DirectorySlug
+		}
+	}
+	if checkout && id.RelativeDir == "" {
+		return filepath.Base(string(id.Source))
+	}
+	return filepath.Base(string(original))
+}
+
 func (v *SourcePreview) registrations(records p.Records) ([]p.Registration, error) {
 	remaining := make(map[p.SkillID]bool, len(v.Selected))
 	for _, id := range v.Selected {
@@ -97,19 +110,10 @@ func (v *SourcePreview) registrations(records p.Records) ([]p.Registration, erro
 		item := p.Registration{Original: c.Original}
 		if len(v.Targets) > 0 {
 			root := c.Original.Path
-			slug := filepath.Base(string(root))
 			if c.Checkout != nil {
 				root = c.Checkout.Root
-				if c.ID.RelativeDir == "" {
-					slug = filepath.Base(string(c.ID.Source))
-				}
 			}
-			for _, managed := range records.Managed {
-				if managed.ID == c.ID {
-					slug = managed.DirectorySlug
-					break
-				}
-			}
+			slug := entryName(c.Original.Path, c.ID, c.Checkout != nil, records)
 			item.Install = &p.FirstInstall{ID: c.ID, Root: root, Slug: slug, Targets: v.Targets}
 		}
 		items = append(items, item)

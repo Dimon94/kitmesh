@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -20,6 +21,17 @@ type SurfaceDetail struct {
 	Blocked                        *p.BlockedHost
 	target                         p.CanonicalPath
 	Status                         SurfaceStatus
+	// EntryUnread 表示当前宿主没有入口，且它读取的位置有问题，不能断定尚未安装。
+	// Unread 逐条给出原因和路径，已由 Blocked 说明的问题不再列入。
+	EntryUnread bool
+	Unread      []p.Issue
+}
+
+// EntryPlaces 是所选宿主在当前范围读取的技能根、本技能的入口名和本轮扫描的问题。
+type EntryPlaces struct {
+	Roots  []string
+	Name   string
+	Issues []p.Issue
 }
 
 type SurfaceStatus int
@@ -31,7 +43,7 @@ const (
 	SurfacePresent
 )
 
-func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.Issue) SurfaceDetail {
+func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.Issue, places EntryPlaces) SurfaceDetail {
 	scope := r.Scope
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
@@ -92,7 +104,10 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 		issues = projectIssues
 	}
 	for _, issue := range issues {
-		if (scope.Workspace == row.Workspace && (issue.Path == string(row.Dir) || filepath.Dir(issue.Path) == string(row.Dir))) || slices.ContainsFunc(d.Entries, func(e p.Installation) bool { return e.AsFound == issue.Path || e.Root == issue.Path }) {
+		// 技能自身的问题影响所有宿主，入口和技能目录的问题只影响其读者。
+		if (scope.Workspace == row.Workspace && (issue.Path == string(row.Dir) || filepath.Dir(issue.Path) == string(row.Dir))) || slices.ContainsFunc(d.Entries, func(e p.Installation) bool {
+			return slices.Contains(e.Hosts, scope.Host) && (e.AsFound == issue.Path || e.Root == issue.Path)
+		}) {
 			d.Gaps = append(d.Gaps, issue.Path)
 		}
 	}
@@ -103,8 +118,11 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	if b := d.Host.Readback; b != nil && b.Entry == p.VerificationFailed {
 		d.Gaps = append(d.Gaps, b.Target.Path)
 	}
+	if d.CommandDir == "" {
+		d.findUnread(places)
+	}
 	switch {
-	case len(d.Gaps) > 0:
+	case d.EntryUnread || len(d.Gaps) > 0:
 		d.Status = SurfaceUnverified
 	case len(d.Conflicts) > 0:
 		d.Status = SurfaceConflict
@@ -112,6 +130,51 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 		d.Status = SurfacePresent
 	}
 	return d
+}
+
+// findUnread 只在当前宿主没有入口时调用。同一问题已由 Blocked 或 Unread 说明时，不再重复列出。
+func (d *SurfaceDetail) findUnread(places EntryPlaces) {
+	var paths []string
+	for _, issue := range places.Issues {
+		place, ok := places.locate(issue.Path)
+		if !ok {
+			continue
+		}
+		d.EntryUnread = true
+		paths = append(paths, place)
+		if b := d.Blocked; b != nil && (b.Reason == hostprofile.RootUnreadable || b.Reason == hostprofile.RootNotDirectory) && within(b.Path, issue.Path) {
+			continue
+		}
+		if !slices.Contains(d.Unread, issue) {
+			d.Unread = append(d.Unread, issue)
+		}
+	}
+	d.Gaps = slices.DeleteFunc(d.Gaps, func(gap string) bool {
+		gap, _ = places.locate(gap)
+		return slices.ContainsFunc(paths, func(path string) bool { return within(path, gap) || within(gap, path) })
+	})
+}
+
+// locate 判断路径是否为技能根、本技能入口或其内部，并把入口目录名统一成 Name 的写法。
+// 只有入口目录名忽略大小写，与同名判断一致；根路径和更深层按原样比较。
+func (places EntryPlaces) locate(path string) (string, bool) {
+	for _, root := range places.Roots {
+		if path == root {
+			return path, true
+		}
+		if rest, ok := strings.CutPrefix(path, root+string(filepath.Separator)); ok {
+			name, inner, _ := strings.Cut(rest, string(filepath.Separator))
+			if strings.EqualFold(name, places.Name) {
+				return filepath.Join(root, places.Name, inner), true
+			}
+		}
+	}
+	return path, false
+}
+
+// within 按完整路径层级比较，alpha-2 不在 alpha 内。
+func within(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 func (d *SurfaceDetail) UpdateCells(r SurfaceReport) {

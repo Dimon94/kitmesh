@@ -3,6 +3,7 @@ package checkrun_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -114,12 +115,19 @@ func TestS8RegistrationRejected(t *testing.T) {
 			started, release := f.Pause(f.First.Root)
 			events := f.run(t.Context(), f.First)
 			await(t, started)
-			action := "重新读取"
+			reported := func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), f.path) && strings.Contains(err.Error(), "重新读取")
+			}
 			if cause == "drift" {
 				testkit.Write(t, f.path, string(read(t, f.path))+"\n")
 			} else {
-				action = "权限"
 				dir := filepath.Dir(f.path)
+				reported = func(err error) bool {
+					var pathErr *os.PathError
+					return errors.Is(err, os.ErrPermission) && errors.As(err, &pathErr) && filepath.Dir(pathErr.Path) == dir &&
+						strings.Contains(err.Error(), dir) &&
+						strings.HasPrefix(err.Error(), "无法保存登记。请恢复配置目录写入权限后重试。")
+				}
 				if err := os.Chmod(dir, 0500); err != nil {
 					t.Fatal(err)
 				}
@@ -129,7 +137,7 @@ func TestS8RegistrationRejected(t *testing.T) {
 			release()
 			start(t, events, 1)
 			e := await(t, events)
-			if e.Err == nil || !strings.Contains(e.Err.Error(), f.path) || !strings.Contains(e.Err.Error(), action) || e.Observation != nil ||
+			if !reported(e.Err) || e.Observation != nil ||
 				e.Assessment.Last != nil || e.Assessment.State == p.UpdateAvailable || e.Result != p.CheckFailed {
 				t.Fatal(e)
 			}

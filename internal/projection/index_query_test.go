@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -114,9 +115,15 @@ func TestIndexQuerySelectsUsableName(t *testing.T) {
 
 func scriptProbe(t *testing.T, path, body string) {
 	t.Helper()
-	testkit.Write(t, path, "#!/bin/sh\n"+body+"\n")
+	testkit.Write(t, path, "#!/bin/sh\n[ -z \"$KITMESH_PROBE_WARM\" ] || exit 0\n"+body+"\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	// 新脚本首次启动可能超过 2 秒查询上限。预热在 body 之前退出，不产生替身的副作用。
+	warm := exec.Command(path)
+	warm.Env = []string{"KITMESH_PROBE_WARM=1"}
+	if text, err := warm.CombinedOutput(); err != nil {
+		t.Fatalf("预热查询替身失败 %v\n%s", err, text)
 	}
 }
 

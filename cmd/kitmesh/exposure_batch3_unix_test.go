@@ -1096,13 +1096,31 @@ func TestBatch3S9MultiReaderPerHostInspectNoGuessing(t *testing.T) {
 	}
 }
 
+func removeEntryDigest(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker map[string]any
+	if err := json.Unmarshal(data, &marker); err != nil {
+		t.Fatal(err)
+	}
+	delete(marker, "generatedBodySHA256")
+	data, err = json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, path, string(data))
+}
+
 func TestExitEntryRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, reason, disabled, confirm, success string
 		open                                           []string
 	}{
 		{"缺摘要解除管理", ".kitmesh-managed.json", "入口标记缺少正文摘要，整处保留。", "确认解除（不可用）", "确认解除管理", "已解除 alpha 的管理", []string{"更多 alpha", "解除管理"}},
-		{"常驻入口含同内容策略停用", "agents/openai.yaml", "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件后重新检查。", "确认停用（不可用）", "确认停用", "已停用。", []string{"alpha · Codex"}},
+		{"常驻入口含同内容策略停用", "agents/openai.yaml", "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件，重新检查或重新预览后再确认。", "确认停用（不可用）", "确认停用", "已停用。", []string{"alpha · Codex"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := testkit.New(t)
@@ -1113,22 +1131,9 @@ func TestExitEntryRecovery(t *testing.T) {
 			move := path
 			reason := tc.reason
 			if tc.file == ".kitmesh-managed.json" {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var marker map[string]any
-				if err := json.Unmarshal(data, &marker); err != nil {
-					t.Fatal(err)
-				}
-				delete(marker, "generatedBodySHA256")
-				data, err = json.Marshal(marker)
-				if err != nil {
-					t.Fatal(err)
-				}
-				testkit.Write(t, path, string(data))
+				removeEntryDigest(t, path)
 				move = entry
-				reason += "请把整个入口文件夹 " + entry + " 移到所有 AI 的技能目录之外，保留其中的文件。重新检查后再次确认。"
+				reason += "请把整个入口文件夹 " + entry + " 移到所有 AI 的技能目录之外，保留其中的文件。移走后重新检查或重新预览，再确认。"
 			} else {
 				testkit.Write(t, path, "policy:\n  allow_implicit_invocation: false\n")
 			}
@@ -1192,4 +1197,47 @@ func TestExitEntryPermissionDenied(t *testing.T) {
 			t.Fatalf("权限卡片缺少 %q：%v", want, v.Texts())
 		}
 	}
+}
+
+func TestExitEntryBatchRepreview(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	levels := map[p.Host]p.ExposureLevel{p.Codex: p.Direct}
+	installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", levels)
+	a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", levels)
+	entry := filepath.Join(l.Home, ".codex/skills/alpha")
+	marker := filepath.Join(entry, ".kitmesh-managed.json")
+	removeEntryDigest(t, marker)
+
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+	defer v.Close()
+	clickAll(t, v, "批量调整", "Codex", "Codex 默认目标")
+	v.Key(0, ui.KeyEnd)
+	v.Key(0, ui.KeyEnter)
+	v.Frame()
+	clickAll(t, v, "预览本次批量调整")
+	for _, want := range []string{"已跳过 alpha", marker, "入口标记缺少正文摘要，整处保留。", "请把整个入口文件夹 " + entry + " 移到所有 AI 的技能目录之外，保留其中的文件。移走后重新检查或重新预览，再确认。", "确认停用（1 个技能，1 处改动）"} {
+		if !v.HasText(want) {
+			t.Fatalf("批量预览缺少 %q：%v", want, v.Texts())
+		}
+	}
+
+	moved := filepath.Join(l.Home, "移出")
+	if err := os.Rename(entry, moved); err != nil {
+		t.Fatal(err)
+	}
+	saved := treeDigests(t, moved)
+	clickAll(t, v, "取消", "预览本次批量调整", "确认停用（2 个技能，2 处改动）")
+	if !v.HasText("批量调整已完成：2 个技能，2 处改动 全部生效。") {
+		t.Fatalf("重新预览后未全部停用：%v", v.Texts())
+	}
+	records, err := registry.New(l).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records.Claims) != 2 || records.Claims[0].Level != p.Disabled || records.Claims[1].Level != p.Disabled {
+		t.Fatalf("两个技能都应登记为停用：%+v", records.Claims)
+	}
+	assertSameDigests(t, "批量停用后保留移走的文件", saved, treeDigests(t, moved))
 }

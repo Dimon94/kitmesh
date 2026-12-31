@@ -234,7 +234,7 @@ func batchEntryBar(a *app.App, state *windowState) {
 			return false
 		}
 		m := a.Model()
-		if m.Blocked != nil || !m.Loaded || m.Loading {
+		if m.Blocked != nil || !m.Loaded {
 			return false
 		}
 		visible, _ := visibleManagedPersonal(m, state)

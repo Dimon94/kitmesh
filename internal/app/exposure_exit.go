@@ -93,15 +93,20 @@ func (a *App) PreviewExit(origin string, id p.SkillID, action ExitAction, host p
 		m.Preview != nil && m.Preview.Saving || m.ExposurePreview != nil && m.ExposurePreview.Saving {
 		return &ExposureConfirm{Origin: origin, Err: errors.New("当前正在读取或保存。请等待完成后重新选择。")}
 	}
-	confirm := a.reviewExit(origin, id, action, host, m.Scan)
-	if confirm.Err == nil {
-		a.nextPreview++
-		confirm.ID = a.nextPreview
-	}
+	confirm := a.prepareExitConfirmation(origin, id, action, host, m.Scan)
 	m.Preview.discard()
 	m.Preview = nil
 	m.ExposurePreview = confirm
 	a.model.Set(m)
+	return confirm
+}
+
+func (a *App) prepareExitConfirmation(origin string, id p.SkillID, action ExitAction, host p.Host, scan Scan) *ExposureConfirm {
+	confirm := a.reviewExit(origin, id, action, host, scan)
+	if confirm.Err == nil {
+		a.nextPreview++
+		confirm.ID = a.nextPreview
+	}
 	return confirm
 }
 

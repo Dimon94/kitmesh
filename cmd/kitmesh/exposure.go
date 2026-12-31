@@ -41,7 +41,8 @@ type targetOutcome struct {
 	claimSaved        bool
 	registryUnknown   bool
 	compact           bool
-	releaseSummary    string
+	showUsage         bool
+	stoppedAll        bool
 	sharedReadable    bool
 	ruleApplied       bool
 	unverified        bool
@@ -259,6 +260,7 @@ type exposureUI struct {
 	confirm  func(*app.ExposureConfirm) error
 	busy     map[string]*ui.Signal[bool]
 	outcomes *ui.Signal[[]targetOutcome]
+	release  *ui.Signal[releaseNotice]
 }
 
 func (e *exposureUI) disabled(rows []member) bool {
@@ -333,6 +335,10 @@ func (e *exposureUI) orphanedOutcomes(visible func() map[skillKey]bool, scope wi
 	})
 }
 
+func usageFailed(m app.SkillReadModel) bool {
+	return m.Load != nil && m.Load.Err != nil
+}
+
 func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 	left := float32(47)
 	if standalone {
@@ -364,12 +370,6 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 					}
 				})
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
-			})
-			continue
-		}
-		if o.releaseSummary != "" {
-			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(o.releaseSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
 			})
 			continue
 		}
@@ -433,6 +433,10 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			})
 			continue
 		}
+		const retained = "仍保留在列表中；以后可直接从这里恢复用法。"
+		if o.stoppedAll && o.exitSummary != "" {
+			o.exitSummary += retained
+		}
 		if o.exitSummary != "" {
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 				ui.Text(o.exitSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
@@ -458,10 +462,25 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		default:
 			summary += " 已改为" + levelNames[o.level] + "。"
 		}
+		if o.stoppedAll {
+			summary += retained
+		}
 		ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 			ui.Row().Style(line, s.Gap(8), s.Wrap(true), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
-				ui.Text("新会话调用尚未验证").Style(muted)
+				if o.showUsage {
+					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
+						ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12), s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))))
+						ui.Show(func() bool { return !usageFailed(a.Model()) }, func() {
+							ui.Text("用法统计按已核实的入口计算；有技能无法核实时，沿用上次记录。").Style(muted)
+							ui.Text("之前启动的会话和近 30 天历史仍按原用法计算；重复刷新不多计。").Style(muted)
+						})
+					})
+				} else {
+					ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
+				}
+				if !o.stoppedAll {
+					ui.Text("新会话调用尚未验证").Style(muted)
+				}
 			})
 			inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
 		})
@@ -776,9 +795,15 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 	rowResults(a, r.Entry)
 }
 
+func savingStatus(c *app.ExposureConfirm) {
+	if c.Saving {
+		ui.Text("正在处理…").Role(ui.RoleStatus).Style(muted)
+	}
+}
+
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	e := &exposureUI{a: a, busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
+	e := &exposureUI{a: a, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
 	ctx := ui.Current()
 	timers := map[string]*uimotion.Waiter{}
 	finishes := map[string]func(){}
@@ -792,11 +817,6 @@ func exposureDialog(a *app.App) editExposure {
 	upsertOutcomes := func(entries []targetOutcome) {
 		next := slices.Clone(e.outcomes.Peek())
 		for _, entry := range entries {
-			if entry.releaseSummary == "" {
-				next = slices.DeleteFunc(next, func(old targetOutcome) bool {
-					return old.releaseSummary != "" && old.workspace == entry.workspace && old.dir == entry.dir
-				})
-			}
 			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
 				return old.workspace == entry.workspace && old.dir == entry.dir && old.host == entry.host
 			}); i >= 0 {
@@ -822,18 +842,11 @@ func exposureDialog(a *app.App) editExposure {
 			next := slices.DeleteFunc(slices.Clone(e.outcomes.Peek()), func(old targetOutcome) bool {
 				return old.workspace == "" && (old.id == d.ID || (d.Original != "" && old.dir == d.Original))
 			})
-			summary := name + " 已解除管理（原文件已保留）。"
+			summary := "已解除 " + name + " 的管理 · 原文件已保留在 " + string(d.Original)
 			if d.RecordOnly {
 				summary = name + " 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
 			}
-			next = append(next, targetOutcome{
-				exposureTarget: exposureTarget{
-					id:   d.ID,
-					dir:  d.Original,
-					name: name,
-				},
-				releaseSummary: summary,
-			})
+			e.release.Set(releaseNotice{title: summary, id: d.ID, recordOnly: d.RecordOnly})
 			e.outcomes.Set(next)
 			return
 		}
@@ -841,6 +854,9 @@ func exposureDialog(a *app.App) editExposure {
 			d := report.Exit.Disclosure
 			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
 			clearHosts, entries := exitRowOutcomes(report, name)
+			if d.Action == app.ExitStopAll && report.Exit.Stage == app.ExitComplete && report.Err == nil && len(entries) > 0 {
+				entries[0].stoppedAll = true
+			}
 			clearSet := make(map[p.Host]bool, len(clearHosts))
 			for _, h := range clearHosts {
 				clearSet[h] = true
@@ -886,6 +902,7 @@ func exposureDialog(a *app.App) editExposure {
 					name:      o.Name,
 				},
 				origin:            report.Origin,
+				showUsage:         o.Workspace == "" && !isBatchOrigin(report.Origin) && report.Kind == app.ExposureChangeConfirm,
 				err:               errMsg,
 				outcome:           outcomePtr,
 				claimSaved:        claimSavedErr,
@@ -945,7 +962,14 @@ func exposureDialog(a *app.App) editExposure {
 		}
 		return err
 	}
+	inDialog := func(c *app.ExposureConfirm) bool {
+		return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c)
+	}
 	ui.Watch(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c, _ *app.ExposureConfirm) {
+		// 提交失败时预览已清空，弹窗仍需展示错误。
+		if c != nil && !inDialog(c) {
+			open.Set(false)
+		}
 		if c == nil || !c.Stale {
 			return
 		}
@@ -953,20 +977,20 @@ func exposureDialog(a *app.App) editExposure {
 			done()
 			delete(finishes, c.Origin)
 		}
-		if c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+		if inDialog(c) {
 			open.Set(true)
 		}
 	})
 	ui.Watch(open.Get, func(on, _ bool) {
 		if !on {
-			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !c.Saving && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+			if c := ui.Untrack(a.Model).ExposurePreview; inDialog(c) && !c.Saving {
 				a.CancelPreview()
 			}
 		}
 	})
 	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
-			if c == nil || c.Kind != app.ExposureChangeConfirm || c.Exit != nil || isInlineSharedPreview(c) || isBatchPreview(c) {
+			if !inDialog(c) {
 				return
 			}
 			for _, line := range confirmErrLines(c) {
@@ -1008,7 +1032,7 @@ func exposureDialog(a *app.App) editExposure {
 	})
 	e.open = func(key string, items []p.Selection) {
 		c := a.PreviewExposurePlan(key, items)
-		if c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+		if inDialog(c) {
 			open.Set(true)
 		}
 	}

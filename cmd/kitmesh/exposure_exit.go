@@ -56,7 +56,7 @@ func exitPreviewBlocked(c *app.ExposureConfirm) bool {
 	if c == nil || c.Exit == nil {
 		return true
 	}
-	return c.Err != nil || c.ID == 0 || hasExitStatus(c.Exit.Items, app.ExitFailed)
+	return c.Err != nil || (c.ID == 0 && !c.Saving) || hasExitStatus(c.Exit.Items, app.ExitFailed)
 }
 
 func exitPreviewStatusLabel(status app.ExitStatus) string {
@@ -424,21 +424,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				}
 			})
 			hairline()
-			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-				ui.Button("取消").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).OnClick(a.CancelPreview)
-				ui.Button("重查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
-				if !c.Stale && c.ID != 0 {
-					exitActionButton("确认仅移除记录", "confirm-exit", true, func() bool {
-						return a.Model().Loading || a.Model().Progress != nil || c.Saving
-					}, func() {
-						if edit != nil {
-							_ = edit.confirm(c)
-						} else {
-							_ = a.ConfirmExposurePlan(c.ID)
-						}
-					})
-				}
-			})
+			exitConfirmActions(a, edit, c, "确认仅移除记录", true)
 
 		default:
 			badgeText, confirmLabel, subtitle := "全部停用", "确认停用", "单个停用与全部停用共用此确认"
@@ -497,19 +483,24 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				}
 			})
 			hairline()
-			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-				ui.Button("取消").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).OnClick(a.CancelPreview)
-				ui.Button("重查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
-				if !c.Stale && c.ID != 0 {
-					exitActionButton(confirmLabel, "confirm-exit", destructive, func() bool {
-						return a.Model().Loading || a.Model().Progress != nil || c.Saving
-					}, func() {
-						if edit != nil {
-							_ = edit.confirm(c)
-						} else {
-							_ = a.ConfirmExposurePlan(c.ID)
-						}
-					})
+			exitConfirmActions(a, edit, c, confirmLabel, destructive)
+		}
+	})
+}
+
+func exitConfirmActions(a *app.App, edit editExposure, c *app.ExposureConfirm, confirmLabel string, destructive bool) {
+	ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+		savingStatus(c)
+		ui.Button("取消").AutoFocus().Key("cancel-exit").Style(s.Radius(7)).Disabled(c.Saving).OnClick(a.CancelPreview)
+		ui.Button("重查").Key("recheck-exit").Style(s.Radius(7)).Disabled(func() bool { return c.Saving || a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+		if !c.Stale && (c.ID != 0 || c.Saving) {
+			exitActionButton(confirmLabel, "confirm-exit", destructive, func() bool {
+				return a.Model().Loading || a.Model().Progress != nil || c.Saving
+			}, func() {
+				if edit != nil {
+					_ = edit.confirm(c)
+				} else {
+					_ = a.ConfirmExposurePlan(c.ID)
 				}
 			})
 		}

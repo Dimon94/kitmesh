@@ -423,6 +423,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			exitReportCard(a, window)
 			batchOutcomeBanner(a, window)
 			renderUnverifiedReportBanner(a, window)
+			usageNotices(a, edit)
 			ui.Show(func() bool {
 				return window.batch != nil && window.batch.active.Get() || isBatchPreview(a.Model().ExposurePreview)
 			}, func() {
@@ -430,7 +431,10 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			}, func() {
 				// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
 				ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
-					sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
+					// 行位移动画只跟踪列表内部排序，不跟随上方确认卡的高度变化。
+					ui.Column().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+						sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
+					})
 				})
 			})
 		})
@@ -741,6 +745,11 @@ func levelButton(v listRow) {
 		announceStart(busy, "正在更改 "+v.title)
 	}
 	blocked := func() bool { return len(v.levels) == 0 || busy() || v.edit != nil && v.edit.disabled(v.rows) }
+	// 解除管理后只读档位是新控件，不从原确认卡下方的可编辑档位位置滑入。
+	matchEdit := v.edit
+	if !v.project && slices.ContainsFunc(v.rows, func(r member) bool { return r.original == nil }) {
+		matchEdit = nil
+	}
 	anchor := ui.ButtonBase().Label(func() string { return v.title + " 档位 " + level() }).Expanded(open).
 		Disabled(len(v.levels) == 0).DimDisabled(v.project).AccessDisabled(blocked).Busy(busy).
 		OnClick(func() {
@@ -748,7 +757,7 @@ func levelButton(v listRow) {
 				open.Set(!open.Peek())
 			}
 		}).Style(
-		feedback(v.edit, v.key), s.Width(96), s.Height(28), s.Padding(0, 7),
+		feedback(matchEdit, v.key), s.Width(96), s.Height(28), s.Padding(0, 7),
 		s.Radius(7), s.BorderWidth(1), s.BorderColor(inset()), s.Background(inset()), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
 			normal := controlText()

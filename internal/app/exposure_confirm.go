@@ -1240,7 +1240,7 @@ func (a *App) RecheckExposure() {
 					if prev.Exit.Action == ExitStopHost && len(prev.Exit.Hosts) != 0 {
 						host = prev.Exit.Hosts[0]
 					}
-					current.ExposurePreview = a.reviewExit(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
+					current.ExposurePreview = a.prepareExitConfirmation(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
 				} else {
 					current.ExposurePreview = nil
 					publishCheck()

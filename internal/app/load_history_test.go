@@ -59,6 +59,9 @@ func TestLoadHistoryCorruptionS28(t *testing.T) {
 			if m.Load == nil || m.Load.Err == nil {
 				t.Fatal("损坏历史未报错")
 			}
+			if message := m.Load.Err.Error(); !strings.Contains(message, path) || !strings.Contains(message, "修复后重新扫描") {
+				t.Error("历史错误缺少文件完整路径或恢复操作")
+			}
 			if strings.Contains(fmt.Sprint(m.Load.Err, m.Load.Report), body) {
 				t.Error("错误或统计包含正文")
 			}

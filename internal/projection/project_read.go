@@ -50,11 +50,12 @@ func (s *Projection) piProjectReader() func(ProjectTarget, string) ProjectConfig
 	}
 	cfg, err := parsePi(path, snap.Data, snap.Existed)
 	if err != nil {
-		reason := "项目配置不可解析"
+		gap := issue(path, err)
+		gap.Reason = "项目配置不可解析"
 		if len(snap.Data) == 0 {
-			reason = "项目配置不可解析，文件为空"
+			gap.Reason = "项目配置不可解析，文件为空"
 		}
-		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(path, reason) }
+		return func(ProjectTarget, string) ProjectConfig { return ProjectConfig{Gap: gap} }
 	}
 	readExtension := false
 	var extensionGap p.Issue

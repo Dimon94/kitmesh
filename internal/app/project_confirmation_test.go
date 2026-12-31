@@ -17,20 +17,24 @@ import (
 )
 
 func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
+	const malformed = "{]"
+	const syntaxError = "invalid character ']' looking for beginning of object key string"
 	for _, mode := range []string{"Synchronous", "Background"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, tc := range []struct {
 				name       string
 				beforeScan string
-				truncate   bool
+				afterScan  *string
 				mixed      bool
 				wantRaw    string
 			}{
 				{name: "EmptyBeforeScan", wantRaw: "unexpected end of JSON input"},
-				{name: "EmptyAfterScan", beforeScan: "{}", truncate: true, wantRaw: "unexpected end of JSON input"},
-				{name: "EmptyMixed", beforeScan: "{}", truncate: true, mixed: true, wantRaw: "unexpected end of JSON input"},
+				{name: "EmptyAfterScan", beforeScan: "{}", afterScan: new(""), wantRaw: "unexpected end of JSON input"},
+				{name: "EmptyMixed", beforeScan: "{}", afterScan: new(""), mixed: true, wantRaw: "unexpected end of JSON input"},
 				{name: "Missing"},
-				{name: "Malformed", beforeScan: "{]", wantRaw: "invalid character ']' looking for beginning of object key string"},
+				{name: "Malformed", beforeScan: malformed, wantRaw: syntaxError},
+				{name: "MalformedMixedBeforeScan", beforeScan: malformed, mixed: true, wantRaw: syntaxError},
+				{name: "MalformedMixedAfterScan", beforeScan: "{}", afterScan: new(malformed), mixed: true, wantRaw: syntaxError},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					l := testkit.New(t)
@@ -65,8 +69,8 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 						defer a.TerminateInFlight()
 						publish()
 					}
-					if tc.truncate {
-						testkit.Write(t, config, "")
+					if tc.afterScan != nil {
+						testkit.Write(t, config, *tc.afterScan)
 					}
 					items := []p.Selection{{
 						Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
@@ -127,6 +131,11 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 						})
 					}) {
 						t.Fatalf("Pi 回执缺少配置路径、原因或解析器原文 %q：%+v", tc.wantRaw, report.Outcomes)
+					}
+					if tc.mixed && !slices.ContainsFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool {
+						return o.Host == p.Codex && !o.AppliedProject && o.Err != nil && strings.Contains(o.Err.Error(), "未执行")
+					}) {
+						t.Fatal("Codex 应报告因 Pi 配置不可解析而未执行")
 					}
 				})
 			}

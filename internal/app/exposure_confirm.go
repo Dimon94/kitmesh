@@ -1019,8 +1019,11 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	var transition *codexTransition
 	var piTrans *piTransition
 	hosts := slices.Sorted(maps.Keys(grouped))
-	// 已披露的 Pi 空文件必须在同一次确认写入 Codex 之前拒绝。
-	if len(hosts) > 1 && plan.piConfig.Existed && len(plan.piConfig.Data) == 0 {
+	// Pi 预览只在配置解析失败时提供解析器原文。先处理该失败，避免写入 Codex 后才报告。
+	piBlocksMixed := len(hosts) > 1 && slices.ContainsFunc(grouped[p.Pi], func(t p.InstallTarget) bool {
+		return plan.ProjectUses[projectUseTarget(plan.Impact.Scope.Workspace, t)].Gap.RawErr != ""
+	})
+	if piBlocksMixed {
 		slices.Reverse(hosts)
 	}
 	for _, h := range hosts {
@@ -1073,6 +1076,20 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 						ProjectConfigPath: projectConfigPath(a.locations, h),
 						Unverified:        true,
 					})
+				}
+				if piBlocksMixed {
+					for _, t := range grouped[p.Codex] {
+						appliedOutcomes = append(appliedOutcomes, ExposureTargetOutcome{
+							Target:     t,
+							Workspace:  sub.Scope.Workspace,
+							Dir:        p.CanonicalPath(t.Path),
+							Name:       cmp.Or(skillNameForLocation(fresh.Catalog, p.SkillID{}, p.CanonicalPath(t.Path), sub.Scope.Workspace), plan.SkillName),
+							Host:       t.Claim.Host,
+							Level:      t.Claim.Level,
+							Err:        errors.New("Pi 项目配置不可解析，本次未执行 Codex。请修复 Pi 配置后重新选择。"),
+							Unverified: true,
+						})
+					}
 				}
 				report.Outcomes = appliedOutcomes
 				return report, nil, nil, nil

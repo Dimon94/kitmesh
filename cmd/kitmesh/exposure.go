@@ -42,7 +42,6 @@ type targetOutcome struct {
 	registryUnknown   bool
 	compact           bool
 	showUsage         bool
-	loadFailure       string
 	stoppedAll        bool
 	sharedReadable    bool
 	ruleApplied       bool
@@ -336,15 +335,8 @@ func (e *exposureUI) orphanedOutcomes(visible func() map[skillKey]bool, scope wi
 	})
 }
 
-func usageFailure(m app.SkillReadModel) string {
-	if m.Load != nil && m.Load.Err != nil {
-		return "用法统计未能更新。" + m.Load.Err.Error()
-	}
-	return ""
-}
-
-func usageErrorText(message string) {
-	ui.Text(message).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+func usageFailed(m app.SkillReadModel) bool {
+	return m.Load != nil && m.Load.Err != nil
 }
 
 func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
@@ -478,12 +470,10 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 				if o.showUsage {
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
 						ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12), s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))))
-						if o.loadFailure != "" {
-							usageErrorText(o.loadFailure)
-						} else {
+						ui.Show(func() bool { return !usageFailed(a.Model()) }, func() {
 							ui.Text("用法统计按已核实的入口计算；有技能无法核实时，沿用上次记录。").Style(muted)
 							ui.Text("之前启动的会话和近 30 天历史仍按原用法计算；重复刷新不多计。").Style(muted)
-						}
+						})
 					})
 				} else {
 					ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
@@ -821,9 +811,6 @@ func exposureDialog(a *app.App) editExposure {
 	upsertOutcomes := func(entries []targetOutcome) {
 		next := slices.Clone(e.outcomes.Peek())
 		for _, entry := range entries {
-			if notice := e.release.Peek(); notice.title != "" && entry.workspace == "" && entry.dir == notice.dir && entry.err == "" {
-				e.release.Set(releaseNotice{})
-			}
 			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
 				return old.workspace == entry.workspace && old.dir == entry.dir && old.host == entry.host
 			}); i >= 0 {
@@ -853,8 +840,7 @@ func exposureDialog(a *app.App) editExposure {
 			if d.RecordOnly {
 				summary = name + " 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
 			}
-			m := ui.Untrack(a.Model)
-			e.release.Set(releaseNotice{title: summary, dir: d.Original, last: len(m.Records.Managed) == 0, loadFailure: usageFailure(m)})
+			e.release.Set(releaseNotice{title: summary, id: d.ID})
 			e.outcomes.Set(next)
 			return
 		}
@@ -910,7 +896,6 @@ func exposureDialog(a *app.App) editExposure {
 					name:      o.Name,
 				},
 				origin:            report.Origin,
-				loadFailure:       usageFailure(ui.Untrack(a.Model)),
 				showUsage:         o.Workspace == "" && !isBatchOrigin(report.Origin) && report.Kind == app.ExposureChangeConfirm,
 				err:               errMsg,
 				outcome:           outcomePtr,

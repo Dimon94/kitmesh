@@ -48,13 +48,13 @@ func TestUsageB5BatchLoading(t *testing.T) {
 }
 
 func TestUsageB5Feedback(t *testing.T) {
-	for _, scenario := range []string{"改档和全停", "解除管理", "目录受限", "使用检查"} {
+	for _, scenario := range []string{"改档和全停", "解除管理", "重新接管", "目录受限", "父目录受限", "使用检查"} {
 		t.Run(scenario, func(t *testing.T) {
 			l := testkit.New(t)
 			t.Setenv("HOME", l.Home)
 			sourceHostsWithGitCmd(t, l, "codex", "claude")
 			var a *app.App
-			if scenario == "解除管理" {
+			if scenario == "解除管理" || scenario == "重新接管" {
 				dir := filepath.Join(l.Home, "alpha")
 				testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
 				testkit.Repository(t, dir, "https://github.com/demo/alpha.git")
@@ -99,23 +99,29 @@ func TestUsageB5Feedback(t *testing.T) {
 				if _, ok := v.AccessNamed("使用位置　alpha · Codex"); !ok {
 					t.Fatal(v.Texts())
 				}
-			case "解除管理":
+			case "解除管理", "重新接管":
 				clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用", "更多 alpha", "解除管理", "确认解除管理")
 				require("已解除 alpha 的管理 · 原文件已保留在 "+filepath.Join(l.Home, "alpha"), "这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。", "之前的启动和近 30 天历史仍按当时用法计算，不会被清除。")
-				clickAll(t, v, "知道了")
-				if v.HasText("已解除 alpha") || len(a.Model().Records.Managed) != 0 {
-					t.Fatal(v.Texts())
+				if scenario == "解除管理" {
+					clickAll(t, v, "知道了")
+					if v.HasText("已解除 alpha") || len(a.Model().Records.Managed) != 0 {
+						t.Fatal(v.Texts())
+					}
 				}
 				clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用")
-				if len(a.Model().Records.Managed) != 1 {
+				if len(a.Model().Records.Managed) != 1 || v.HasText("已解除 alpha") || v.HasText("现在没有由 KitMesh 管理的技能") {
 					t.Fatal(v.Texts())
 				}
-			case "目录受限":
+			case "目录受限", "父目录受限":
 				dir := filepath.Join(l.Home, ".codex", "skills")
-				if err := os.Chmod(dir, 0); err != nil {
+				locked := dir
+				if scenario == "父目录受限" {
+					locked = filepath.Dir(dir)
+				}
+				if err := os.Chmod(locked, 0); err != nil {
 					t.Fatal(err)
 				}
-				defer os.Chmod(dir, 0755)
+				defer os.Chmod(locked, 0755)
 				a.Rescan()
 				v.Frame()
 				const title = "个人技能目录读取受限"
@@ -123,8 +129,8 @@ func TestUsageB5Feedback(t *testing.T) {
 				if strings.Count(strings.Join(v.Texts(), " "), detail) != 1 {
 					t.Errorf("受限目录应只列一次：%v", v.Texts())
 				}
-				require(title, detail, "恢复目录读取权限后，点右侧「重新检查」刷新当前状态。")
-				if err := os.Chmod(dir, 0755); err != nil {
+				require(title, detail, "恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。")
+				if err := os.Chmod(locked, 0755); err != nil {
 					t.Fatal(err)
 				}
 				clickAll(t, v, "重新检查")
@@ -247,5 +253,113 @@ func TestUsageB5InvalidMapping(t *testing.T) {
 	defer v.Close()
 	if v.HasText("恢复目录读取权限") || v.HasText("个人技能目录读取受限") || !v.HasText(m.Issues[0].Detail()) {
 		t.Fatal(v.Texts())
+	}
+}
+
+func TestUsageB5Reinstall(t *testing.T) {
+	for _, name := range []string{"alpha", "beta"} {
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+			defer v.Close()
+			clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+			a.Rescan()
+			v.Advance(time.Second)
+			if !v.HasText("现在没有由 KitMesh 管理的技能") {
+				t.Fatal(v.Texts())
+			}
+			dir := filepath.Join(l.Home, name)
+			if name == "beta" {
+				testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: beta\ndescription: demo\n---\n")
+			}
+			a.PreviewSource(dir)
+			a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			a.ConfirmInstall(a.Model().Preview.Review.ID)
+			a.CancelPreview()
+			v.Advance(time.Second)
+
+			if len(a.Model().Records.Managed) != 1 {
+				t.Fatal("安装失败", v.Texts())
+			}
+			if v.HasText("现在没有由 KitMesh 管理的技能") || v.HasText("已解除 alpha") != (name == "beta") {
+				t.Error(v.Texts())
+			}
+		})
+	}
+}
+
+func TestUsageB5Queue(t *testing.T) {
+	for _, scenario := range []string{"先坏后好", "先好后坏"} {
+		t.Run(scenario, func(t *testing.T) {
+			recoverHistory := scenario == "先坏后好"
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex")
+			alphaDir := filepath.Join(l.Home, "kit", "alpha")
+			betaDir := filepath.Join(l.Home, "kit", "beta")
+			installSingleSkill(t, l, alphaDir, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			installSingleSkill(t, l, betaDir, "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+
+			history := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+			good, err := os.ReadFile(history)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recoverHistory {
+				testkit.Write(t, history, "damaged")
+			}
+			posts := make(chan func(), 16)
+			a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+			defer a.TerminateInFlight()
+			next := func() func() {
+				select {
+				case fn := <-posts:
+					return fn
+				case <-time.After(5 * time.Second):
+					t.Fatal("后台回调超时")
+					return nil
+				}
+			}
+			next()()
+
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+
+			if (a.Model().Load.Err != nil) != recoverHistory {
+				t.Fatal(a.Model().Load.Err)
+			}
+			if recoverHistory {
+				testkit.Write(t, history, string(good))
+			} else {
+				testkit.Write(t, history, "damaged")
+			}
+			clickAll(t, v, "alpha 档位 常驻自动", "仅手动", "确认更改")
+			first := next()
+			clickAll(t, v, "beta 档位 常驻自动", "仅手动", "确认更改")
+			second := next()
+			first()
+			v.Frame()
+			second()
+			v.Advance(time.Second)
+			for _, name := range []string{"alpha", "beta"} {
+				if !v.HasText(name + " · Codex 已改为仅手动。") {
+					t.Fatal(v.Texts())
+				}
+			}
+			err = a.Model().Load.Err
+			text := strings.Join(v.Texts(), " ")
+			if recoverHistory {
+				if err != nil || strings.Contains(text, "用法统计未能更新") || strings.Count(text, "用法统计按已核实的入口计算") != 2 {
+					t.Fatal(err, text)
+				}
+			} else if err == nil || strings.Contains(text, "用法统计按已核实的入口计算") || strings.Count(text, "用法统计未能更新") != 1 || strings.Count(text, err.Error()) != 1 {
+				t.Fatal(err, text)
+			}
+		})
 	}
 }

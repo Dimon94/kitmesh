@@ -425,10 +425,8 @@ func library(a *app.App, state *windowState, edit editExposure) {
 }
 
 type releaseNotice struct {
-	title       string
-	dir         p.CanonicalPath
-	last        bool
-	loadFailure string
+	title string
+	id    p.SkillID
 }
 
 func restrictedRoots(m app.SkillReadModel) []p.Issue {
@@ -440,10 +438,12 @@ func restrictedRoots(m app.SkillReadModel) []p.Issue {
 		if !slices.ContainsFunc(m.Roots, func(r p.RootReport) bool { return !r.Missing && r.Path == issue.Path }) {
 			continue
 		}
-		// 扫描只保留错误文本。仅识别打开该根目录时系统返回的权限错误。
+		// 扫描只保留错误文本。仅识别检查或打开该根目录时系统返回的权限错误。
 		for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
-			denied := &os.PathError{Op: "open", Path: issue.Path, Err: errno}
-			if strings.HasSuffix(issue.Reason, denied.Error()) {
+			denied := os.PathError{Op: "open", Path: issue.Path, Err: errno}
+			openDenied := strings.HasSuffix(issue.Reason, denied.Error())
+			denied.Op = "lstat"
+			if openDenied || issue.Reason == denied.Error() {
 				issues = append(issues, issue)
 				break
 			}
@@ -458,17 +458,18 @@ func usageNotices(a *app.App, edit editExposure) {
 		if m.ActiveScope() != app.Personal || !m.Loaded || m.Blocked != nil {
 			return
 		}
-		if notice := edit.release.Get(); notice.title != "" {
+		if usageFailed(m) {
+			ui.Text("用法统计未能更新。"+m.Load.Err.Error()).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+		}
+		if notice := edit.release.Get(); notice.title != "" && !slices.ContainsFunc(m.Records.Managed, func(skill p.ManagedSkill) bool { return skill.ID == notice.id }) {
 			ui.Row().Style(card, line, s.Padding(12, 14), s.Background(tone(s.Hex("#ecfdf3"), s.Hex("#152c21"))), s.BorderColor(tone(s.Hex("#9ce0bc"), s.Hex("#24573e")))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
 					ui.Text(notice.title).Role(ui.RoleStatus).Style(s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))), s.FontWeight(s.Semibold), s.BreakAll(true)).Selectable()
-					if notice.last {
+					if len(m.Records.Managed) == 0 {
 						ui.Text("这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。")
-					}
-					if notice.loadFailure != "" {
-						usageErrorText(notice.loadFailure)
-					} else if notice.last {
-						ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
+						if !usageFailed(m) {
+							ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
+						}
 					}
 				})
 				pill("知道了", false).OnClick(func() { edit.release.Set(releaseNotice{}) })
@@ -482,7 +483,7 @@ func usageNotices(a *app.App, edit editExposure) {
 						ui.Text(issue.Path + "　" + issue.Detail()).Style(s.BreakAll(true)).Selectable()
 					}
 					ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
-					ui.Text("恢复目录读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
+					ui.Text("恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
 				})
 				pill("重新检查", true).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
 			})

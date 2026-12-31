@@ -962,7 +962,13 @@ func exposureDialog(a *app.App) editExposure {
 		}
 		return err
 	}
+	inDialog := func(c *app.ExposureConfirm) bool {
+		return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c)
+	}
 	ui.Watch(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c, _ *app.ExposureConfirm) {
+		if !inDialog(c) {
+			open.Set(false)
+		}
 		if c == nil || !c.Stale {
 			return
 		}
@@ -970,20 +976,20 @@ func exposureDialog(a *app.App) editExposure {
 			done()
 			delete(finishes, c.Origin)
 		}
-		if c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+		if inDialog(c) {
 			open.Set(true)
 		}
 	})
 	ui.Watch(open.Get, func(on, _ bool) {
 		if !on {
-			if c := ui.Untrack(a.Model).ExposurePreview; c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !c.Saving && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+			if c := ui.Untrack(a.Model).ExposurePreview; inDialog(c) && !c.Saving {
 				a.CancelPreview()
 			}
 		}
 	})
 	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
-			if c == nil || c.Kind != app.ExposureChangeConfirm || c.Exit != nil || isInlineSharedPreview(c) || isBatchPreview(c) {
+			if !inDialog(c) {
 				return
 			}
 			for _, line := range confirmErrLines(c) {
@@ -1005,13 +1011,12 @@ func exposureDialog(a *app.App) editExposure {
 				}
 			})
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-				savingStatus(c)
-				ui.Button("取消").AutoFocus().Disabled(c.Saving).Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
+				ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
 				if c.Stale {
 					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 				}
-				if c.Err == nil && !c.Stale && (c.ID != 0 || c.Saving) && hasExecutableTargets(c) {
-					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return c.Saving || a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
+				if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
+					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
 						err := e.confirm(c)
 						if err != nil {
 							if cur := a.Model().ExposurePreview; cur != nil && cur.Stale {
@@ -1026,7 +1031,7 @@ func exposureDialog(a *app.App) editExposure {
 	})
 	e.open = func(key string, items []p.Selection) {
 		c := a.PreviewExposurePlan(key, items)
-		if c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c) {
+		if inDialog(c) {
 			open.Set(true)
 		}
 	}

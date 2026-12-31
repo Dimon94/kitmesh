@@ -598,24 +598,7 @@ func TestUsageB5ExitSaving(t *testing.T) {
 						}
 					}
 				}
-				posts := make(chan func(), 16)
-				a := app.OpenWithPost(l, func(f func()) { posts <- f })
-				defer a.TerminateInFlight()
-				next := func() {
-					t.Helper()
-					select {
-					case f := <-posts:
-						f()
-					case <-time.After(5 * time.Second):
-						t.Fatal("等待后台发布超时")
-					}
-				}
-				for !a.Model().Loaded {
-					next()
-				}
-				state := newWindowState(a)
-				v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
-				defer v.Close()
+				a, v, next := usageB5AsyncWindow(t, l)
 				v.SetDark(result == "深色成功")
 				v.SetReduceMotion(false)
 				v.Advance(time.Second)
@@ -793,6 +776,101 @@ func TestUsageB5ReleaseNote(t *testing.T) {
 			clickAll(t, v, "知道了")
 			if v.HasText(title) || v.HasText(note) {
 				t.Fatal(v.Texts())
+			}
+		})
+	}
+}
+
+func usageB5AsyncWindow(t *testing.T, l p.Locations) (*app.App, *ui.Tester, func()) {
+	t.Helper()
+	posts := make(chan func(), 16)
+	a := app.OpenWithPost(l, func(f func()) { posts <- f })
+	t.Cleanup(a.TerminateInFlight)
+	next := func() {
+		t.Helper()
+		select {
+		case f := <-posts:
+			f()
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待后台发布超时")
+		}
+	}
+	for !a.Model().Loaded {
+		next()
+	}
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+	t.Cleanup(v.Close)
+	return a, v, next
+}
+
+func TestUsageB5ChangeRecheck(t *testing.T) {
+	for _, action := range []string{"取消", "确认（仅改专属）", "确认更改"} {
+		t.Run(action, func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			sourceHostsWithGitCmd(t, l, "codex", "claude")
+			installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			shared := action != "确认更改"
+			confirm := "确认更改"
+			if shared {
+				confirm = "确认（仅改专属）"
+				dir := filepath.Join(l.Home, ".agents", "skills")
+				if err := os.MkdirAll(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(l.Home, "alpha"), filepath.Join(dir, "alpha")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, v, next := usageB5AsyncWindow(t, l)
+			v.Advance(time.Second)
+			clickAll(t, v, "alpha 档位 常驻自动", "仅手动")
+			file := filepath.Join(l.Home, "alpha", "SKILL.md")
+			old, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, file, string(old)+"drift")
+			clickAll(t, v, confirm)
+			for len(a.Model().PendingExposure) > 0 {
+				next()
+			}
+			v.Advance(time.Second)
+			if c := a.Model().ExposurePreview; c == nil || !c.Stale || !v.HasExactText("更改档位") {
+				t.Fatal(v.Texts())
+			}
+			testkit.Write(t, file, string(old))
+			clickAll(t, v, "重新检查")
+			if c := a.Model().ExposurePreview; c == nil || isInlineSharedPreview(c) != shared || c.Stale || c.ID == 0 {
+				t.Fatal(c)
+			}
+			if v.HasExactText("更改档位") == shared || v.HasExactText("重新检查") || !v.HasExactText(confirm) || !v.Focused("取消") {
+				t.Errorf("重查后确认界面或焦点不符 %v", v.Texts())
+			}
+			clickAll(t, v, action)
+			if action == "取消" {
+				if a.Model().ExposurePreview != nil || len(a.Model().PendingExposure) != 0 || !v.HasExactText("alpha 档位 常驻自动") {
+					t.Fatal(v.Texts())
+				}
+				return
+			}
+			if len(a.Model().PendingExposure) != 1 {
+				t.Fatal("应只提交一次")
+			}
+			if !shared {
+				if v.HasExactText("更改档位") || v.HasExactText(confirm) || v.HasText("正在处理") || !v.HasExactText("正在更改 alpha") {
+					t.Fatal(v.Texts())
+				}
+			} else if b, ok := v.AccessNamed(action); !ok || !b.Disabled {
+				t.Fatal("提交期间应禁止重复确认")
+			}
+			for len(a.Model().PendingExposure) > 0 {
+				next()
+			}
+			v.Advance(time.Second)
+			if r := a.Model().ExposureReport; r == nil || r.Err != nil || len(r.Outcomes) != 1 || !v.HasExactText("alpha 档位 仅手动") {
+				t.Fatal(r, v.Texts())
 			}
 		})
 	}

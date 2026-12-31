@@ -1241,3 +1241,171 @@ func TestExitEntryBatchRepreview(t *testing.T) {
 	}
 	assertSameDigests(t, "批量停用后保留移走的文件", saved, treeDigests(t, moved))
 }
+
+func TestExitEntryReadOnlyRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		open             []string
+		confirm, success string
+	}{
+		{"停用", []string{"alpha · Codex"}, "确认停用", "已停用。"},
+		{"解除管理", []string{"更多 alpha", "解除管理"}, "确认解除管理", "已解除 alpha 的管理"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+			dir := filepath.Join(l.Home, ".codex/skills/alpha")
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			before := treeDigests(t, l.Home, l.ConfigDir)
+			clickAll(t, v, tc.open...)
+			clickAll(t, v, tc.confirm)
+			for _, want := range []string{dir, "请检查文件类型与权限，恢复后重新确认。", "permission denied"} {
+				if !v.HasText(want) {
+					t.Errorf("缺少 %q", want)
+				}
+			}
+			assertSameDigests(t, "权限失败不写入", before, treeDigests(t, l.Home, l.ConfigDir))
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := v.Find("重新检查")
+			if r.Y+r.H > 640 {
+				v.Scroll(ui.Point{X: 420, Y: 180}, 0, 220)
+				v.Frame()
+			}
+			clickAll(t, v, "重新检查")
+			if _, ok := v.AccessNamed(tc.confirm); ok || !v.HasText("请按当前实际状态重新选择") {
+				t.Fatalf("重查应等待重新选择：%v", v.Texts())
+			}
+			v.Scroll(ui.Point{X: 420, Y: 180}, 0, 1500)
+			v.Frame()
+			clickAll(t, v, tc.open...)
+			t.Log("重选后", v.Texts())
+			if b, ok := v.AccessNamed(tc.confirm); !ok || b.Disabled {
+				t.Fatalf("重选后确认不可用：%v", v.Texts())
+			}
+			clickAll(t, v, tc.confirm)
+			if !v.HasText(tc.success) || v.HasText("permission denied") || v.HasText("上次操作结果") || v.HasText("撤回入口时中断") {
+				t.Fatalf("未完成：%v", v.Texts())
+			}
+		})
+	}
+}
+
+func TestExitEntryReadOnlyBatch(t *testing.T) {
+	for _, tc := range []struct {
+		host                p.Host
+		label, root, locked string
+	}{
+		{p.Codex, "Codex", ".codex/skills", "beta"},
+		{p.Antigravity, "Antigravity", ".gemini/config/skills", "alpha"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(tc.host))
+			levels := map[p.Host]p.ExposureLevel{tc.host: p.Indexed}
+			installSingleSkill(t, l, filepath.Join(l.Home, "kit", "alpha"), "alpha", levels)
+			a := installSingleSkill(t, l, filepath.Join(l.Home, "kit", "beta"), "beta", levels)
+			root := filepath.Join(l.Home, tc.root)
+			dir := filepath.Join(root, tc.locked)
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			before := treeDigests(t, l.Home, l.ConfigDir)
+			readIndex := func() string {
+				data, err := os.ReadFile(filepath.Join(root, "kitmesh-skill-index/catalog.tsv"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			index := readIndex()
+
+			claims := func() map[string]p.ExposureLevel {
+				records, err := registry.New(l).Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]p.ExposureLevel{}
+				for _, c := range records.Claims {
+					if c.Host == tc.host {
+						got[filepath.Base(string(c.ID.Source))] = c.Level
+					}
+				}
+				return got
+			}
+			initial := claims()
+			files := treeDigests(t, dir)
+			clickAll(t, v, "批量调整", tc.label, tc.label+" 默认目标")
+			v.Key(0, ui.KeyEnd)
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
+			clickAll(t, v, "预览本次批量调整")
+			if tc.host == p.Antigravity && !v.HasText("将移除 Antigravity 的按需搜索 · 个人指引") {
+				t.Fatalf("预览未覆盖最后两个指引使用者：%v", v.Texts())
+			}
+			clickAll(t, v, "确认停用（2 个技能，2 处改动）")
+			result := strings.Join(v.Texts(), "\n")
+			t.Log("批量结果", result)
+			for _, want := range []string{"未完成\n" + tc.locked + " · " + tc.label + "\n复制详情", "无法处理此位置。请检查文件类型与权限，恢复后重新确认。", "access " + dir + ": permission denied"} {
+				if !strings.Contains(result, want) {
+					t.Fatalf("只读入口结果缺少 %q：%s", want, result)
+				}
+			}
+			assertSameDigests(t, "只读入口原样保留", files, treeDigests(t, dir))
+			if tc.host == p.Antigravity {
+				assertSameDigests(t, "共用指引和两项技能均原样保留", before, treeDigests(t, l.Home, l.ConfigDir))
+				_, beta, ok := strings.Cut(result, "未完成\nbeta · Antigravity\n复制详情")
+				if !ok || !v.HasText("成功 0 处 · 失败 2 处") {
+					t.Fatalf("两项均应显示未完成：%s", result)
+				}
+				beta, _, _ = strings.Cut(beta, "\nalpha　alpha 技能")
+				if !strings.Contains(beta, "待撤内容与确认时不同：同批其他技能未停用，或磁盘内容已变化。请重新预览后确认。") {
+					t.Fatalf("beta 未完整显示批量阻断原因：%s", beta)
+				}
+				return
+			}
+			if !v.HasText("成功 1 处，失败 1 处") || !v.HasText("alpha · Codex 已停用。") {
+				t.Fatalf("批量结果未显示 alpha 停用成功：%s", result)
+			}
+			assertStopped := func(name string) {
+				if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) || strings.Contains(readIndex(), filepath.Join(root, name, "SKILL.md")) || claims()[name] != p.Disabled {
+					t.Fatalf("%s 未完整停用：%v %v", name, err, claims())
+				}
+			}
+			assertStopped("alpha")
+			if initial["beta"] != p.Indexed || claims()["beta"] != initial["beta"] {
+				t.Fatal("beta 登记变化")
+			}
+			betaRow := ""
+			for _, line := range strings.SplitAfter(index, "\n") {
+				if strings.HasPrefix(line, "beta\t") {
+					betaRow = line
+				}
+			}
+			if betaRow == "" || !strings.Contains(readIndex(), betaRow) {
+				t.Fatal("beta 索引行变化")
+			}
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			clickAll(t, v, "关闭", "beta · Codex", "确认停用")
+			if !v.HasText("beta · Codex 已停用。") || !v.HasText("alpha · Codex 已停用。") || v.HasText("permission denied") {
+				t.Fatalf("单独补完 beta 后结果不符：%v", v.Texts())
+			}
+			assertStopped("alpha")
+			assertStopped("beta")
+		})
+	}
+}

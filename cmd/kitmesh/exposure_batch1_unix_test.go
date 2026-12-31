@@ -485,13 +485,7 @@ func TestExposureDialogRescan(t *testing.T) {
 			if !v.HasExactText("更改档位") || !v.HasExactText("确认更改") {
 				t.Fatal(v.Texts())
 			}
-			for _, item := range mygo.App.Menu().Items()[0].Submenu {
-				if item.Label == "重新扫描" {
-					item.Click(item, nil)
-					break
-				}
-			}
-			v.Frame()
+			rescanFromMenu(v)
 			assertSameDigests(t, name, before, treeDigests(t, l.Home, l.ConfigDir))
 			if a.Model().ExposurePreview != nil || v.HasExactText("更改档位") {
 				t.Fatal("重新扫描后弹窗未关闭", v.Texts())
@@ -522,4 +516,131 @@ func TestExposureDialogBusy(t *testing.T) {
 		t.Fatal(v.Texts())
 	}
 	(<-posts)()
+}
+
+func rescanFromMenu(v *ui.Tester) {
+	for _, item := range mygo.App.Menu().Items()[0].Submenu {
+		if item.Label == "重新扫描" {
+			item.Click(item, nil)
+			break
+		}
+	}
+	v.Frame()
+}
+
+func TestProjectDialogRead(t *testing.T) {
+	for _, tc := range []struct {
+		host                  p.Host
+		config, broken, fixed string
+	}{
+		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "{", "{}\n"},
+		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n"},
+	} {
+		t.Run(string(tc.host), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(tc.host))
+			root := filepath.Join(l.Home, "Atlas")
+			dir := filepath.Join(root, ".agents/skills/lint")
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+			if err := app.Open(l).AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(l.Home, tc.config)
+			testkit.Write(t, config, tc.broken)
+			posts := make(chan func(), 4)
+			a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+			defer a.TerminateInFlight()
+			(<-posts)()
+			a.SelectScope(app.Projects)
+			v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+			defer v.Close()
+			open := func() {
+				t.Helper()
+				clickAll(t, v, "lint 档位 常驻自动", "停用")
+				if c := a.Model().ExposurePreview; c == nil || !c.Reading || c.ID != 0 || !v.HasText("正在读取") || v.HasText("实际配置") {
+					t.Fatal(v.Texts())
+				}
+			}
+			publish := func() { (<-posts)(); v.Frame() }
+			if tc.host == p.Pi {
+				for _, action := range []string{"取消", "Esc", "重新扫描"} {
+					open()
+					late := <-posts
+					switch action {
+					case "取消":
+						clickAll(t, v, "取消")
+					case "Esc":
+						v.Key(0, ui.KeyEscape)
+						v.Frame()
+					case "重新扫描":
+						rescanFromMenu(v)
+					}
+					if a.Model().ExposurePreview != nil || v.HasExactText("更改档位") {
+						t.Fatal(action, v.Texts())
+					}
+					if action == "重新扫描" {
+						publish()
+					}
+					before := v.Texts()
+					late()
+					v.Frame()
+					if a.Model().ExposurePreview != nil || !slices.Equal(before, v.Texts()) {
+						t.Fatal(action, v.Texts())
+					}
+				}
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(config, 0755); err != nil {
+					t.Fatal(err)
+				}
+				open()
+				publish()
+				if b, ok := v.AccessNamed("确认更改"); !ok || !b.Disabled || !v.HasText("实际配置：未知（无法读取项目配置）") || !v.HasText("不是普通文件") {
+					t.Fatal(v.Texts())
+				}
+				clickAll(t, v, "取消")
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, config, tc.broken)
+			}
+			open()
+			publish()
+			if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasText("实际配置：未知（项目配置不可解析）") {
+				t.Fatal(v.Texts())
+			}
+			before := treeDigests(t, l.Home, l.ConfigDir)
+			clickAll(t, v, "确认更改")
+			publish()
+			if !v.HasExactText("未完成") || !v.HasText("项目配置不可解析") || v.HasExactText("更改档位") {
+				t.Fatal(v.Texts())
+			}
+			if tc.host == p.Pi {
+				if !v.HasExactText("Pi 项目配置不可解析。请修复或移走该文件后重试。") ||
+					!v.HasExactText("路径") || !v.HasExactText(config) || strings.Count(strings.Join(v.Texts(), "\n"), config) != 1 ||
+					v.HasExactText("原文") || !v.HasExactText("复制详情") || !v.HasExactText("使用位置") {
+					t.Fatal(v.Texts())
+				}
+			}
+			assertSameDigests(t, "损坏配置拒写", before, treeDigests(t, l.Home, l.ConfigDir))
+			testkit.Write(t, config, tc.fixed)
+			open()
+			path := "项目技能　" + dir
+			if err := v.Focus(path); err != nil {
+				t.Fatal(err)
+			}
+			publish()
+			if !v.Focused(path) || !v.HasExactText("实际配置：常驻自动") {
+				t.Fatal(v.Texts())
+			}
+			clickAll(t, v, "确认更改")
+			publish()
+			m := a.Model()
+			use, ok := m.ProjectUse(p.CanonicalPath(root), p.CanonicalPath(dir), tc.host)
+			if m.Exposure == nil || m.Exposure.Err != nil || !ok || use.Level != p.Disabled || use.Registered != p.Disabled || v.HasExactText("更改档位") {
+				t.Fatal(m.Exposure, use, v.Texts())
+			}
+		})
+	}
 }

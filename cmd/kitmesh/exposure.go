@@ -989,7 +989,8 @@ func exposureDialog(a *app.App) editExposure {
 		}
 	})
 	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
-		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
+		preview := func() *app.ExposureConfirm { return a.Model().ExposurePreview }
+		ui.DynamicOn(preview, func(c *app.ExposureConfirm) {
 			if !inDialog(c) {
 				return
 			}
@@ -1001,7 +1002,7 @@ func exposureDialog(a *app.App) editExposure {
 			}
 			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
 				if c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0 {
-					renderProjectExposure(c)
+					renderProjectExposure(a, c)
 				} else if len(c.Impact.Targets) > 0 {
 					renderExitGuidance(c.ExitGuidance)
 					renderPreservedIndexRows(c.Impact.PreservedIndexRows)
@@ -1011,22 +1012,32 @@ func exposureDialog(a *app.App) editExposure {
 					readable(skipSummaryLine(skip))
 				}
 			})
+		})
+		// 重查后重新聚焦取消。项目配置读完时保留按钮和当前焦点。
+		ui.DynamicOn(func() bool { c := preview(); return inDialog(c) && c.Stale }, func(stale bool) {
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
 				ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
-				if c.Stale {
+				if stale {
 					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+					return
 				}
-				if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
-					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
-						err := e.confirm(c)
+				ui.Show(func() bool {
+					c := preview()
+					return inDialog(c) && hasExecutableTargets(c) && (c.Impact.Operation == p.ProjectLevel || c.Err == nil && c.ID != 0)
+				}, func() {
+					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool {
+						m := a.Model()
+						return m.ExposurePreview == nil || m.ExposurePreview.ID == 0 || m.Loading || m.Progress != nil
+					}).OnClick(func() {
+						err := e.confirm(preview())
 						if err != nil {
-							if cur := a.Model().ExposurePreview; cur != nil && cur.Stale {
+							if cur := preview(); cur != nil && cur.Stale {
 								return
 							}
 						}
 						finish(err)
 					})
-				}
+				})
 			})
 		})
 	})

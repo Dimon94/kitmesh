@@ -402,6 +402,17 @@ func TestProjectExposureFeedback(t *testing.T) {
 		if !view.Focused("取消") {
 			t.Fatal(view.Texts())
 		}
+		cancel, _ := view.AccessNamed("取消")
+		confirm, ok := view.AccessNamed("确认更改")
+		if !ok || !confirm.Disabled || cancel.Disabled || !view.HasExactText("更改档位") || !view.HasText("正在读取") || view.HasText("实际配置") || view.HasText("重新检查") || view.HasText("已失效") || view.HasText("受阻") {
+			t.Fatal(view.Texts())
+		}
+		(<-posted)()
+		view.Frame()
+		sameButton(t, view, cancel, "取消", false)
+		if ready, ok := view.AccessNamed("确认更改"); !ok || ready.Disabled || ready.Bounds != confirm.Bounds || !view.HasText("实际配置：") {
+			t.Fatal(confirm.Bounds, ready.Bounds, view.Texts())
+		}
 		if i == 0 {
 			path := "项目技能　" + dir
 			if err := view.Focus(path); err != nil {

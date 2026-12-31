@@ -57,7 +57,7 @@ func projectRowConfig(a *app.App, r member) {
 	})
 }
 
-func renderProjectExposure(c *app.ExposureConfirm) {
+func renderProjectExposure(a *app.App, c *app.ExposureConfirm) {
 	ui.Text("本次影响").Style(s.FontWeight(s.Semibold))
 	readable("工作区　" + string(c.Impact.Scope.Workspace))
 	ui.Text("只更改本机宿主设置，保留项目文件。").Style(muted)
@@ -68,12 +68,22 @@ func renderProjectExposure(c *app.ExposureConfirm) {
 	for _, t := range c.Impact.Targets {
 		key := projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Workspace: c.Impact.Scope.Workspace, Host: t.Claim.Host}, Dir: p.CanonicalPath(t.Path)}
 		u := c.ProjectUses[key]
+		if c.Reading {
+			registered, _ := ui.Untrack(a.Model).ProjectUse(key.Workspace, key.Dir, key.Host)
+			u.Registered = registered.Registered
+		}
 		source, expected, actual := projectUsage(u)
 		hairline()
 		ui.Text(hostNames([]p.Host{key.Host})).Style(s.FontWeight(s.Semibold))
 		readable("项目技能　" + t.Path)
 		readable(source + "用法：" + expected)
-		projectConfigText(u, "实际配置："+actual)
+		if c.Reading {
+			ui.Row().Style(line).Children(func() {
+				ui.Text("正在读取项目配置").Role(ui.RoleStatus).Style(muted, s.FontSize(11))
+			})
+		} else {
+			projectConfigText(u, "实际配置："+actual)
+		}
 		readable("目标用法：" + levelNames[t.Claim.Level])
 	}
 }

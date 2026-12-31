@@ -48,7 +48,8 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		if errors.As(err, &load) {
 			path = load.Path
 		}
-		return indexQueryResult(p.Unchecked, path, err.Error(), "请恢复登记并重新读取后再核对。")
+		reason, raw := registry.ErrorDetails(err)
+		return p.IndexQueryResult{Outcome: p.Unchecked, Issue: p.Issue{Path: path, Reason: reason, RawErr: raw}, Next: "请恢复登记并重新读取后再核对。"}
 	}
 	if len(indexed(records, host)) == 0 {
 		exists, err := directory(t.IndexPath)
@@ -67,8 +68,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 
 	disk, err := readIndexFiles(t)
 	if err != nil {
-		problem := issue(t.IndexPath, err)
-		return indexQueryResult(p.Unchecked, problem.Path, problem.Detail(), repairIndexQuery)
+		return p.IndexQueryResult{Outcome: p.Unchecked, Issue: issue(t.IndexPath, err), Next: repairIndexQuery}
 	}
 	if !disk.exists {
 		return indexQueryResult(p.Unchecked, t.IndexPath, "已登记按需技能，但索引目录缺失。", repairIndexQuery)
@@ -88,7 +88,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	}
 	missing, err := (artifact{path: link, link: s.search}).missing()
 	if err != nil {
-		return indexQueryResult(p.Unchecked, link, issue(link, err).Detail(), repairIndexQuery)
+		return p.IndexQueryResult{Outcome: p.Unchecked, Issue: issue(link, err), Next: repairIndexQuery}
 	}
 	if missing {
 		return indexQueryResult(p.Unchecked, link, "索引缺少查询链接。", repairIndexQuery)
@@ -101,7 +101,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 			err = verifyRecordedRow(row.Path, m, records)
 		}
 		if err != nil {
-			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Detail(), repairIndexQuery)
+			return p.IndexQueryResult{Outcome: p.Unchecked, Issue: issue(row.Path, err), Next: repairIndexQuery}
 		}
 		// 查询裁掉边缘空白及零宽空格，再做大小写折叠。折叠不会删掉这些字符。
 		// 排除会被裁剪或不能传入进程的名称后，最小路径在完全匹配组排第一。
@@ -145,9 +145,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 			return interruptedIndexQuery(t.IndexPath, ctx.Err())
 		}
 		if err != nil {
-			problem := issue(path, err)
-			return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Detail(),
-				"请恢复原件或受管入口后重新核对。")
+			return p.IndexQueryResult{Outcome: p.IndexQueryMismatch, Issue: issue(path, err), Next: "请恢复原件或受管入口后重新核对。"}
 		}
 	}
 	err = s.recheckIndexQuery(t, disk, dirID)
@@ -160,7 +158,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		if problem.Path == link {
 			next = repairIndexQuery
 		}
-		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Detail(), next)
+		return p.IndexQueryResult{Outcome: p.IndexQueryMismatch, Issue: problem, Next: next}
 	}
 	return p.IndexQueryResult{Outcome: p.Verified}
 }
@@ -248,17 +246,16 @@ func (s *Projection) runIndexQuery(ctx context.Context, dir, keyword string) (st
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
-		reason := "查询程序非零退出。"
-		if detail := strings.TrimSpace(stderr.buffer.String()); detail != "" {
-			reason += strings.ToValidUTF8(detail, "�")
-		}
-		result := indexQueryResult(p.IndexQueryExit, dir, reason, repairIndexQuery)
+		result := indexQueryResult(p.IndexQueryExit, dir, "查询程序非零退出。", repairIndexQuery)
+		result.Issue.RawErr = stderr.buffer.String()
 		result.ExitCode = exit.ExitCode()
 		return "", result
 	case errors.Is(err, exec.ErrWaitDelay):
 		return "", indexQueryResult(p.IndexQueryMismatch, dir, "查询进程退出后，输出管道未关闭。", reinstallIndexTool)
 	case err != nil:
-		return "", indexQueryResult(p.Unchecked, s.search, "无法启动查询程序。"+err.Error(), reinstallIndexTool)
+		result := indexQueryResult(p.Unchecked, s.search, "无法启动查询程序。", reinstallIndexTool)
+		result.Issue.RawErr = err.Error()
+		return "", result
 	default:
 		return stdout.buffer.String(), p.IndexQueryResult{Outcome: p.Verified}
 	}

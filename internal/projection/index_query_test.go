@@ -239,7 +239,7 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 		code                       int
 	}{
 		{"参数和环境", fmt.Sprintf(`[ "$0" = '%s' ] && [ "$#" -eq 1 ] && [ "$1" = alpha ] && [ "$(pwd -P)" = '%s' ] && [ -z "$KITMESH_QUERY_SENTINEL" ] || exit 9; printf '%%s\n' '%s'`, helper, index, alpha), "", "", p.Verified, 0},
-		{"非零退出", "printf '替身查询失败' >&2; exit 7", index, "替身查询失败", p.IndexQueryExit, 7},
+		{"非零退出", "printf ' 替身查询失败\n' >&2; exit 7", index, "非零退出", p.IndexQueryExit, 7},
 		{"零命中", "exit 0", alpha, "首行", p.IndexQueryMismatch, 0},
 		{"错误首行", fmt.Sprintf("printf '%%s\n' '%s' '%s'", beta, alpha), alpha, "首行", p.IndexQueryMismatch, 0},
 		{"索引外路径", fmt.Sprintf("printf '%%s\n' '%s' '%s'", alpha, filepath.Join(l.Home, "outside")), index, "索引外", p.IndexQueryMismatch, 0},
@@ -255,6 +255,9 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 			}
 			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
 			queryResult(t, r, tt.outcome, tt.path, tt.reason)
+			if tt.outcome == p.IndexQueryExit && r.Issue.RawErr != " 替身查询失败\n" {
+				t.Fatalf("查询错误原文不符：%q", r.Issue.RawErr)
+			}
 			if r.ExitCode != tt.code || len(r.Issue.Reason) > 2048 {
 				t.Fatalf("退出码或诊断上限不符：%+v", r)
 			}

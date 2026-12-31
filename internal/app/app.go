@@ -73,6 +73,8 @@ type SkillReadModel struct {
 	Library            readmodel.Library
 	Reader             *Selection
 	Inspection         *Inspection
+	IndexActionPreview *IndexActionPreview
+	IndexActionResult  *IndexActionResult
 	Load               *LoadView
 }
 
@@ -184,6 +186,7 @@ func (a *App) Rescan() {
 		m.Preview = nil
 	}
 	m.ExposurePreview = nil
+	m.IndexActionPreview, m.IndexActionResult = nil, nil
 	m.ConfirmReset, m.ResetError, m.Activity, m.Preserved = false, nil, nil, ""
 	a.model.Set(m)
 	a.refresh(a.registry.Load, func(next *Scan, view *CheckView) {

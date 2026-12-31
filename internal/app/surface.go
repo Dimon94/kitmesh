@@ -278,6 +278,7 @@ func (a *App) ObserveAntigravity(path, runtime string) {
 func (a *App) CloseInspection() {
 	m := a.model.Peek()
 	m.Inspection = nil
+	m.IndexActionPreview = nil
 	a.model.Set(m)
 }
 

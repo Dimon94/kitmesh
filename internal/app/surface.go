@@ -101,6 +101,17 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			Command: hostprofile.NativeCommand, Issues: slices.Clone(m.Issues),
 		}
 		if scope.Workspace != "" {
+			// 个人目录的权限和路径不适用于项目，只保留程序本身的问题。
+			facts.Blocked = nil
+			for _, b := range blocked {
+				if slices.Contains(m.InstalledHosts, b.Host) {
+					continue
+				}
+				if slices.ContainsFunc(routes, func(r p.Profile) bool { return r.Host == b.Host && r.Root == b.Path }) {
+					b.Path = ""
+				}
+				facts.Blocked = append(facts.Blocked, b)
+			}
 			facts.ProjectUses = *a.readProjectUses(m, scope, nil)
 		}
 		for _, profile := range routes {

@@ -92,7 +92,10 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 		issues = projectIssues
 	}
 	for _, issue := range issues {
-		if (scope.Workspace == row.Workspace && (issue.Path == string(row.Dir) || filepath.Dir(issue.Path) == string(row.Dir))) || slices.ContainsFunc(d.Entries, func(e p.Installation) bool { return e.AsFound == issue.Path || e.Root == issue.Path }) {
+		// 技能自身的问题影响所有宿主，入口和技能目录的问题只影响其读者。
+		if (scope.Workspace == row.Workspace && (issue.Path == string(row.Dir) || filepath.Dir(issue.Path) == string(row.Dir))) || slices.ContainsFunc(d.Entries, func(e p.Installation) bool {
+			return slices.Contains(e.Hosts, scope.Host) && (e.AsFound == issue.Path || e.Root == issue.Path)
+		}) {
 			d.Gaps = append(d.Gaps, issue.Path)
 		}
 	}

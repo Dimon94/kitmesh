@@ -429,12 +429,9 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			}, func() {
 				batchPanel(a, window, edit)
 			}, func() {
-				// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
+				// 搜索或切换范围时整组重建；技能页的卡片和行增删、换位都直接到位，不播放过渡。
 				ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
-					// 行位移动画只跟踪列表内部排序，不跟随上方确认卡的高度变化。
-					ui.Column().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-						sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
-					})
+					sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
 				})
 			})
 		})
@@ -490,7 +487,7 @@ func sourceGroups(a *app.App, window *windowState, edit editExposure, scope wind
 	ui.Show(func() bool { return len(data.Get().keys) == 0 }, func() { ui.Dynamic(func() { emptySources(a, window, updates) }) })
 	ui.For(func() []string { return data.Get().keys }, func(key string) string { return "card:" + key }, func(key string) {
 		row := ui.NewMemoFunc(func() sourceEntry { return data.Get().rows[key] }, func(a, b sourceEntry) bool { return reflect.DeepEqual(a, b) })
-		ui.Column().Style(transition(uimotion.Row), s.Gap(8), s.NoShrink(true)).Children(func() {
+		ui.Column().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
 			if strings.HasPrefix(key, "account:") {
 				owner := strings.TrimPrefix(key, "account:")
 				open := window.disclosure(key, false)
@@ -635,7 +632,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 				}
 				return rows
 			}, func(c child) string { return "member:" + string(c.RowID) }, func(c child) {
-				ui.Column().Style(transition(uimotion.Row), s.NoShrink(true)).Children(func() {
+				ui.Column().Style(s.NoShrink(true)).Children(func() {
 					r := c.member
 					if c.single {
 						hostRows(a, r, 48, c.hosts, edit)

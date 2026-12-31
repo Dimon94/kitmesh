@@ -340,8 +340,9 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 			t.Fatal("重复重查写入了重复用法")
 		}
 	})
-	t.Run("停用", func(t *testing.T) {
+	checkStop := func(t *testing.T, partial bool) {
 		l, _, sk, _, table := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+		t.Setenv("HOME", l.Home)
 		posted := make(chan func(), 8)
 		a := app.OpenWithPost(l, func(f func()) { posted <- f })
 		defer a.TerminateInFlight()
@@ -362,10 +363,17 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		}
 		entry := plan.Impact.Targets[0].Path
 		agents := filepath.Join(entry, "agents")
-		before := snapshotStopFiles(t, historyPath, table, filepath.Join(entry, "SKILL.md"),
-			filepath.Join(agents, "openai.yaml"), filepath.Join(entry, ".kitmesh-managed.json"), filepath.Join(support(l), "registry.json"))
-		chmodPath(t, agents, 0555)
-		t.Cleanup(func() { chmodPath(t, agents, 0755) })
+		body, marker := filepath.Join(entry, "SKILL.md"), filepath.Join(entry, ".kitmesh-managed.json")
+		policy, registry := filepath.Join(agents, "openai.yaml"), filepath.Join(support(l), "registry.json")
+		before := snapshotStopFiles(t, historyPath, table, body, policy, marker, registry)
+		var restoreAccess func()
+		if partial {
+			restoreAccess = lockExitSkillBody(t, entry)
+		} else {
+			chmodPath(t, agents, 0555)
+			restoreAccess = func() { chmodPath(t, agents, 0755) }
+			t.Cleanup(restoreAccess)
+		}
 		if err := a.ConfirmExposurePlan(plan.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -373,10 +381,26 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		if report := a.Model().ExposureReport; report == nil || report.Err == nil || !strings.Contains(report.Err.Error(), entry) {
 			t.Fatalf("未到达入口撤回失败：%+v", report)
 		}
-		assertStopFiles(t, before)
-		chmodPath(t, agents, 0755)
-		if got := projection.New(l, "").InspectIndex(p.Codex, p.StaticIndex); got.State != p.IndexHealthy || len(got.Issues) != 0 {
-			t.Fatalf("权限失败后原索引不健康：%+v", got)
+		restoreAccess()
+		projector := projection.New(l, "")
+		if partial {
+			assertStopFiles(t, map[string][]byte{
+				historyPath: before[historyPath], body: before[body], marker: before[marker], registry: before[registry],
+			})
+			assertExitPathMissing(t, policy)
+			data, err := os.ReadFile(table)
+			if err != nil && !os.IsNotExist(err) || bytes.Contains(data, []byte(body)) {
+				t.Fatalf("部分撤回后索引仍指向旧入口：%q %v", data, err)
+			}
+			testkit.Write(t, policy, string(before[policy]))
+			if got := projector.SyncIndex(p.Codex, a.Model().Records); got.State != p.IndexHealthy || len(got.Issues) != 0 {
+				t.Fatalf("恢复策略后应能补回原索引：%+v", got)
+			}
+		} else {
+			assertStopFiles(t, before)
+			if got := projector.InspectIndex(p.Codex, p.StaticIndex); got.State != p.IndexHealthy || len(got.Issues) != 0 {
+				t.Fatalf("权限失败后原索引不健康：%+v", got)
+			}
 		}
 		testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", "recovered.jsonl"),
 			fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", time.Now().UTC().Format(time.RFC3339Nano)))
@@ -396,7 +420,9 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		if !bytes.Equal(before[historyPath], readFile(t, historyPath)) {
 			t.Fatal("重复重查追加了用法")
 		}
-	})
+	}
+	t.Run("停用", func(t *testing.T) { checkStop(t, false) })
+	t.Run("部分停用后恢复索引", func(t *testing.T) { checkStop(t, true) })
 }
 
 func TestRecheckExposureRetriesReadOnlyEntryWithoutRewritingHistory(t *testing.T) {

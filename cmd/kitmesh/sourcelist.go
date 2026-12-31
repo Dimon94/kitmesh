@@ -429,12 +429,9 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			}, func() {
 				batchPanel(a, window, edit)
 			}, func() {
-				// 搜索或切换范围时替换整个集合，只有同一筛选范围内的增删才触发行过渡。
+				// 搜索或切换范围时整组重建；技能页的卡片和行增删、换位都直接到位，不播放过渡。
 				ui.DynamicOn(func() filter { m := a.Model(); return filter{m.Query, window.current(m), window.skills.selection()} }, func(f filter) {
-					// 行位移动画只跟踪列表内部排序，不跟随上方确认卡的高度变化。
-					ui.Column().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-						sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
-					})
+					sourceGroups(a, window, edit, f.scope, tab == 1, f.selection)
 				})
 			})
 		})

@@ -41,7 +41,8 @@ type targetOutcome struct {
 	claimSaved        bool
 	registryUnknown   bool
 	compact           bool
-	releaseSummary    string
+	usageUpdated      bool
+	stoppedAll        bool
 	sharedReadable    bool
 	ruleApplied       bool
 	unverified        bool
@@ -259,6 +260,7 @@ type exposureUI struct {
 	confirm  func(*app.ExposureConfirm) error
 	busy     map[string]*ui.Signal[bool]
 	outcomes *ui.Signal[[]targetOutcome]
+	release  *ui.Signal[releaseNotice]
 }
 
 func (e *exposureUI) disabled(rows []member) bool {
@@ -367,12 +369,6 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			})
 			continue
 		}
-		if o.releaseSummary != "" {
-			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(o.releaseSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
-			})
-			continue
-		}
 		if o.err != "" {
 			if o.compact {
 				redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
@@ -433,6 +429,10 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			})
 			continue
 		}
+		const retained = "仍保留在列表中；以后可直接从这里恢复用法。"
+		if o.stoppedAll && o.exitSummary != "" {
+			o.exitSummary += retained
+		}
 		if o.exitSummary != "" {
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 				ui.Text(o.exitSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
@@ -458,10 +458,22 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		default:
 			summary += " 已改为" + levelNames[o.level] + "。"
 		}
+		if o.stoppedAll {
+			summary += retained
+		}
 		ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 			ui.Row().Style(line, s.Gap(8), s.Wrap(true), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
-				ui.Text("新会话调用尚未验证").Style(muted)
+				if o.usageUpdated {
+					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
+						ui.Text(summary+"当前用法已按实际入口更新。").Role(ui.RoleStatus).Style(s.FontSize(12), s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))))
+						ui.Text("之前启动的会话和近 30 天历史仍按原用法计算；重复刷新不多计。").Style(muted)
+					})
+				} else {
+					ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
+				}
+				if !o.stoppedAll {
+					ui.Text("新会话调用尚未验证").Style(muted)
+				}
 			})
 			inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
 		})
@@ -778,7 +790,7 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	e := &exposureUI{a: a, busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
+	e := &exposureUI{a: a, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
 	ctx := ui.Current()
 	timers := map[string]*uimotion.Waiter{}
 	finishes := map[string]func(){}
@@ -792,10 +804,8 @@ func exposureDialog(a *app.App) editExposure {
 	upsertOutcomes := func(entries []targetOutcome) {
 		next := slices.Clone(e.outcomes.Peek())
 		for _, entry := range entries {
-			if entry.releaseSummary == "" {
-				next = slices.DeleteFunc(next, func(old targetOutcome) bool {
-					return old.releaseSummary != "" && old.workspace == entry.workspace && old.dir == entry.dir
-				})
+			if notice := e.release.Peek(); notice.title != "" && entry.workspace == "" && entry.dir == notice.dir && entry.err == "" {
+				e.release.Set(releaseNotice{})
 			}
 			if i := slices.IndexFunc(next, func(old targetOutcome) bool {
 				return old.workspace == entry.workspace && old.dir == entry.dir && old.host == entry.host
@@ -822,18 +832,11 @@ func exposureDialog(a *app.App) editExposure {
 			next := slices.DeleteFunc(slices.Clone(e.outcomes.Peek()), func(old targetOutcome) bool {
 				return old.workspace == "" && (old.id == d.ID || (d.Original != "" && old.dir == d.Original))
 			})
-			summary := name + " 已解除管理（原文件已保留）。"
+			summary := "已解除 " + name + " 的管理 · 原文件已保留在 " + string(d.Original)
 			if d.RecordOnly {
 				summary = name + " 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
 			}
-			next = append(next, targetOutcome{
-				exposureTarget: exposureTarget{
-					id:   d.ID,
-					dir:  d.Original,
-					name: name,
-				},
-				releaseSummary: summary,
-			})
+			e.release.Set(releaseNotice{title: summary, dir: d.Original, last: len(ui.Untrack(a.Model).Records.Managed) == 0})
 			e.outcomes.Set(next)
 			return
 		}
@@ -841,6 +844,9 @@ func exposureDialog(a *app.App) editExposure {
 			d := report.Exit.Disclosure
 			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
 			clearHosts, entries := exitRowOutcomes(report, name)
+			if d.Action == app.ExitStopAll && report.Exit.Stage == app.ExitComplete && report.Err == nil && len(entries) > 0 {
+				entries[0].stoppedAll = true
+			}
 			clearSet := make(map[p.Host]bool, len(clearHosts))
 			for _, h := range clearHosts {
 				clearSet[h] = true
@@ -886,6 +892,7 @@ func exposureDialog(a *app.App) editExposure {
 					name:      o.Name,
 				},
 				origin:            report.Origin,
+				usageUpdated:      o.Workspace == "" && !isBatchOrigin(report.Origin) && report.Kind == app.ExposureChangeConfirm,
 				err:               errMsg,
 				outcome:           outcomePtr,
 				claimSaved:        claimSavedErr,

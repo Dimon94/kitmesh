@@ -423,6 +423,7 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 			exitReportCard(a, window)
 			batchOutcomeBanner(a, window)
 			renderUnverifiedReportBanner(a, window)
+			usageNotices(a, edit)
 			ui.Show(func() bool {
 				return window.batch != nil && window.batch.active.Get() || isBatchPreview(a.Model().ExposurePreview)
 			}, func() {

@@ -97,11 +97,12 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 					}
 				})
 				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-					ui.Button("取消").AutoFocus().Key("cancel-shared-exposure").Style(s.Radius(7)).OnClick(a.CancelPreview)
+					savingStatus(c)
+					ui.Button("取消").AutoFocus().Key("cancel-shared-exposure").Disabled(c.Saving).Style(s.Radius(7)).OnClick(a.CancelPreview)
 					if c.Stale {
 						ui.Button("重新检查").Key("recheck-shared-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 					}
-					if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
+					if c.Err == nil && !c.Stale && (c.ID != 0 || c.Saving) && hasExecutableTargets(c) {
 						ui.PrimaryButton("确认（仅改专属）").Key("confirm-shared-exposure").Style(disabledButton()).Disabled(func() bool {
 							return a.Model().Loading || a.Model().Progress != nil || c.Saving
 						}).OnClick(func() {
@@ -277,7 +278,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 								}
 								idx := i
 								dir := cand.Original.Path
-								ui.Radio(chosen, idx, label).Key("takeover-original:" + string(dir)).OnChange(func() {
+								ui.Radio(chosen, idx, label).Key("takeover-original:" + string(dir)).Disabled(c.Saving).OnChange(func() {
 									if chosen.Peek() == idx {
 										a.SelectTakeover(dir, c.SelectedTargets)
 									}
@@ -300,7 +301,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 								level, on := c.SelectedTargets[host]
 								ui.Row().Style(line, s.Wrap(true)).Children(func() {
 									checked := ui.NewSignal(on)
-									ui.Checkbox(checked, label).Key("takeover-host:" + string(host)).OnChange(func() {
+									ui.Checkbox(checked, label).Key("takeover-host:" + string(host)).Disabled(c.Saving).OnChange(func() {
 										targets := maps.Clone(c.SelectedTargets)
 										if checked.Peek() {
 											if targets == nil {
@@ -325,7 +326,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 											a.SelectTakeover(c.SelectedOriginal, targets)
 										})
 										for i, l := range profile.Levels {
-											seg.Choice(i).Key("takeover-level:" + string(host) + ":" + string(l))
+											seg.Choice(i).Key("takeover-level:" + string(host) + ":" + string(l)).Disabled(c.Saving)
 										}
 									}
 								})
@@ -356,18 +357,19 @@ func inlineTakeoverCard(a *app.App, r member) {
 				})
 
 				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-					ui.Button("取消").Key("cancel-takeover").Style(s.Radius(7)).OnClick(a.CancelPreview)
+					savingStatus(c)
+					ui.Button("取消").Key("cancel-takeover").Disabled(c.Saving).Style(s.Radius(7)).OnClick(a.CancelPreview)
 					if c.Stale {
 						ui.Button("重新检查").Key("recheck-takeover").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 					}
-					if c.ID != 0 && !c.Stale && c.ExternalConflict == nil && len(c.Impact.Targets) > 0 {
+					if (c.ID != 0 || c.Saving) && !c.Stale && c.ExternalConflict == nil && len(c.Impact.Targets) > 0 {
 						btnLabel := "确认接管并启用"
 						if multi {
 							btnLabel = "确认接管所选"
 						}
 						id := c.ID
 						ui.PrimaryButton(btnLabel).Key("confirm-takeover").Style(disabledButton()).Disabled(func() bool {
-							return a.Model().Loading || a.Model().Progress != nil
+							return c.Saving || a.Model().Loading || a.Model().Progress != nil
 						}).OnClick(func() {
 							_ = a.ConfirmExposurePlan(id)
 						})

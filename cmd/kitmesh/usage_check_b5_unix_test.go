@@ -55,16 +55,7 @@ func TestUsageB5Feedback(t *testing.T) {
 			sourceHostsWithGitCmd(t, l, "codex", "claude")
 			var a *app.App
 			if scenario == "解除管理" || scenario == "重新接管" {
-				dir := filepath.Join(l.Home, "alpha")
-				testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
-				testkit.Repository(t, dir, "https://github.com/demo/alpha.git")
-				seed := filepath.Join(l.Home, ".claude", "skills", "alpha-seed")
-				if err := os.MkdirAll(filepath.Dir(seed), 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(dir, seed); err != nil {
-					t.Fatal(err)
-				}
+				seedUsageAlpha(t, l)
 				a = app.Open(l)
 			} else {
 				a = installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
@@ -565,4 +556,181 @@ func TestUsageB5DirectoryDisclosure(t *testing.T) {
 		}
 	}
 	t.Fatal("未触发第二个根目录的问题", issues)
+}
+
+func seedUsageAlpha(t *testing.T, l p.Locations) {
+	t.Helper()
+	dir := filepath.Join(l.Home, "alpha")
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
+	testkit.Repository(t, dir, "https://github.com/demo/alpha.git")
+	seed := filepath.Join(l.Home, ".claude", "skills", "alpha-seed")
+	if err := os.MkdirAll(filepath.Dir(seed), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, seed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUsageB5ExitSaving(t *testing.T) {
+	for _, scenario := range []string{"单停", "全停", "解除", "仅移除记录"} {
+		for _, result := range []string{"成功", "失败", "深色成功"} {
+			if result == "深色成功" && scenario != "解除" {
+				continue
+			}
+			t.Run(scenario+"/"+result, func(t *testing.T) {
+				l := testkit.New(t)
+				t.Setenv("HOME", l.Home)
+				sourceHostsWithGitCmd(t, l, "codex", "claude")
+				if scenario == "解除" {
+					seedUsageAlpha(t, l)
+					v := exposureView(app.Open(l))
+					clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用")
+					v.Close()
+				} else {
+					a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+					if scenario == "仅移除记录" {
+						v := exposureView(a)
+						clickAll(t, v, "更多 alpha", "全部停用", "确认停用")
+						v.Close()
+						if err := os.Rename(filepath.Join(l.Home, "alpha"), filepath.Join(l.Home, "moved")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				posts := make(chan func(), 16)
+				a := app.OpenWithPost(l, func(f func()) { posts <- f })
+				defer a.TerminateInFlight()
+				next := func() {
+					t.Helper()
+					select {
+					case f := <-posts:
+						f()
+					case <-time.After(5 * time.Second):
+						t.Fatal("等待后台发布超时")
+					}
+				}
+				for !a.Model().Loaded {
+					next()
+				}
+				state := newWindowState(a)
+				v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+				defer v.Close()
+				v.SetDark(result == "深色成功")
+				v.SetReduceMotion(false)
+				v.Advance(time.Second)
+				confirm := "确认停用"
+				switch scenario {
+				case "单停":
+					clickAll(t, v, "alpha · Codex")
+				case "全停":
+					clickAll(t, v, "更多 alpha", "全部停用")
+				case "解除":
+					clickAll(t, v, "更多 alpha", "解除管理")
+					confirm = "确认解除管理"
+				case "仅移除记录":
+					clickAll(t, v, "解除管理")
+					confirm = "确认仅移除记录"
+				}
+				if result == "失败" {
+					reg := filepath.Join(l.ConfigDir, "com.dimon.kitmesh")
+					if err := os.Chmod(reg, 0500); err != nil {
+						t.Fatal(err)
+					}
+					defer os.Chmod(reg, 0700)
+				}
+				rowY := func() float32 {
+					t.Helper()
+					row, ok := v.Find("alpha")
+					if !ok {
+						t.Fatal(v.Texts())
+					}
+					return row.Y
+				}
+				title := map[string]string{"单停": "停用 alpha 在 Codex 上的入口", "全停": "停用 alpha 在全部 AI 上的入口", "解除": "解除 alpha 的管理", "仅移除记录": "解除失联技能 alpha 的管理"}[scenario]
+				before := rowY()
+				if err := v.Click(confirm); err != nil {
+					t.Fatal(err)
+				}
+				if y := rowY(); y != before {
+					t.Errorf("提交首帧技能行位置变化 %v -> %v", before, y)
+				}
+				v.Advance(time.Second)
+				if y := rowY(); y != before {
+					t.Errorf("提交期间技能行位置变化 %v -> %v", before, y)
+				}
+				if c := a.Model().ExposurePreview; c == nil || !c.Saving || c.ID != 0 {
+					t.Fatal(c)
+				}
+				if !v.HasExactText(title) || !v.HasText("正在处理") || v.HasText("无法确认") || v.HasText("阻断原因") || v.HasText("未删除任何文件") || v.HasText("无法解除") || v.HasText("无法停用") {
+					t.Error("提交中误报", v.Texts())
+				}
+				for _, label := range []string{"取消", "重查", confirm} {
+					if b, ok := v.AccessNamed(label); !ok || !b.Disabled {
+						t.Errorf("提交时未保留禁用按钮 %s", label)
+					}
+				}
+				for len(a.Model().PendingExposure) > 0 {
+					next()
+				}
+				report := a.Model().ExposureReport
+				if report == nil || report.Exit == nil {
+					t.Fatal(a.Model().ExposurePreview)
+				}
+				if result == "失败" {
+					if report.Err == nil || report.Exit.Stage != app.ExitCommit {
+						t.Fatal(report)
+					}
+				} else if report.Err != nil || report.Exit.Stage != app.ExitComplete {
+					t.Fatal(report)
+				}
+				start := v.Now()
+				var firstY float32
+				for _, ms := range []time.Duration{16, 32, 64, 500} {
+					// Advance 结束时还会推进一帧（16 毫秒）。
+					v.Advance(ms*time.Millisecond - v.Now().Sub(start) - 16*time.Millisecond)
+					if v.HasText("正在处理") {
+						t.Fatal(v.Texts())
+					}
+					if result == "失败" && !v.HasText("记录尚未保存") {
+						t.Fatal(v.Texts())
+					}
+					if scenario == "仅移除记录" && result != "失败" {
+						if !v.HasText("已仅移除管理记录") {
+							t.Fatal(v.Texts())
+						}
+						continue
+					}
+					y := rowY()
+					if ms == 16 {
+						firstY = y
+					} else if y != firstY {
+						t.Errorf("%dms 结果下方技能行位置变化 %v -> %v", ms, firstY, y)
+					}
+					if result == "失败" {
+						bottom, ok := v.Find("关闭")
+						gap := y - bottom.Y - bottom.H
+						if !ok || gap < 0 || gap > 60 {
+							t.Errorf("%dms 失败结果与技能行间距 %v", ms, gap)
+						}
+						continue
+					}
+					if scenario != "解除" {
+						level, ok := v.Find("alpha 档位 停用")
+						if !ok || level.Y < y-8 || level.Y > y+8 || y > 100 || !v.HasText("已停用。") {
+							t.Errorf("%dms 停用后行=%v 档位=%v %v", ms, y, level, v.Texts())
+						}
+						continue
+					}
+					row, rok := v.Find("交给 KitMesh 接管")
+					level, lok := v.Find("alpha 档位 常驻自动")
+					card, cok := v.Find("知道了")
+					t.Logf("%v 行=%+v 档位=%+v 提示=%+v", v.Now().Sub(start), row, level, card)
+					if !rok || !lok || !cok || level.Y+level.H/2 < row.Y || level.Y+level.H/2 > row.Y+row.H || row.Y-card.Y-card.H > 65 {
+						t.Errorf("%dms 解除后控件错位", ms)
+					}
+				}
+			})
+		}
+	}
 }

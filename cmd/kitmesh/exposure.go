@@ -795,6 +795,12 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 	rowResults(a, r.Entry)
 }
 
+func savingStatus(c *app.ExposureConfirm) {
+	if c.Saving {
+		ui.Text("正在处理…").Role(ui.RoleStatus).Style(muted)
+	}
+}
+
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
 	e := &exposureUI{a: a, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
@@ -999,12 +1005,13 @@ func exposureDialog(a *app.App) editExposure {
 				}
 			})
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-				ui.Button("取消").AutoFocus().Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
+				savingStatus(c)
+				ui.Button("取消").AutoFocus().Disabled(c.Saving).Style(s.Radius(7)).OnClick(func() { a.CancelPreview(); open.Set(false) })
 				if c.Stale {
 					ui.Button("重新检查").Key("recheck-exposure").Style(s.Radius(7)).Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
 				}
-				if c.Err == nil && !c.Stale && c.ID != 0 && hasExecutableTargets(c) {
-					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
+				if c.Err == nil && !c.Stale && (c.ID != 0 || c.Saving) && hasExecutableTargets(c) {
+					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool { return c.Saving || a.Model().Loading || a.Model().Progress != nil }).OnClick(func() {
 						err := e.confirm(c)
 						if err != nil {
 							if cur := a.Model().ExposurePreview; cur != nil && cur.Stale {

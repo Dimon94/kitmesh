@@ -530,13 +530,18 @@ func rescanFromMenu(v *ui.Tester) {
 
 func TestProjectDialogRead(t *testing.T) {
 	for _, tc := range []struct {
-		host                  p.Host
-		config, broken, fixed string
+		host                       p.Host
+		config, broken, fixed, raw string
 	}{
-		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "{", "{}\n"},
-		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n"},
+		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "!", "{}\n", "invalid character '!' looking for beginning of value"},
+		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "", "{}\n", "unexpected end of JSON input"},
+		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n", ""},
 	} {
-		t.Run(string(tc.host), func(t *testing.T) {
+		name := string(tc.host)
+		if tc.broken == "" {
+			name += "-empty"
+		}
+		t.Run(name, func(t *testing.T) {
 			l := testkit.New(t)
 			if tc.host == p.Codex {
 				l.Home = filepath.Join(l.Home, strings.Repeat("long-home-", 16))
@@ -565,7 +570,7 @@ func TestProjectDialogRead(t *testing.T) {
 				}
 			}
 			publish := func() { (<-posts)(); v.Frame() }
-			if tc.host == p.Pi {
+			if tc.host == p.Pi && tc.broken != "" {
 				for _, action := range []string{"取消", "Esc", "重新扫描"} {
 					open()
 					late := <-posts
@@ -618,23 +623,41 @@ func TestProjectDialogRead(t *testing.T) {
 			testkit.Write(t, config, tc.broken)
 			open()
 			publish()
-			if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasText("实际配置：未知（项目配置不可解析）") {
-				t.Fatal(v.Texts())
+			gap := "项目配置不可解析"
+			if tc.broken == "" {
+				gap += "，文件为空"
+			}
+			if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasExactText("实际配置：未知（"+gap+"）") {
+				t.Error(v.Texts())
 			}
 			before := treeDigests(t, l.Home, l.ConfigDir)
 			clickAll(t, v, "确认更改")
 			publish()
+			assertSameDigests(t, "损坏配置拒写", before, treeDigests(t, l.Home, l.ConfigDir))
 			if !v.HasExactText("未完成") || !v.HasText("项目配置不可解析") || v.HasExactText("更改档位") {
 				t.Fatal(v.Texts())
 			}
 			if tc.host == p.Pi {
-				if !v.HasExactText("Pi 项目配置不可解析。请修复或移走该文件后重试。") ||
-					!v.HasExactText("路径") || !v.HasExactText(config) || strings.Count(strings.Join(v.Texts(), "\n"), config) != 1 ||
-					v.HasExactText("原文") || !v.HasExactText("复制详情") || !v.HasExactText("使用位置") {
-					t.Fatal(v.Texts())
+				reason := "Pi " + gap + "。请修复或移走该文件后重试。"
+				text := strings.Join(v.Texts(), "\n")
+				if !v.HasExactText(reason) || strings.Count(text, reason) != 1 ||
+					!v.HasExactText("路径") || !v.HasExactText(config) || strings.Count(text, config) != 1 ||
+					!v.HasExactText("原文") || !v.HasExactText(tc.raw) || !v.HasExactText("使用位置") {
+					t.Error(v.Texts())
 				}
+				clickAll(t, v, "复制详情")
+				detail := v.Clipboard()
+				if !strings.Contains(detail, "原文："+tc.raw) || !strings.Contains(detail, "路径："+config) || strings.Count(detail, config) != 1 || strings.Count(detail, reason) != 1 {
+					t.Error(detail)
+				}
+				clickAll(t, v, "使用位置　lint · Pi")
+				publish()
+				clickAll(t, v, "查看技术详情")
+				if !v.HasExactText(gap) || v.HasText(gap+tc.raw) {
+					t.Error(v.Texts())
+				}
+				clickAll(t, v, "关闭")
 			}
-			assertSameDigests(t, "损坏配置拒写", before, treeDigests(t, l.Home, l.ConfigDir))
 			testkit.Write(t, config, tc.fixed)
 			open()
 			path := "项目技能　" + dir
@@ -741,5 +764,55 @@ func TestProjectDialogGeometry(t *testing.T) {
 				clickAll(t, v, "取消")
 			}
 		})
+	}
+}
+
+func TestProjectDialogMixedFailure(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "pi", "codex")
+	root := filepath.Join(l.Home, "Atlas")
+	testkit.Write(t, filepath.Join(root, ".agents/skills/lint/SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+	a := app.Open(l)
+	if err := a.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectScope(app.Projects)
+	v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 594)
+	defer v.Close()
+	clickAll(t, v, "lint 档位 常驻自动", "停用", "确认更改")
+	if !v.HasText("上次操作 · lint · Codex 已停用。") {
+		t.Fatal(v.Texts())
+	}
+	config := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+	original, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, config, "!")
+	before := treeDigests(t, l.Home, l.ConfigDir)
+	change := func() { clickAll(t, v, "lint 档位 停用", "常驻自动", "确认更改") }
+	change()
+	assertSameDigests(t, "Pi 解析失败时混选拒写", before, treeDigests(t, l.Home, l.ConfigDir))
+	const pi = "Pi 项目配置不可解析。请修复或移走该文件后重试。"
+	const codex = "Pi 项目配置不可解析，本次未执行 Codex。请修复 Pi 配置后重新选择。"
+	text := strings.Join(v.Texts(), "\n")
+	if strings.Count(text, "未完成") != 2 || !v.HasExactText(pi) || !v.HasExactText(codex) || v.HasText("上次操作 · lint · Codex") || v.HasText("已完成") || v.HasText("已更改") {
+		t.Fatal(text)
+	}
+	report := a.Model().ExposureReport
+	if report == nil || len(report.Outcomes) != 2 {
+		t.Fatal(report)
+	}
+	i := slices.IndexFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool { return o.Host == p.Codex })
+	if i < 0 {
+		t.Fatal(report.Outcomes)
+	}
+	if o := report.Outcomes[i]; o.Err == nil || o.Err.Error() != codex || !o.Unverified || o.AppliedProject {
+		t.Fatal(o)
+	}
+	testkit.Write(t, config, string(original))
+	change()
+	if v.HasText("未完成") || v.HasText(pi) || v.HasText(codex) || !v.HasText("上次操作 · lint · Codex 已改为常驻自动。") || !v.HasText("上次操作 · lint · Pi 已改为常驻自动。") {
+		t.Fatal(v.Texts())
 	}
 }

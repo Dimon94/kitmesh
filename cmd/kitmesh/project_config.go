@@ -11,6 +11,11 @@ import (
 	"slices"
 )
 
+func projectGapDetail(gap p.Issue) string {
+	gap.RawErr = ""
+	return gap.Detail()
+}
+
 func projectUsage(u readmodel.ProjectUse) (source, expected, actual string) {
 	source = "登记"
 	if u.Registered == p.Unselected {
@@ -20,7 +25,7 @@ func projectUsage(u readmodel.ProjectUse) (source, expected, actual string) {
 	actual = levelNames[u.Level]
 	if u.Level == p.Unselected {
 		actual = "未知"
-		if detail := u.Gap.Detail(); detail != "" {
+		if detail := projectGapDetail(u.Gap); detail != "" {
 			actual += "（" + detail + "）"
 		}
 	}

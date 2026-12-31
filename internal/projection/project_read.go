@@ -21,7 +21,7 @@ type ProjectConfig struct {
 const (
 	malformedProjectConfig  = "项目配置不可解析"
 	unreadableProjectConfig = "无法读取项目配置"
-	changedProjectConfig    = "配置文件在预览后被改动。请核对当前内容后重新选择。"
+	changedProjectConfig    = "配置文件在预览后被改动。"
 )
 
 // Malformed 区分配置解析失败与配置可解析但入口或索引无法核实。

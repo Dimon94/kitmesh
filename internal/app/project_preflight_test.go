@@ -93,9 +93,12 @@ func TestProjectMixedConfirmationChecksAllConfigBytes(t *testing.T) {
 							continue
 						}
 						if !slices.ContainsFunc(outcome.Readback.Issues, func(i p.Issue) bool {
-							return i.Path == config && strings.Contains(i.Reason, "配置文件在预览后被改动") && i.RawErr == ""
+							return i.Path == config && i.Reason == "配置文件在预览后被改动。" && i.RawErr == ""
 						}) {
 							t.Errorf("缺少 %s 的配置路径和外改原因：%+v", changedHost, outcome.Readback.Issues)
+						}
+						if outcome.Err == nil || !strings.Contains(outcome.Err.Error(), "上次确认已失效，请重新选择。") {
+							t.Errorf("%s 应在确认失效时提示重新选择：%v", changedHost, outcome.Err)
 						}
 					}
 					report, err = confirm(preview())

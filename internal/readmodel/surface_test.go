@@ -30,3 +30,25 @@ func TestSurfaceCheckoutTargetA4(t *testing.T) {
 		}
 	}
 }
+
+// 只有技能根下第一级目录名忽略大小写，根路径和更深层按原样比较。
+func TestSurfaceEntryUnreadFoldsOnlyEntryName(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/home/.claude/skills/Alpha":        true,
+		"/home/.claude/skills/Alpha/marker": true,
+		"/home/.claude/skills/Alpha-2":      false,
+		"/home/.Claude/skills":              false,
+		"/home/.Claude/skills/alpha":        false,
+		"/home/.claude/skills/nested/alpha": false,
+	} {
+		row := p.Row{Dir: "/src/alpha", Name: "alpha"}
+		catalog := p.Catalog{Skills: []p.Skill{{Row: row}}, Installations: []p.Installation{{Dir: row.Dir, Hosts: []p.Host{p.Codex}}}}
+		report := readmodel.SurfaceReport{Scope: p.SurfaceScope{Host: p.Claude}}
+		d := readmodel.DescribeSurface(row, catalog, report, nil, readmodel.EntryPlaces{
+			Roots: []string{"/home/.claude/skills"}, Name: "alpha", Issues: []p.Issue{{Path: path, Reason: "读不到"}},
+		})
+		if d.EntryUnread != want || len(d.Unread) == 1 != want || d.Problem != "" {
+			t.Errorf("%s：EntryUnread %v，Unread %+v，Problem %q，应为 %v", path, d.EntryUnread, d.Unread, d.Problem, want)
+		}
+	}
+}

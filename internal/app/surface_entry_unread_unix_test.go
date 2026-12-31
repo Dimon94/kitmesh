@@ -54,6 +54,13 @@ func checkMissing(t *testing.T, d readmodel.SurfaceDetail) {
 	}
 }
 
+func breakMarker(t *testing.T, path string) func() {
+	t.Helper()
+	testkit.Write(t, path, "{")
+	testkit.Write(t, filepath.Join(filepath.Dir(path), "SKILL.md"), skill("alpha"))
+	return func() { _ = os.RemoveAll(filepath.Dir(path)) }
+}
+
 // 所选 AI 没有入口，但它读取的位置有问题时，不能说成尚未安装。
 func TestSurfaceEntryUnreadPersonal(t *testing.T) {
 	for _, tc := range []struct {
@@ -64,11 +71,9 @@ func TestSurfaceEntryUnreadPersonal(t *testing.T) {
 		{"根不可读", ".claude/skills", p.Claude, unreadable},
 		{"同名入口悬空", ".claude/skills/alpha", p.Claude, dangle},
 		{"共享根不可读", ".agents/skills", p.Pi, unreadable},
-		{"归属标记损坏", ".claude/skills/alpha/.kitmesh-managed.json", p.Claude, func(t *testing.T, path string) func() {
-			testkit.Write(t, path, "{")
-			testkit.Write(t, filepath.Join(filepath.Dir(path), "SKILL.md"), skill("alpha"))
-			return func() { _ = os.RemoveAll(filepath.Dir(path)) }
-		}},
+		{"归属标记损坏", ".claude/skills/alpha/.kitmesh-managed.json", p.Claude, breakMarker},
+		{"入口仅大小写不同", ".claude/skills/Alpha", p.Claude, dangle},
+		{"仅大小写不同的归属标记损坏", ".claude/skills/Alpha/.kitmesh-managed.json", p.Claude, breakMarker},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := testkit.New(t)
@@ -96,6 +101,7 @@ func TestSurfaceEntryUnreadIgnoresOtherSkills(t *testing.T) {
 	testkit.SourceHosts(t, l, "codex", "claude")
 	_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
 	dangle(t, filepath.Join(l.Home, ".claude/skills/alpha-2"))
+	dangle(t, filepath.Join(l.Home, ".claude/skills/Alpha-3"))
 	dangle(t, filepath.Join(l.Home, ".claude/skills/beta"))
 	checkMissing(t, inspectDetail(app.Open(l), sk.Row, "", p.Claude))
 }
@@ -186,15 +192,20 @@ func TestSurfaceEntryUnreadSharesBlockedReason(t *testing.T) {
 
 // 已登记的入口读不到时，读回失败与扫描问题说的是同一处。
 func TestSurfaceEntryUnreadSharesReadbackFailure(t *testing.T) {
-	l := testkit.New(t)
-	testkit.SourceHosts(t, l, "claude")
-	_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Claude: p.Direct})
-	entry := filepath.Join(l.Home, ".claude/skills/alpha")
-	if err := os.RemoveAll(entry); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"alpha", "Alpha"} {
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "claude")
+			_, sk, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Claude: p.Direct})
+			root := filepath.Join(l.Home, ".claude/skills")
+			if err := os.RemoveAll(filepath.Join(root, "alpha")); err != nil {
+				t.Fatal(err)
+			}
+			entry := filepath.Join(root, name)
+			dangle(t, entry)
+			checkUnread(t, inspectDetail(app.Open(l), sk.Row, "", p.Claude), entry)
+		})
 	}
-	dangle(t, entry)
-	checkUnread(t, inspectDetail(app.Open(l), sk.Row, "", p.Claude), entry)
 }
 
 func TestSurfaceEntryUnreadRefusesInstall(t *testing.T) {

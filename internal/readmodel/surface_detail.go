@@ -136,13 +136,12 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 func (d *SurfaceDetail) findUnread(places EntryPlaces) {
 	var paths []string
 	for _, issue := range places.Issues {
-		if !slices.ContainsFunc(places.Roots, func(root string) bool {
-			return issue.Path == root || within(filepath.Join(root, places.Name), issue.Path)
-		}) {
+		place, ok := places.locate(issue.Path)
+		if !ok {
 			continue
 		}
 		d.EntryUnread = true
-		paths = append(paths, issue.Path)
+		paths = append(paths, place)
 		if b := d.Blocked; b != nil && (b.Reason == hostprofile.RootUnreadable || b.Reason == hostprofile.RootNotDirectory) && within(b.Path, issue.Path) {
 			continue
 		}
@@ -151,8 +150,26 @@ func (d *SurfaceDetail) findUnread(places EntryPlaces) {
 		}
 	}
 	d.Gaps = slices.DeleteFunc(d.Gaps, func(gap string) bool {
+		gap, _ = places.locate(gap)
 		return slices.ContainsFunc(paths, func(path string) bool { return within(path, gap) || within(gap, path) })
 	})
+}
+
+// locate 判断路径是否为技能根、本技能入口或其内部，并把入口目录名统一成 Name 的写法。
+// 只有入口目录名忽略大小写，与同名判断一致；根路径和更深层按原样比较。
+func (places EntryPlaces) locate(path string) (string, bool) {
+	for _, root := range places.Roots {
+		if path == root {
+			return path, true
+		}
+		if rest, ok := strings.CutPrefix(path, root+string(filepath.Separator)); ok {
+			name, inner, _ := strings.Cut(rest, string(filepath.Separator))
+			if strings.EqualFold(name, places.Name) {
+				return filepath.Join(root, places.Name, inner), true
+			}
+		}
+	}
+	return path, false
 }
 
 // within 按完整路径层级比较，alpha-2 不在 alpha 内。

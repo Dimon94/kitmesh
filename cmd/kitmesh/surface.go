@@ -225,6 +225,10 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			status += "，" + host + " 受限"
 		}
 	}
+	// 未核实时同名入口不改状态，只补一句提示，避免被读不到或受限盖住。
+	if d.Status == readmodel.SurfaceUnverified && len(d.Conflicts) > 0 {
+		hint += "检测到同名入口，请在技术详情中核对。"
+	}
 	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text(icon).Style(s.AlignSelf(s.Start), s.Width(20), s.Height(20), s.TextAlign(s.Center), s.Background(s.Palette.TextMuted), s.TextColor(s.Palette.Background), s.Radius(10), s.FontSize(15))
@@ -248,23 +252,46 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			}
 		})
 	})
+	// 同一路径只出一张卡：受限与读取问题的原因都保留，未核实路径已有卡时不再重复。
+	type issueCard struct {
+		path          string
+		reasons, raws []string
+	}
+	var cards []issueCard
+	add := func(issue p.Issue) {
+		i := slices.IndexFunc(cards, func(c issueCard) bool { return c.path == issue.Path })
+		if i < 0 {
+			cards = append(cards, issueCard{path: issue.Path})
+			i = len(cards) - 1
+		}
+		if !slices.Contains(cards[i].reasons, issue.Reason) {
+			cards[i].reasons = append(cards[i].reasons, issue.Reason)
+		}
+		if issue.RawErr != "" {
+			cards[i].raws = append(cards[i].raws, issue.RawErr)
+		}
+	}
 	if b := d.Blocked; b != nil {
-		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text(b.Reason).Selectable(); surfacePath(b.Path) })
+		add(b.Issue)
 	}
 	for _, issue := range d.Unread {
-		ui.Column().Style(card, s.Padding(12)).Children(func() {
-			ui.Text(issue.Reason).Selectable()
-			surfacePath(issue.Path)
-			if issue.RawErr != "" {
-				ui.Text("原文："+issue.RawErr).Style(muted, s.BreakAll(true)).Selectable()
-			}
-		})
+		add(issue)
 	}
 	for _, path := range d.Gaps {
-		if b := d.Blocked; b != nil && b.Path == path {
-			continue
+		if !slices.ContainsFunc(cards, func(c issueCard) bool { return c.path == path }) {
+			add(p.Issue{Path: path, Reason: "入口未核实。请检查目录和软链接后重查。"})
 		}
-		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text("入口未核实。请检查目录和软链接后重查。"); surfacePath(path) })
+	}
+	for _, c := range cards {
+		ui.Column().Style(card, s.Padding(12)).Children(func() {
+			for _, reason := range c.reasons {
+				ui.Text(reason).Selectable()
+			}
+			surfacePath(c.path)
+			for _, raw := range c.raws {
+				ui.Text("原文："+raw).Style(muted, s.BreakAll(true)).Selectable()
+			}
+		})
 	}
 	usage := map[p.ExposureLevel]string{p.Unselected: "未设置（默认由宿主自动加载）", p.Direct: "常驻自动（每次对话自动加载）", p.Indexed: "按需搜索（AI 需要时自动查找）", p.ManualOnly: "仅手动（输入命令才触发）", p.Disabled: "已停用"}[d.Host.Expected]
 	ui.Column().Style(card, s.Padding(3, 13)).Children(func() {

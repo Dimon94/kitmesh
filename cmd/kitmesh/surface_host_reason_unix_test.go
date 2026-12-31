@@ -128,7 +128,8 @@ func TestSurfaceHostReasonDefaultViewS2(t *testing.T) {
 				w.pick(p.Codex)
 				panel := w.panel()
 				if codexBroken {
-					if !strings.Contains(panel, "此目录无法写入") || w.count(codex) != 1 {
+					// 未核实路径与受限路径相同时，只保留受限原因。
+					if !strings.Contains(panel, "此目录无法写入") || w.count(codex) != 1 || strings.Contains(panel, "入口未核实") {
 						t.Errorf("Codex 应在默认画面只显示一次自己的原因和路径 %d\n%s", w.count(codex), panel)
 					}
 					if !strings.Contains(panel, "受限") {

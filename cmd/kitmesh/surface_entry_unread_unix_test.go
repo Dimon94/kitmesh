@@ -189,3 +189,105 @@ func TestSurfaceEntryUnreadCombinationsF1(t *testing.T) {
 		}
 	})
 }
+
+const conflictNote = "检测到同名入口，请在技术详情中核对。"
+
+// alphaWindow 只给 Codex 安装 alpha，放好所选 AI 的同名目录和坏文件后打开 Claude Code 的使用检查。
+func alphaWindow(t *testing.T, hosts []string, conflicts bool, spoil func(l p.Locations)) (surfaceWindow, p.Locations) {
+	t.Helper()
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, hosts...)
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	if conflicts {
+		for _, slug := range []string{"b", "c"} {
+			testkit.Write(t, filepath.Join(l.Home, ".claude/skills", slug, "SKILL.md"), "---\nname: alpha\ndescription: "+slug+"\n---\n")
+		}
+	}
+	spoil(l)
+	a.Rescan()
+	w := openSurfaceWindow(t, a, l)
+	w.open("alpha")
+	w.pick(p.Claude)
+	return w, l
+}
+
+// badData 让 alpha 自身的文件不可读，所有 AI 都列为未核实路径。
+func badData(t *testing.T, l p.Locations) string {
+	file := filepath.Join(l.Home, "alpha/data.txt")
+	testkit.Write(t, file, "正文")
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// 同名入口与读不到、未核实、受限并存时，同名提示不被盖住，且技术详情列出这些入口。
+func TestSurfaceConflictNoteDefaultViewF1(t *testing.T) {
+	t.Run("读不到加同名", func(t *testing.T) {
+		var entry string
+		w, l := alphaWindow(t, []string{"codex", "claude"}, true, func(l p.Locations) {
+			entry = filepath.Join(l.Home, ".claude/skills/alpha")
+			dangleLink(t, entry)
+		})
+		panel := w.unread(entry)
+		if w.count(unreadNext+conflictNote) != 1 {
+			t.Errorf("读不到时仍应提示同名入口\n%s", panel)
+		}
+		w.click("查看技术详情")
+		for _, slug := range []string{"b", "c"} {
+			if !strings.Contains(strings.Join(w.view.Texts(), "\n"), filepath.Join(l.Home, ".claude/skills", slug)) {
+				t.Errorf("技术详情应列出同名入口 %s\n%s", slug, strings.Join(w.view.Texts(), "\n"))
+			}
+		}
+	})
+	t.Run("未核实加同名加受限", func(t *testing.T) {
+		var file string
+		w, l := alphaWindow(t, []string{"codex"}, true, func(l p.Locations) { file = badData(t, l) })
+		panel := w.panel()
+		if w.count("请先按下方提示处理受限原因，再检查未核实的路径，然后点「重查」。"+conflictNote) != 1 ||
+			w.count("未知（部分路径未核实），Claude Code 受限") != 1 || !strings.Contains(panel, noClaudeApp) || w.count(file) != 1 {
+			t.Errorf("受限、未核实和同名提示都应在\n%s", panel)
+		}
+		w.click("查看技术详情")
+		if !strings.Contains(strings.Join(w.view.Texts(), "\n"), filepath.Join(l.Home, ".claude/skills/b")) {
+			t.Errorf("技术详情应列出同名入口\n%s", strings.Join(w.view.Texts(), "\n"))
+		}
+	})
+	t.Run("读不到加受限加其他路径", func(t *testing.T) {
+		var entry, file string
+		w, _ := alphaWindow(t, []string{"codex"}, false, func(l p.Locations) {
+			file = badData(t, l)
+			entry = filepath.Join(l.Home, ".claude/skills/alpha")
+			dangleLink(t, entry)
+		})
+		panel := w.unread(entry)
+		if w.count(unreadNext) != 1 || w.count(file) != 1 || !strings.Contains(panel, noClaudeApp) {
+			t.Errorf("读不到时统一提示先处理下方原因\n%s", panel)
+		}
+	})
+}
+
+// 受限原因与读取问题指向同一路径时合成一张卡，两条原因都保留。
+func TestSurfaceSamePathOneCardF1(t *testing.T) {
+	var root string
+	w, _ := alphaWindow(t, []string{"codex", "claude"}, false, func(l p.Locations) {
+		root = filepath.Join(l.Home, ".claude/skills")
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(root, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
+	})
+	d := w.a.Model().Inspection.Detail
+	panel := w.panel()
+	if d.Blocked == nil || len(d.Unread) == 0 || w.count(root) != 1 || w.count("复制路径") != 1 {
+		t.Fatalf("同一路径应只出一张卡 blocked=%+v unread=%+v\n%s", d.Blocked, d.Unread, panel)
+	}
+	for _, reason := range append([]string{d.Blocked.Reason}, d.Unread[0].Reason) {
+		if !strings.Contains(panel, reason) {
+			t.Errorf("合并后应保留原因「%s」\n%s", reason, panel)
+		}
+	}
+}

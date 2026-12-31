@@ -875,3 +875,105 @@ func TestUsageB5ChangeRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageB5ExitRecheck(t *testing.T) {
+	for _, scenario := range []string{"单停", "全停", "解除", "索引损坏", "再次外改", "取消"} {
+		t.Run(scenario, func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex", "claude")
+			installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Claude: p.Direct})
+
+			// 打开已安装的技能，先完成用法历史初始化。
+			a := app.Open(l)
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 720)
+			defer v.Close()
+			confirm := "确认停用"
+			action := app.ExitStopAll
+			switch scenario {
+			case "单停":
+				action = app.ExitStopHost
+				clickAll(t, v, "alpha · Codex")
+			case "解除":
+				action = app.ExitRelease
+				confirm = "确认解除管理"
+				clickAll(t, v, "更多 alpha", "解除管理")
+			default:
+				clickAll(t, v, "更多 alpha", "全部停用")
+			}
+			source := filepath.Join(l.Home, "alpha", "SKILL.md")
+			original, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unchanged := func(button string) {
+				t.Helper()
+				before := treeDigests(t, l.Home, l.ConfigDir)
+				clickAll(t, v, button)
+				assertSameDigests(t, button, before, treeDigests(t, l.Home, l.ConfigDir))
+			}
+			focused := func(label string) {
+				t.Helper()
+				if b, ok := v.AccessNamed(label); !ok || b.Disabled || !v.Focused(label) {
+					t.Fatalf("%s 不可用或未获焦点 %v", label, v.Texts())
+				}
+			}
+			stale := func(change string) {
+				t.Helper()
+				testkit.Write(t, source, string(original)+change)
+				unchanged(confirm)
+				if c := a.Model().ExposurePreview; c == nil || !c.Stale || c.ID != 0 {
+					t.Fatal(c, v.Texts())
+				}
+				focused("关闭")
+				if b, ok := v.AccessNamed("重新检查"); !ok || b.Disabled {
+					t.Fatal(v.Texts())
+				}
+			}
+			first := a.Model().ExposurePreview.ID
+			stale("第一次修改")
+			testkit.Write(t, source, string(original))
+			table := filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv")
+			if scenario == "索引损坏" {
+				testkit.Write(t, table, "损坏索引")
+			}
+			unchanged("重新检查")
+			c := a.Model().ExposurePreview
+			if scenario == "索引损坏" {
+				if c == nil || c.Err == nil || c.ID != 0 || !v.HasText(table) || v.HasText("当前缺少可确认的退出凭据") {
+					t.Fatal(v.Texts())
+				}
+				if b, ok := v.AccessNamed("确认停用（不可用）"); !ok || !b.Disabled || v.HasExactText(confirm) {
+					t.Fatal(v.Texts())
+				}
+				focused("关闭")
+				unchanged("关闭")
+				return
+			}
+			if b, ok := v.AccessNamed(confirm); !ok || b.Disabled || c == nil || c.ID == 0 || c.ID == first || c.Stale || v.HasText("当前缺少可确认的退出凭据") {
+				t.Fatal("重查后不可确认", v.Texts())
+			}
+			focused("取消")
+			switch scenario {
+			case "再次外改":
+				stale("第二次修改")
+				unchanged("重新检查")
+				focused("取消")
+				unchanged("取消")
+			case "取消":
+				unchanged("重查")
+				focused("取消")
+				unchanged("取消")
+			default:
+				clickAll(t, v, confirm)
+				if r := a.Model().ExposureReport; r == nil || r.Err != nil || r.Exit == nil || r.Exit.Stage != app.ExitComplete || r.Exit.Disclosure.Action != action {
+					t.Fatal(r, v.Texts())
+				}
+			}
+			if a.Model().ExposurePreview != nil {
+				t.Fatal(v.Texts())
+			}
+		})
+	}
+}

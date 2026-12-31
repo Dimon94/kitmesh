@@ -320,13 +320,14 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 				t.Fatalf("中断阶段或风险有误：%+v", report)
 			}
 			exitItem(t, report.Items, app.ExitMissing, p.Claude, claude)
-			exitItem(t, report.Items, app.ExitRemoved, p.Codex, codex)
 			exitItem(t, report.Items, app.ExitPreserved, p.Codex, old)
 			exitItem(t, report.Items, app.ExitPreserved, p.Pi, old)
 			if phase == app.ExitWithdraw {
+				exitItem(t, report.Items, app.ExitNotRun, p.Codex, codex)
 				exitItem(t, report.Items, app.ExitFailed, p.Pi, pi)
 				exitItem(t, report.Items, app.ExitNotRun, p.Antigravity, ag)
 			} else {
+				exitItem(t, report.Items, app.ExitRemoved, p.Codex, codex)
 				exitItem(t, report.Items, app.ExitFailed, "", reg)
 				exitItem(t, report.Items, app.ExitRemoved, p.Pi, pi)
 			}
@@ -334,14 +335,20 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 				t.Fatal("中断后登记变化")
 			}
 			a.RecheckExposure()
-			if r := a.Model().ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 || a.Model().ExposurePreview != nil {
+			if r := a.Model().ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 {
 				t.Fatalf("重查未只读刷新：%+v", r)
 			}
 			if err := a.ConfirmExposurePlan(c.ID); err != nil || !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("旧确认重放")
 			}
-			next := a.PreviewExit("alpha", sk.ID, app.ExitStopAll, "")
-			if next.ID == 0 || next.ID == c.ID {
+			next := a.Model().ExposurePreview
+			if phase == app.ExitCommit {
+				if next != nil {
+					t.Fatalf("登记提交失败后的只读重查不应核发确认：%+v", next)
+				}
+				next = a.PreviewExit("alpha", sk.ID, app.ExitStopAll, "")
+			}
+			if next == nil || next.ID == 0 || next.ID == c.ID {
 				t.Fatalf("未核发新选择：%+v", next)
 			}
 			if err := a.ConfirmExposurePlan(next.ID); err != nil || a.Model().ExposureReport.Exit.Stage != app.ExitComplete {
@@ -471,7 +478,7 @@ func TestExitFailurePreservesAllSharedReaders(t *testing.T) {
 	}
 	if !slices.ContainsFunc(report.Items, func(i app.ExitItem) bool {
 		return i.Host == p.Codex && i.Status == app.ExitFailed && i.Path == entry &&
-			i.FailedPath == body && strings.Contains(i.Reason, "文件类型与权限") && strings.Contains(i.RawErr, "permission denied")
+			i.FailedPath == entry && strings.Contains(i.Reason, "文件类型与权限") && strings.Contains(i.RawErr, "permission denied")
 	}) {
 		t.Fatalf("专属入口失败没有具体文件和原因：%+v", report.Items)
 	}

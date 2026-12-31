@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -340,7 +341,7 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		}
 	})
 	t.Run("停用", func(t *testing.T) {
-		l, _, sk, _, _ := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+		l, _, sk, _, table := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
 		posted := make(chan func(), 8)
 		a := app.OpenWithPost(l, func(f func()) { posted <- f })
 		defer a.TerminateInFlight()
@@ -355,13 +356,14 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		}
 		publish()
 		historyPath := usageHistoryPath(l)
-		old := readFile(t, historyPath)
 		plan := a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex)
 		if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != 1 {
 			t.Fatalf("停用预览失败：%+v", plan)
 		}
 		entry := plan.Impact.Targets[0].Path
 		agents := filepath.Join(entry, "agents")
+		before := snapshotStopFiles(t, historyPath, table, filepath.Join(entry, "SKILL.md"),
+			filepath.Join(agents, "openai.yaml"), filepath.Join(entry, ".kitmesh-managed.json"), filepath.Join(support(l), "registry.json"))
 		chmodPath(t, agents, 0555)
 		t.Cleanup(func() { chmodPath(t, agents, 0755) })
 		if err := a.ConfirmExposurePlan(plan.ID); err != nil {
@@ -371,12 +373,10 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		if report := a.Model().ExposureReport; report == nil || report.Err == nil || !strings.Contains(report.Err.Error(), entry) {
 			t.Fatalf("未到达入口撤回失败：%+v", report)
 		}
-		if !bytes.Equal(old, readFile(t, historyPath)) {
-			t.Fatal("不完整的撤回改动了历史")
-		}
+		assertStopFiles(t, before)
 		chmodPath(t, agents, 0755)
-		if got := projection.New(l, "").SyncIndex(p.Codex, a.Model().Records); got.State != p.IndexHealthy || len(got.Issues) != 0 {
-			t.Fatalf("恢复原索引失败：%+v", got)
+		if got := projection.New(l, "").InspectIndex(p.Codex, p.StaticIndex); got.State != p.IndexHealthy || len(got.Issues) != 0 {
+			t.Fatalf("权限失败后原索引不健康：%+v", got)
 		}
 		testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", "recovered.jsonl"),
 			fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", time.Now().UTC().Format(time.RFC3339Nano)))
@@ -388,13 +388,66 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		publish()
 		report := openedLoad(t, a)
 		if !a.Model().ExposureReport.Rechecked || len(report.Hosts) != 1 || report.Hosts[0].Startups != (p.Count{Known: true, Value: 1}) ||
-			!bytes.Equal(old, readFile(t, historyPath)) {
+			!bytes.Equal(before[historyPath], readFile(t, historyPath)) {
 			t.Fatalf("重查没有按恢复的旧档刷新统计并保留历史：%+v", report)
 		}
 		a.RecheckExposure()
 		publish()
-		if !bytes.Equal(old, readFile(t, historyPath)) {
+		if !bytes.Equal(before[historyPath], readFile(t, historyPath)) {
 			t.Fatal("重复重查追加了用法")
 		}
 	})
+}
+
+func TestRecheckExposureRetriesReadOnlyEntryWithoutRewritingHistory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要可限制的目录权限")
+	}
+	l, _, sk, orig, table := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+	t.Setenv("HOME", l.Home)
+	_, other, otherOrig := batch1InstallPersonal(t, l, "other", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+	a := app.Open(l)
+	historyPath := usageHistoryPath(l)
+	old := readFile(t, historyPath)
+	history := loadreport.NewHistory(l)
+	oldRows := readUsageHistory(t, history)
+	first := a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex)
+	if first.ID == 0 || first.Err != nil || len(first.Impact.Targets) != 1 {
+		t.Fatalf("退出预览失败：%+v", first)
+	}
+	entry := first.Impact.Targets[0].Path
+	before := snapshotStopFiles(t, historyPath, table, filepath.Join(entry, "agents", "openai.yaml"),
+		filepath.Join(entry, "SKILL.md"), filepath.Join(entry, ".kitmesh-managed.json"), filepath.Join(support(l), "registry.json"))
+	chmodPath(t, entry, 0500)
+	t.Cleanup(func() { _ = os.Chmod(entry, 0755) })
+	err := a.ConfirmExposurePlan(first.ID)
+	chmodPath(t, entry, 0755)
+	if err == nil || !strings.Contains(err.Error(), entry) || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("入口只读应在写入前失败：%v", err)
+	}
+	assertStopFiles(t, before)
+	if got := projection.New(l, "").InspectIndex(p.Codex, p.StaticIndex); got.State != p.IndexHealthy || got.Rows.Value != 2 {
+		t.Errorf("权限失败后应直接读到健康且完整的原索引：%+v", got)
+	}
+
+	a.RecheckExposure()
+	assertStopFiles(t, map[string][]byte{historyPath: old})
+	next := a.Model().ExposurePreview
+	if next == nil || next.ID == first.ID {
+		t.Fatalf("未发出新的停用确认：%+v", next)
+	}
+	confirmExitOwnership(t, a, next, app.ExitStopHost)
+	assertExitPathMissing(t, entry)
+	exposureClaim(t, a, batch2Selection(t, a, sk.ID, orig.Path, p.Codex, p.Disabled), p.Disabled)
+	exposureClaim(t, a, batch2Selection(t, a, other.ID, otherOrig.Path, p.Codex, p.Indexed), p.Indexed)
+	if got := projection.New(l, "").InspectIndex(p.Codex, p.StaticIndex); got.State != p.IndexHealthy || got.Rows != (p.Count{Known: true, Value: 1}) {
+		t.Fatalf("退出后其他技能索引未恢复：%+v", got)
+	}
+	if !strings.Contains(string(readFile(t, table)), filepath.Join(filepath.Dir(entry), "other", "SKILL.md")) {
+		t.Fatal("其他技能的索引行丢失")
+	}
+	rows := readUsageHistory(t, history)
+	if len(rows) != len(oldRows)+1 || !reflect.DeepEqual(rows[:len(oldRows)], oldRows) {
+		t.Fatalf("成功停用应保留既有历史并追加本次用法：%+v", rows)
+	}
 }

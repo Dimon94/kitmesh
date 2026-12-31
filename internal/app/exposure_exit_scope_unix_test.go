@@ -338,7 +338,7 @@ func TestS26StopHostVerifiesWithdrawnArtifacts(t *testing.T) {
 	}
 }
 
-func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
+func TestS26StopAllPermissionFailureKeepsHostUsage(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受目录写入权限限制")
 	}
@@ -364,40 +364,28 @@ func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
 			}
 			piPath := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
 			codexPath := filepath.Join(l.Home, ".codex", "skills", "alpha")
-			oldEntry := readFile(t, filepath.Join(piPath, "SKILL.md"))
-			oldMarker := readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))
+			history := usageHistoryPath(l)
+			registry := filepath.Join(support(l), "registry.json")
+			files := []string{history, registry, filepath.Join(codexPath, "SKILL.md"),
+				filepath.Join(codexPath, ".kitmesh-managed.json"), filepath.Join(piPath, "SKILL.md"),
+				filepath.Join(piPath, ".kitmesh-managed.json")}
+			if level == p.Indexed {
+				files = append(files, filepath.Join(piPath, "agents", "openai.yaml"),
+					filepath.Join(filepath.Dir(piPath), "kitmesh-skill-index", "catalog.tsv"))
+			}
+			watched := snapshotStopFiles(t, files...)
 			chmodPath(t, piPath, 0500)
 			t.Cleanup(func() { _ = os.Chmod(piPath, 0755) })
 			if err := a.ConfirmExposurePlan(plan.ID); err == nil {
-				t.Fatal("Pi 撤回失败却仍报告全停成功")
+				t.Fatal("Pi 权限核对失败却报告全停成功")
 			}
 			result := a.Model().ExposureReport
 			if result == nil || result.Exit == nil || result.Exit.Stage != app.ExitWithdraw {
-				t.Fatalf("未覆盖部分撤回：%+v", result)
+				t.Fatalf("未报告撤回前的权限失败：%+v", result)
 			}
-			exitItem(t, result.Exit.Items, app.ExitRemoved, p.Codex, codexPath)
+			exitItem(t, result.Exit.Items, app.ExitNotRun, p.Codex, codexPath)
 			exitItem(t, result.Exit.Items, app.ExitFailed, p.Pi, piPath)
-			if !bytes.Equal(oldEntry, readFile(t, filepath.Join(piPath, "SKILL.md"))) ||
-				!bytes.Equal(oldMarker, readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))) {
-				t.Fatal("Pi 的旧入口或标记没有保留")
-			}
-			after, err := hist.Load()
-			if err != nil || len(after) < len(before) || !reflect.DeepEqual(before, after[:len(before)]) {
-				t.Fatalf("部分全停更改旧快照：%+v %v", after, err)
-			}
-			if level == p.Direct {
-				if len(after) != 3 || after[2].Host != p.Pi || after[2].IndexTokens != 0 ||
-					len(after[2].Skills) != 2 || after[2].Skills[0].Name != "alpha" || after[2].Skills[0].Level != p.Direct ||
-					after[2].Skills[1].Name != "beta" || after[2].Skills[1].Level != p.Direct {
-					t.Fatalf("Pi 完好的旧档应与已核实的 beta 同时计入，Codex 保留旧记录：%+v", after)
-				}
-			} else {
-				table := filepath.Join(filepath.Dir(piPath), "kitmesh-skill-index", "catalog.tsv")
-				data, err := os.ReadFile(table)
-				if err != nil && !os.IsNotExist(err) || bytes.Contains(data, []byte(piPath)) || len(after) != len(before) {
-					t.Fatalf("Pi 旧按需入口已失去索引行，两宿主都应保留旧记录：%+v %q %v", after, data, err)
-				}
-			}
+			assertStopFiles(t, watched)
 		})
 	}
 }

@@ -88,12 +88,16 @@ type entryFiles struct {
 }
 
 func filesFor(t p.InstallTarget, entry p.Entry) (entryFiles, error) {
+	return filesForFormat(t, entry, false)
+}
+
+func filesForFormat(t p.InstallTarget, entry p.Entry, legacy bool) (entryFiles, error) {
 	var out entryFiles
 	doc, err := discovery.ReadScannedText(entry.Dir, entry.DirectoryID, "SKILL.md")
 	if err != nil {
 		return out, err
 	}
-	body, err := render(doc.Text, entry.Description, t.Claim.Level)
+	body, err := renderFormat(doc.Text, entry.Description, t.Claim.Level, legacy)
 	if err != nil {
 		return out, blocked(doc.Path, err.Error())
 	}
@@ -146,27 +150,55 @@ func resources(source, target string, excluded ...string) ([]artifact, error) {
 	return files, nil
 }
 
+type entryLine struct {
+	text, ending string
+}
+
+func splitEntryLines(text, separator string, legacy bool) []entryLine {
+	parts := strings.SplitAfter(text, separator)
+	lines := make([]entryLine, 0, len(parts))
+	for _, part := range parts {
+		body, terminated := strings.CutSuffix(part, separator)
+		line := entryLine{text: body}
+		if terminated {
+			line.ending = separator
+			if !legacy && strings.HasSuffix(body, "\r") {
+				line.text = strings.TrimSuffix(body, "\r")
+				line.ending = "\r\n"
+			}
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 // render 保留上游正文及其他头字段，只改宿主隔离字段和需要转义的简介。
 func render(text, description string, level p.ExposureLevel) ([]byte, error) {
-	newline := "\n"
-	if strings.HasSuffix(strings.SplitN(text, "\n", 2)[0], "\r") {
-		newline = "\r\n"
+	return renderFormat(text, description, level, false)
+}
+
+func renderFormat(text, description string, level p.ExposureLevel, legacy bool) ([]byte, error) {
+	separator := "\n"
+	if legacy && strings.HasSuffix(strings.SplitN(text, "\n", 2)[0], "\r") {
+		separator = "\r\n"
 	}
-	lines := strings.Split(text, newline)
+	lines := splitEntryLines(text, separator, legacy)
 	end, indent := entryHeader(lines, len(text))
 	if end == len(lines) {
 		return nil, errors.New("技能文件头已变化。请恢复原件后重新确认。")
 	}
 	header := lines[1:end]
-	out := []string{lines[0]}
+	var out strings.Builder
+	out.WriteString(lines[0].text)
+	out.WriteString(lines[0].ending)
 	for i := 0; i < len(header); i++ {
 		line := header[i]
-		field := strings.TrimLeft(line, " ")
+		field := strings.TrimLeft(line.text, " ")
 		key, value, _ := strings.Cut(field, ":")
-		if len(line)-len(field) == indent {
+		if len(line.text)-len(field) == indent {
 			switch strings.Trim(strings.TrimSpace(key), "'\"") {
 			case "disable-model-invocation":
-				for i+1 < len(header) && strings.HasPrefix(header[i+1], strings.Repeat(" ", indent+1)) {
+				for i+1 < len(header) && strings.HasPrefix(header[i+1].text, strings.Repeat(" ", indent+1)) {
 					i++
 				}
 				continue
@@ -174,22 +206,27 @@ func render(text, description string, level p.ExposureLevel) ([]byte, error) {
 				value = strings.TrimSpace(value)
 				if value != "" && !strings.ContainsRune("\"'|>[{!&*#", rune(value[0])) &&
 					(strings.Contains(description, ": ") || strings.Contains(description, ":\t")) {
-					line = strings.Repeat(" ", indent) + "description: '" + strings.ReplaceAll(description, "'", "''") + "'"
+					line.text = strings.Repeat(" ", indent) + "description: '" + strings.ReplaceAll(description, "'", "''") + "'"
 				}
 			}
 		}
-		out = append(out, line)
+		out.WriteString(line.text)
+		out.WriteString(line.ending)
 	}
 	if level != p.Direct {
-		out = append(out, strings.Repeat(" ", indent)+isolationHeader)
+		out.WriteString(strings.Repeat(" ", indent) + isolationHeader + lines[0].ending)
 	}
-	return []byte(strings.Join(append(out, lines[end:]...), newline)), nil
+	for _, line := range lines[end:] {
+		out.WriteString(line.text)
+		out.WriteString(line.ending)
+	}
+	return []byte(out.String()), nil
 }
 
-func entryHeader(lines []string, textSize int) (end, indent int) {
+func entryHeader(lines []entryLine, textSize int) (end, indent int) {
 	indent = textSize
 	for end = 1; end < len(lines); end++ {
-		line := lines[end]
+		line := lines[end].text
 		if strings.TrimSpace(line) == "---" {
 			break
 		}
@@ -202,10 +239,10 @@ func entryHeader(lines []string, textSize int) (end, indent int) {
 }
 
 func isolatedEntryBody(body []byte) bool {
-	lines := strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+	lines := splitEntryLines(string(body), "\n", false)
 	end, indent := entryHeader(lines, len(body))
-	return strings.TrimSpace(lines[0]) == "---" && end > 1 && end < len(lines) &&
-		lines[end-1] == strings.Repeat(" ", indent)+isolationHeader
+	return strings.TrimSpace(lines[0].text) == "---" && end > 1 && end < len(lines) &&
+		lines[end-1].text == strings.Repeat(" ", indent)+isolationHeader
 }
 
 func directory(path string) (bool, error) {

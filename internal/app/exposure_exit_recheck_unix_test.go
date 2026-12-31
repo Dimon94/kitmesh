@@ -4,8 +4,10 @@ package app_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -175,8 +178,13 @@ const upstreamExitSkill = "---\r\n  name: alpha\r\n  description: |\r\n    技�
 
 func installExitSkill(t *testing.T, l p.Locations, level p.ExposureLevel) (*app.App, p.SkillID, string) {
 	t.Helper()
+	return installExitSkillText(t, l, level, upstreamExitSkill)
+}
+
+func installExitSkillText(t *testing.T, l p.Locations, level p.ExposureLevel, source string) (*app.App, p.SkillID, string) {
+	t.Helper()
 	dir := filepath.Join(l.Home, "alpha")
-	testkit.Write(t, filepath.Join(dir, "SKILL.md"), upstreamExitSkill)
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), source)
 	testkit.Write(t, filepath.Join(dir, "AAA.txt"), "受管资源\n")
 	a := app.Open(l)
 	a.PreviewSource(dir)
@@ -386,57 +394,6 @@ func TestExitEntryOwnershipRecheck(t *testing.T) {
 	}
 }
 
-func TestExitEntryOwnershipRetriesPartialRemoval(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root 不受目录写入权限限制")
-	}
-	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
-		for _, level := range []p.ExposureLevel{p.ManualOnly, p.Indexed} {
-			t.Run(string(action)+"/"+string(level), func(t *testing.T) {
-				l := testkit.New(t)
-				t.Setenv("HOME", l.Home)
-				testkit.SourceHosts(t, l, "antigravity", "codex")
-				a, id, entry := installExitSkill(t, l, level)
-				host := p.Host("")
-				if action == app.ExitStopHost {
-					host = p.Antigravity
-				}
-				first := a.PreviewExit("alpha", id, action, host)
-				if first.ID == 0 || first.Err != nil {
-					t.Fatalf("合成受管入口未通过预览：%+v", first)
-				}
-
-				agents := filepath.Join(entry, "agents")
-				policy := filepath.Join(agents, "openai.yaml")
-				body := filepath.Join(entry, "SKILL.md")
-				watched := snapshotStopFiles(t, policy, body, filepath.Join(entry, ".kitmesh-managed.json"),
-					filepath.Join(support(l), "registry.json"))
-				chmodPath(t, agents, 0555)
-				t.Cleanup(func() { _ = os.Chmod(agents, 0755) })
-				err := a.ConfirmExposurePlan(first.ID)
-				report := a.Model().ExposureReport
-				if err == nil || report == nil || report.Exit == nil || report.Exit.Stage != app.ExitWithdraw ||
-					!slices.ContainsFunc(report.Exit.Items, func(item app.ExitItem) bool {
-						return item.Status == app.ExitFailed && item.FailedPath == policy && strings.Contains(item.RawErr, "permission denied")
-					}) {
-					t.Fatalf("实际权限错误未报告为撤回中断：%v %+v", err, report)
-				}
-				assertExitPathMissing(t, filepath.Join(entry, "AAA.txt"))
-				for path, data := range watched {
-					got, err := os.ReadFile(path)
-					if err != nil || string(got) != string(data) {
-						t.Errorf("中断后无法保留待重试文件 %s：%v", path, err)
-					}
-				}
-				chmodPath(t, agents, 0755)
-				next := a.PreviewExit("alpha", id, action, host)
-				confirmExitOwnership(t, a, next, action)
-				assertExitPathMissing(t, entry)
-			})
-		}
-	}
-}
-
 func confirmExitOwnership(t *testing.T, a *app.App, plan *app.ExposureConfirm, action app.ExitAction) {
 	t.Helper()
 	if plan == nil || plan.ID == 0 || plan.Err != nil || plan.Stale || plan.Exit == nil || plan.Exit.Action != action {
@@ -576,4 +533,320 @@ func TestExitEntryOwnershipRepreviewsBatchStopAfterMovingEntry(t *testing.T) {
 	assertExitPathMissing(t, alphaDir)
 	assertExitPathMissing(t, betaDir)
 	assertStopFiles(t, map[string][]byte{filepath.Join(saved, filepath.Base(marker)): []byte(raw)})
+}
+
+func TestExitEntryOwnershipRendersMixedLineEndings(t *testing.T) {
+	for _, test := range []struct {
+		name, source, header, newline, body string
+	}{
+		{"CRLF 后接 LF", "---\r\nname: alpha\ndescription: hello\ndisable-model-invocation: true\r\n---\r\nbody\n",
+			"---\r\nname: alpha\ndescription: hello\n", "\r\n", "---\r\nbody\n"},
+		{"LF 后接 CRLF", "---\nname: alpha\r\ndescription: hello: world\r\ndisable-model-invocation: true\r\n---\r\nbody\r\n",
+			"---\nname: alpha\r\ndescription: 'hello: world'\r\n", "\n", "---\r\nbody\r\n"},
+		{"纯 LF", "---\nname: alpha\ndescription: hello: world\ndisable-model-invocation: true\n---\nbody\n",
+			"---\nname: alpha\ndescription: 'hello: world'\n", "\n", "---\nbody\n"},
+		{"纯 CRLF", "---\r\nname: alpha\r\ndescription: hello: world\r\ndisable-model-invocation: true\r\n---\r\nbody\r\n",
+			"---\r\nname: alpha\r\ndescription: 'hello: world'\r\n", "\r\n", "---\r\nbody\r\n"},
+	} {
+		for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
+			for _, level := range []p.ExposureLevel{p.Direct, p.Indexed} {
+				t.Run(test.name+"/"+string(action)+"/"+string(level), func(t *testing.T) {
+					l := testkit.New(t)
+					t.Setenv("HOME", l.Home)
+					testkit.SourceHosts(t, l, "antigravity", "codex")
+					a, id, entry := installExitSkillText(t, l, level, test.source)
+					want := test.header
+					if level != p.Direct {
+						want += "disable-model-invocation: true" + test.newline
+					}
+					want += test.body
+					if got := string(readFile(t, filepath.Join(entry, "SKILL.md"))); got != want {
+						t.Errorf("入口正文得到 %q，预期 %q", got, want)
+					}
+					host := p.Host("")
+					if action == app.ExitStopHost {
+						host = p.Antigravity
+					}
+					policy := filepath.Join(entry, "agents", "openai.yaml")
+					if level == p.Direct {
+						const content = "policy:\n  allow_implicit_invocation: false\n"
+						testkit.Write(t, policy, content)
+						plan := a.PreviewExit("alpha", id, action, host)
+						if plan.ID != 0 || plan.Err == nil || !strings.Contains(plan.Err.Error(), policy+"：常驻入口不应包含此文件") {
+							t.Errorf("常驻策略未阻断退出：ID=%d，错误=%v", plan.ID, plan.Err)
+						}
+						assertStopFiles(t, map[string][]byte{policy: []byte(content)})
+						return
+					}
+					confirmExitOwnership(t, a, a.PreviewExit("alpha", id, action, host), action)
+					assertExitPathMissing(t, entry)
+				})
+			}
+		}
+	}
+}
+
+func TestExitEntryOwnershipPreflightsRemovalPermissions(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录写入权限限制")
+	}
+	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
+		for _, where := range []string{"入口", "agents", "父目录", "入口缺失且父目录只读"} {
+			t.Run(string(action)+"/"+where, func(t *testing.T) {
+				l := testkit.New(t)
+				t.Setenv("HOME", l.Home)
+				testkit.SourceHosts(t, l, "antigravity", "codex")
+				a, id, entry := installExitSkill(t, l, p.Indexed)
+				host := p.Host("")
+				if action == app.ExitStopHost {
+					host = p.Antigravity
+				}
+				parent, agents := filepath.Dir(entry), filepath.Join(entry, "agents")
+				blocked, mode := entry, os.FileMode(0500)
+				switch where {
+				case "agents":
+					blocked, mode = agents, 0555
+				case "父目录", "入口缺失且父目录只读":
+					blocked, mode = parent, 0555
+				}
+				missing := where == "入口缺失且父目录只读"
+				if missing {
+					if err := os.Rename(entry, filepath.Join(l.Home, "移出的入口")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				chmodPath(t, blocked, mode)
+				t.Cleanup(func() { _ = os.Chmod(blocked, 0755) })
+				first := a.PreviewExit("alpha", id, action, host)
+				if first.ID == 0 || first.Err != nil {
+					t.Fatalf("权限检查不应改变只读预览：%+v", first)
+				}
+				if missing {
+					confirmExitOwnership(t, a, first, action)
+					return
+				}
+				codex := filepath.Join(l.Home, ".codex", "skills", "alpha")
+				before := snapshotStopFiles(t, filepath.Join(entry, "SKILL.md"), filepath.Join(entry, "AAA.txt"),
+					filepath.Join(entry, ".kitmesh-managed.json"), filepath.Join(agents, "openai.yaml"),
+					filepath.Join(codex, "SKILL.md"), filepath.Join(codex, ".kitmesh-managed.json"), filepath.Join(codex, "AAA.txt"),
+					filepath.Join(parent, "kitmesh-skill-index", "catalog.tsv"), filepath.Join(l.Home, ".gemini", "GEMINI.md"),
+					filepath.Join(support(l), "registry.json"))
+				err := a.ConfirmExposurePlan(first.ID)
+				report := a.Model().ExposureReport
+				if err == nil || report == nil || report.Exit == nil || report.Exit.Stage != app.ExitWithdraw ||
+					!slices.ContainsFunc(report.Exit.Items, func(item app.ExitItem) bool {
+						return item.Status == app.ExitFailed && item.FailedPath == blocked && strings.Contains(item.RawErr, "permission denied")
+					}) {
+					t.Errorf("未报告实际只读目录 %s：%v %+v", blocked, err, report)
+				}
+				assertStopFiles(t, before)
+				chmodPath(t, blocked, 0755)
+				a.RecheckExposure()
+				next := a.Model().ExposurePreview
+				if next == nil || next.ID == first.ID {
+					t.Fatalf("重查未发新确认：%+v", next)
+				}
+				confirmExitOwnership(t, a, next, action)
+				assertExitPathMissing(t, entry)
+			})
+		}
+	}
+}
+
+func TestExitEntryOwnershipResumesOnDiskRemainders(t *testing.T) {
+	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
+		for _, test := range []struct {
+			level   p.ExposureLevel
+			count   int
+			foreign bool
+		}{
+			{level: p.Indexed, count: 2},
+			{level: p.Indexed, count: 3},
+			{level: p.Indexed, count: 4},
+			{level: p.Indexed, count: 5},
+			{level: p.ManualOnly, count: 5},
+			{level: p.Direct, count: 3},
+			{level: p.Indexed, count: 5, foreign: true},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/%d/外来文件=%v", action, test.level, test.count, test.foreign), func(t *testing.T) {
+				l := testkit.New(t)
+				t.Setenv("HOME", l.Home)
+				testkit.SourceHosts(t, l, "antigravity", "codex")
+				batch1InstallPersonal(t, l, "beta", map[p.Host]p.ExposureLevel{p.Antigravity: p.Indexed})
+				a, id, entry := installExitSkill(t, l, test.level)
+				host := p.Host("")
+				if action == app.ExitStopHost {
+					host = p.Antigravity
+				}
+				first := a.PreviewExit("alpha", id, action, host)
+				if first.ID == 0 || first.Err != nil {
+					t.Fatalf("初次预览失败：%+v", first)
+				}
+				marker := filepath.Join(entry, ".kitmesh-managed.json")
+				body := filepath.Join(entry, "SKILL.md")
+				removed := []string{filepath.Join(entry, "AAA.txt")}
+				if test.level != p.Direct {
+					removed = append(removed, filepath.Join(entry, "agents", "openai.yaml"), filepath.Join(entry, "agents"))
+				}
+				removed = append(removed, body, marker)
+				for _, path := range removed[:test.count] {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.foreign {
+					testkit.Write(t, filepath.Join(entry, "foreign.txt"), "外来文件\n")
+				}
+				before := snapshotStopFiles(t, filepath.Join(support(l), "registry.json"))
+				if err := a.ConfirmExposurePlan(first.ID); err == nil {
+					t.Fatal("入口变化后旧确认仍可执行")
+				}
+				a.RecheckExposure()
+				assertStopFiles(t, before)
+				next := a.Model().ExposurePreview
+				if test.foreign {
+					if next == nil || next.ID != 0 || next.Err == nil ||
+						!strings.Contains(next.Err.Error(), marker+"：无法核实该入口的宿主、原件或所有权") {
+						t.Fatalf("含外来文件的无标记目录应拒绝撤回：%+v", next)
+					}
+					assertStopFiles(t, map[string][]byte{filepath.Join(entry, "foreign.txt"): []byte("外来文件\n")})
+					return
+				}
+				if test.count == len(removed) && (next == nil || !slices.ContainsFunc(next.Impact.Targets, func(target p.InstallTarget) bool {
+					return target.Path == entry && slices.Equal(target.Work.EntryFiles, []string{entry})
+				})) {
+					t.Fatalf("空目录重查应明确披露仅撤目录：%+v", next)
+				}
+				confirmExitOwnership(t, a, next, action)
+				assertExitPathMissing(t, entry)
+				if got := projection.New(l, "").InspectIndex(p.Antigravity, p.StaticIndex); got.State != p.IndexHealthy || got.Rows != (p.Count{Known: true, Value: 1}) {
+					t.Fatalf("继续撤回后索引应只保留其他技能且健康：%+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestExitEntryOwnershipLegacyMixedBody(t *testing.T) {
+	const source = "---\r\nname: alpha\ndescription: hello\ndisable-model-invocation: true\r\n---\r\nbody\n"
+	for _, level := range []p.ExposureLevel{p.Direct, p.Indexed} {
+		for _, action := range []string{"停用", "解除", "改档"} {
+			t.Run(string(level)+"/"+action, func(t *testing.T) {
+				l := testkit.New(t)
+				t.Setenv("HOME", l.Home)
+				testkit.SourceHosts(t, l, "antigravity", "codex")
+				a, id, entry := installExitSkillText(t, l, level, source)
+				legacy := source
+				if level == p.Indexed {
+					legacy = strings.Replace(source, "\r\n---\r\nbody", "\r\ndisable-model-invocation: true\r\n---\r\nbody", 1)
+				}
+				marker, body := filepath.Join(entry, ".kitmesh-managed.json"), filepath.Join(entry, "SKILL.md")
+				oldHash := fmt.Sprintf("%x", sha256.Sum256(readFile(t, body)))
+				newHash := fmt.Sprintf("%x", sha256.Sum256([]byte(legacy)))
+				testkit.Write(t, marker, strings.Replace(string(readFile(t, marker)), oldHash, newHash, 1))
+				testkit.Write(t, body, legacy)
+				switch action {
+				case "停用":
+					confirmExitOwnership(t, a, a.PreviewExit("alpha", id, app.ExitStopHost, p.Antigravity), app.ExitStopHost)
+					assertExitPathMissing(t, entry)
+				case "解除":
+					confirmExitOwnership(t, a, a.PreviewExit("alpha", id, app.ExitRelease, ""), app.ExitRelease)
+					assertExitPathMissing(t, entry)
+				case "改档":
+					next := p.ManualOnly
+					if level == p.Indexed {
+						next = p.Direct
+					}
+					item := batch2Selection(t, a, id, p.CanonicalPath(filepath.Join(l.Home, "alpha")), p.Antigravity, next)
+					plan := planScopedIndex(t, a, []p.Selection{item}, 1)
+					if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+						t.Fatal(err)
+					}
+					exposureClaim(t, a, item, next)
+					if got := strings.Count(string(readFile(t, body)), "disable-model-invocation: true"); (next == p.Direct && got != 0) ||
+						(next != p.Direct && got != 1) {
+						t.Fatalf("旧入口改档后应采用当前生成规则：%s", readFile(t, body))
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestExitEntryOwnershipBatchKeepsReadOnlyTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录写入权限限制")
+	}
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "antigravity")
+	levels := map[p.Host]p.ExposureLevel{p.Antigravity: p.Indexed}
+	_, alpha, ao := batch1InstallPersonal(t, l, "alpha", levels)
+	a, beta, bo := batch1InstallPersonal(t, l, "beta", levels)
+	items := []p.Selection{
+		batch2Selection(t, a, alpha.ID, ao.Path, p.Antigravity, p.Disabled),
+		batch2Selection(t, a, beta.ID, bo.Path, p.Antigravity, p.Disabled),
+	}
+	plan := planScopedIndex(t, a, items, 2)
+	root := filepath.Join(l.Home, ".gemini", "config", "skills")
+	alphaDir, betaDir := filepath.Join(root, "alpha"), filepath.Join(root, "beta")
+	before := snapshotStopFiles(t, filepath.Join(alphaDir, "SKILL.md"), filepath.Join(alphaDir, "agents", "openai.yaml"),
+		filepath.Join(alphaDir, ".kitmesh-managed.json"), filepath.Join(betaDir, "SKILL.md"), filepath.Join(l.Home, ".gemini", "GEMINI.md"),
+		filepath.Join(root, "kitmesh-skill-index", "catalog.tsv"), filepath.Join(support(l), "registry.json"))
+	chmodPath(t, alphaDir, 0500)
+	t.Cleanup(func() { _ = os.Chmod(alphaDir, 0755) })
+	err := a.ConfirmExposurePlan(plan.ID)
+	if err == nil || !strings.Contains(err.Error(), alphaDir) || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("批量停用应列出被阻断的目录：%v", err)
+	}
+	assertStopFiles(t, before)
+	exposureClaim(t, a, items[0], p.Indexed)
+	exposureClaim(t, a, items[1], p.Indexed)
+	if !strings.Contains(err.Error(), betaDir+"　待撤索引行、指引或入口已变化") {
+		t.Fatalf("批尾原定撤独占指引，应在仍有消费者时拒绝执行：%v", err)
+	}
+}
+
+func TestExitEntryOwnershipReconcilePreflightsResidualEntry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录写入权限限制")
+	}
+	l, a, sk, original, table := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+	t.Setenv("HOME", l.Home)
+	entry := filepath.Join(l.Home, ".codex", "skills", "one")
+	saved := filepath.Join(l.Home, "移出的入口")
+	oldTable := readFile(t, table)
+	if err := os.Rename(entry, saved); err != nil {
+		t.Fatal(err)
+	}
+	confirmExitOwnership(t, a, a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex), app.ExitStopHost)
+	if err := os.Rename(saved, entry); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, table, string(oldTable))
+	a.Rescan()
+	item := batch2Selection(t, a, sk.ID, original.Path, p.Codex, p.Disabled)
+	records := a.Model().Records
+	projector := projection.New(l, "")
+	impact, err := projector.PreviewExposure(p.SelectionSet{Operation: p.PersonalLevel, Items: []p.Selection{item}}, a.Model().Catalog, records)
+	if err != nil || len(impact.Targets) != 1 {
+		t.Fatalf("已停用槽的残留入口未披露：%+v %v", impact, err)
+	}
+	before := snapshotStopFiles(t, table, filepath.Join(entry, "SKILL.md"), filepath.Join(entry, ".kitmesh-managed.json"),
+		filepath.Join(entry, "agents", "openai.yaml"), filepath.Join(support(l), "registry.json"))
+	chmodPath(t, entry, 0500)
+	t.Cleanup(func() { _ = os.Chmod(entry, 0755) })
+	results := projector.Reconcile(impact, records)
+	if len(results) != 1 || results[0].Entry != p.VerificationFailed || !slices.ContainsFunc(results[0].Issues, func(issue p.Issue) bool {
+		return issue.Path == entry && strings.Contains(issue.RawErr, "permission denied")
+	}) {
+		t.Errorf("调和未披露只读残留目录：%+v", results)
+	}
+	assertStopFiles(t, before)
+	chmodPath(t, entry, 0755)
+	results = projector.Reconcile(impact, records)
+	if len(results) != 1 || results[0].Entry != p.Verified {
+		t.Fatalf("恢复权限后未能调和残留入口：%+v", results)
+	}
+	assertExitPathMissing(t, entry)
 }

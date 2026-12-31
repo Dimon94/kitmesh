@@ -174,6 +174,25 @@ func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill
 	return t, patch, nil
 }
 
+func checkEntryRemovalAccess(t p.InstallTarget) error {
+	if len(t.Work.EntryFiles) == 0 {
+		return nil
+	}
+	if err := checkDirectoryWrite(t.Path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	agents := filepath.Join(t.Path, "agents")
+	if slices.Contains(t.Work.EntryFiles, agents) {
+		if err := checkDirectoryWrite(agents); err != nil {
+			return err
+		}
+	}
+	return checkDirectoryWrite(filepath.Dir(t.Path))
+}
+
 func exitAccessError(err error) error {
 	var disk *os.PathError
 	if !errors.As(err, &disk) || errors.Is(err, os.ErrNotExist) {

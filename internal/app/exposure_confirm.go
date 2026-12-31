@@ -1242,11 +1242,7 @@ func (a *App) RecheckExposure() {
 					prev.Err = scan.Blocked
 					current.ExposurePreview = &prev
 				} else if prev.Exit != nil {
-					host := p.Host("")
-					if prev.Exit.Action == ExitStopHost && len(prev.Exit.Hosts) != 0 {
-						host = prev.Exit.Hosts[0]
-					}
-					current.ExposurePreview = a.prepareExitConfirmation(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
+					current.ExposurePreview = a.recheckExitConfirmation(prev.Origin, prev.Exit, scan)
 				} else {
 					current.ExposurePreview = nil
 					publishCheck()
@@ -1261,6 +1257,8 @@ func (a *App) RecheckExposure() {
 					}
 					return
 				}
+			} else if latest != nil && latest.Exit != nil && latest.Exit.entryAccessDenied && scan.Blocked == nil {
+				current.ExposurePreview = a.recheckExitConfirmation(latest.Origin, &latest.Exit.Disclosure, scan)
 			}
 			current.ExposureReport = latest
 			publishCheck()

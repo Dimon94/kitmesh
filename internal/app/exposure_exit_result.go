@@ -16,7 +16,7 @@ import (
 func (a *App) withdrawExit(plan *ExposureConfirm) *ExposureOutcomeReport {
 	scope := plan.exits[0]
 	w := a.projector().WithdrawReviewed(scope, plan.Exit.RecordOnly)
-	exit := &ExitReport{Disclosure: *plan.Exit, Stage: ExitWithdraw, Items: slices.Clone(plan.Exit.Items), managed: plan.exitManaged}
+	exit := &ExitReport{Disclosure: *plan.Exit, Stage: ExitWithdraw, Items: slices.Clone(plan.Exit.Items), managed: plan.exitManaged, entryAccessDenied: w.EntryAccessDenied}
 	report := &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Exit: exit}
 	a.recordExitWithdrawal(report, w)
 	if report.Err == nil {

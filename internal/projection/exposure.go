@@ -394,6 +394,18 @@ func planEntry(t p.InstallTarget, files entryFiles, entry p.Entry, changingLevel
 	if err != nil {
 		return plan, err
 	}
+	if owner.BodyHash != before.owner.BodyHash && changingLevel {
+		for _, candidate := range []p.InstallTarget{old, t} {
+			legacy, err := filesForFormat(candidate, entry, true)
+			if err != nil {
+				return plan, err
+			}
+			if owner.BodyHash == legacy.owner.BodyHash {
+				before = legacy
+				break
+			}
+		}
+	}
 	if owner.BodyHash != before.owner.BodyHash {
 		return plan, markerIssue("标记的正文摘要与受管旧档或新档均不符。",
 			"标记的正文摘要与原件不符。请核对原标记及正文后重新确认。")
@@ -434,6 +446,19 @@ func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 	recovery := entryRecovery(t.Path) + "移走后重新检查或重新预览，再确认。"
 	badDigest := "入口标记的正文摘要格式无法识别，整处保留。" + recovery
 	owner, err := readMarker(ownerPath)
+	if errors.Is(err, os.ErrNotExist) {
+		names, readErr := os.ReadDir(t.Path)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if len(names) == 0 {
+			files := []string{t.Path}
+			if apply {
+				return files, os.Remove(t.Path)
+			}
+			return files, nil
+		}
+	}
 	var wrongType markerBodyHashTypeError
 	if errors.As(err, &wrongType) {
 		return nil, blocked(ownerPath, badDigest)
@@ -625,6 +650,21 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 		hosts = append(hosts, approved.Scope.Host)
 	}
 	unstable := s.stable(committed)
+	if unstable == nil {
+		for _, target := range approved.Targets {
+			if target.Claim.Level != p.Disabled {
+				continue
+			}
+			if err := checkEntryRemovalAccess(target); err != nil {
+				for i, t := range approved.Targets {
+					r := readback(t)
+					fail(&r, &r.Entry, target.Path, err)
+					results[i] = r
+				}
+				return results
+			}
+		}
+	}
 	for i, t := range approved.Targets {
 		r := readback(t)
 		c, saved := claimFor(committed, t.Claim.ID, t.Claim.Host)
@@ -913,6 +953,10 @@ func (s *Projection) withdraw(approved p.ExitScope, reviewed, recordOnly bool, b
 		if err == nil && (t.Path != now.Path || t.Work.ExitDigest != "" &&
 			(t.Work.ExitDigest != now.Work.ExitDigest || !slices.Equal(t.Work.EntryFiles, now.Work.EntryFiles))) {
 			err = blocked(t.Path, "待撤索引行、指引或入口已变化。请重新预览后确认。")
+		}
+		if err == nil {
+			err = checkEntryRemovalAccess(now)
+			w.EntryAccessDenied = w.EntryAccessDenied || errors.Is(err, os.ErrPermission)
 		}
 		if err == nil && batch != nil {
 			err = batch.trackPatch(now, patch, written)

@@ -18,3 +18,10 @@ func searchExecutable(info os.FileInfo, path string) bool {
 func singleLink(_ *os.File, info os.FileInfo) bool {
 	return info.Sys().(*syscall.Stat_t).Nlink == 1
 }
+
+func checkDirectoryWrite(path string) error {
+	if err := unix.Faccessat(unix.AT_FDCWD, path, unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+		return &os.PathError{Op: "access", Path: path, Err: err}
+	}
+	return nil
+}

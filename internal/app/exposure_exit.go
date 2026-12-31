@@ -84,7 +84,6 @@ type ExitReport struct {
 	MayRecreate                    bool
 	RemovalAuthorizationMayPersist bool
 	managed                        p.ManagedSkill
-	entryAccessDenied              bool
 }
 
 // PreviewExit 与改档共用确认槽。只有单停需要传入宿主。
@@ -109,14 +108,6 @@ func (a *App) prepareExitConfirmation(origin string, id p.SkillID, action ExitAc
 		confirm.ID = a.nextPreview
 	}
 	return confirm
-}
-
-func (a *App) recheckExitConfirmation(origin string, d *ExitDisclosure, scan Scan) *ExposureConfirm {
-	host := p.Host("")
-	if d.Action == ExitStopHost && len(d.Hosts) != 0 {
-		host = d.Hosts[0]
-	}
-	return a.prepareExitConfirmation(origin, d.ID, d.Action, host, scan)
 }
 
 func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.Host, scan Scan) *ExposureConfirm {

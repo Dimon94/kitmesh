@@ -334,21 +334,24 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 			if !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("中断后登记变化")
 			}
-			a.RecheckExposure()
-			if r := a.Model().ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 {
-				t.Fatalf("重查未只读刷新：%+v", r)
+			watched := snapshotStopFiles(t, reg, filepath.Join(old, "SKILL.md"))
+			if phase == app.ExitWithdraw {
+				for _, dir := range []string{codex, pi, ag} {
+					body := filepath.Join(dir, "SKILL.md")
+					watched[body] = readFile(t, body)
+				}
 			}
+			a.RecheckExposure()
+			m := a.Model()
+			if r := m.ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 || m.ExposurePreview != nil {
+				t.Fatalf("重查未只读刷新：%+v", m)
+			}
+			assertStopFiles(t, watched)
 			if err := a.ConfirmExposurePlan(c.ID); err != nil || !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("旧确认重放")
 			}
-			next := a.Model().ExposurePreview
-			if phase == app.ExitCommit {
-				if next != nil {
-					t.Fatalf("登记提交失败后的只读重查不应核发确认：%+v", next)
-				}
-				next = a.PreviewExit("alpha", sk.ID, app.ExitStopAll, "")
-			}
-			if next == nil || next.ID == 0 || next.ID == c.ID {
+			next := a.PreviewExit("alpha", sk.ID, app.ExitStopAll, "")
+			if next.ID == 0 || next.ID == c.ID {
 				t.Fatalf("未核发新选择：%+v", next)
 			}
 			if err := a.ConfirmExposurePlan(next.ID); err != nil || a.Model().ExposureReport.Exit.Stage != app.ExitComplete {

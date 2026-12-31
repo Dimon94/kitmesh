@@ -382,8 +382,8 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 			fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", time.Now().UTC().Format(time.RFC3339Nano)))
 		prior := a.Model().Load
 		a.RecheckExposure()
-		if !a.Model().ExposureReport.Rechecked || a.Model().Load != prior {
-			t.Fatal("重新检查结果应先于后台会话统计发布")
+		if m := a.Model(); !m.ExposureReport.Rechecked || m.Load != prior || m.ExposurePreview != nil {
+			t.Fatal("重新检查应先发布只读结果，再发布后台会话统计")
 		}
 		publish()
 		report := openedLoad(t, a)
@@ -408,7 +408,6 @@ func TestRecheckExposureRetriesReadOnlyEntryWithoutRewritingHistory(t *testing.T
 	_, other, otherOrig := batch1InstallPersonal(t, l, "other", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
 	a := app.Open(l)
 	historyPath := usageHistoryPath(l)
-	old := readFile(t, historyPath)
 	history := loadreport.NewHistory(l)
 	oldRows := readUsageHistory(t, history)
 	first := a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex)
@@ -431,10 +430,13 @@ func TestRecheckExposureRetriesReadOnlyEntryWithoutRewritingHistory(t *testing.T
 	}
 
 	a.RecheckExposure()
-	assertStopFiles(t, map[string][]byte{historyPath: old})
-	next := a.Model().ExposurePreview
-	if next == nil || next.ID == first.ID {
-		t.Fatalf("未发出新的停用确认：%+v", next)
+	if m := a.Model(); m.ExposurePreview != nil || !m.ExposureReport.Rechecked {
+		t.Fatalf("失败后重查应只刷新报告：%+v", m.ExposurePreview)
+	}
+	assertStopFiles(t, before)
+	next := a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex)
+	if next.ID == first.ID {
+		t.Fatal("重新选择应使用新确认")
 	}
 	confirmExitOwnership(t, a, next, app.ExitStopHost)
 	assertExitPathMissing(t, entry)

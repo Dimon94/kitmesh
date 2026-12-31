@@ -642,9 +642,13 @@ func TestExitEntryOwnershipPreflightsRemovalPermissions(t *testing.T) {
 				assertStopFiles(t, before)
 				chmodPath(t, blocked, 0755)
 				a.RecheckExposure()
-				next := a.Model().ExposurePreview
-				if next == nil || next.ID == first.ID {
-					t.Fatalf("重查未发新确认：%+v", next)
+				if m := a.Model(); m.ExposurePreview != nil || !m.ExposureReport.Rechecked {
+					t.Fatalf("失败后重查应只刷新报告：%+v", m.ExposurePreview)
+				}
+				assertStopFiles(t, before)
+				next := a.PreviewExit("alpha", id, action, host)
+				if next.ID == first.ID {
+					t.Fatal("重新选择应使用新确认")
 				}
 				confirmExitOwnership(t, a, next, action)
 				assertExitPathMissing(t, entry)
@@ -790,9 +794,12 @@ func TestExitEntryOwnershipBatchKeepsReadOnlyTarget(t *testing.T) {
 	plan := planScopedIndex(t, a, items, 2)
 	root := filepath.Join(l.Home, ".gemini", "config", "skills")
 	alphaDir, betaDir := filepath.Join(root, "alpha"), filepath.Join(root, "beta")
-	before := snapshotStopFiles(t, filepath.Join(alphaDir, "SKILL.md"), filepath.Join(alphaDir, "agents", "openai.yaml"),
-		filepath.Join(alphaDir, ".kitmesh-managed.json"), filepath.Join(betaDir, "SKILL.md"), filepath.Join(l.Home, ".gemini", "GEMINI.md"),
-		filepath.Join(root, "kitmesh-skill-index", "catalog.tsv"), filepath.Join(support(l), "registry.json"))
+	index := filepath.Join(root, "kitmesh-skill-index")
+	before := snapshotStopFiles(t,
+		filepath.Join(alphaDir, "SKILL.md"), filepath.Join(alphaDir, "agents", "openai.yaml"), filepath.Join(alphaDir, ".kitmesh-managed.json"),
+		filepath.Join(betaDir, "SKILL.md"), filepath.Join(betaDir, "agents", "openai.yaml"), filepath.Join(betaDir, ".kitmesh-managed.json"),
+		filepath.Join(index, "SKILL.md"), filepath.Join(index, "catalog.tsv"), filepath.Join(index, ".kitmesh-managed.json"),
+		filepath.Join(l.Home, ".gemini", "GEMINI.md"), filepath.Join(support(l), "registry.json"))
 	chmodPath(t, alphaDir, 0500)
 	t.Cleanup(func() { _ = os.Chmod(alphaDir, 0755) })
 	err := a.ConfirmExposurePlan(plan.ID)
@@ -802,7 +809,7 @@ func TestExitEntryOwnershipBatchKeepsReadOnlyTarget(t *testing.T) {
 	assertStopFiles(t, before)
 	exposureClaim(t, a, items[0], p.Indexed)
 	exposureClaim(t, a, items[1], p.Indexed)
-	if !strings.Contains(err.Error(), betaDir+"　待撤索引行、指引或入口已变化") {
+	if !strings.Contains(err.Error(), betaDir+"　待撤内容与确认时不同：同批其他技能未停用，或磁盘内容已变化。请重新预览后确认。") {
 		t.Fatalf("批尾原定撤独占指引，应在仍有消费者时拒绝执行：%v", err)
 	}
 }

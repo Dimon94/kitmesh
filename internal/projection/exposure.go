@@ -952,11 +952,14 @@ func (s *Projection) withdraw(approved p.ExitScope, reviewed, recordOnly bool, b
 		}
 		if err == nil && (t.Path != now.Path || t.Work.ExitDigest != "" &&
 			(t.Work.ExitDigest != now.Work.ExitDigest || !slices.Equal(t.Work.EntryFiles, now.Work.EntryFiles))) {
-			err = blocked(t.Path, "待撤索引行、指引或入口已变化。请重新预览后确认。")
+			reason := "待撤索引行、指引或入口已变化。请重新预览后确认。"
+			if batch != nil {
+				reason = "待撤内容与确认时不同：同批其他技能未停用，或磁盘内容已变化。请重新预览后确认。"
+			}
+			err = blocked(t.Path, reason)
 		}
 		if err == nil {
 			err = checkEntryRemovalAccess(now)
-			w.EntryAccessDenied = w.EntryAccessDenied || errors.Is(err, os.ErrPermission)
 		}
 		if err == nil && batch != nil {
 			err = batch.trackPatch(now, patch, written)

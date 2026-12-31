@@ -145,7 +145,6 @@ func (s ExitScope) Entries(roots PersonalRoots, slug string) []WithdrawalEntry {
 
 // 只有逐槽核实且 Failed 与 NotRun 都为空，撤回才算完成。
 type Withdrawal struct {
-	EntryAccessDenied           bool
 	Verified                    []WithdrawalEntry
 	Removed, Preserved, Missing []string
 	Failed                      []Issue

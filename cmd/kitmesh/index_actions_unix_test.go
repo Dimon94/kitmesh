@@ -549,31 +549,36 @@ func TestFailureCardDedupExternalModifiedPath(t *testing.T) {
 
 func TestFailureCardDedupPreservesPrefixOfOtherPaths(t *testing.T) {
 	path := "/tmp/项目"
-	reason := "请先移走 /tmp/项目-旧 中的文件。"
-	card := failureCardData{
-		statusLabel: "写入失败",
-		subject:     "alpha · Codex",
-		reason:      reason,
-		paths:       []string{path},
-		copyKey:     "copy-prefix-safe",
-	}
-	view := ui.NewTester(func() {
-		setTheme()
-		renderFailureCard(card)
-	}, 640, 260)
-	defer view.Close()
-
-	joined := strings.Join(view.Texts(), "\n")
-	if !strings.Contains(joined, reason) {
-		t.Fatalf("原因中其他路径前缀被误删：%s", joined)
-	}
-	if err := view.Click("复制详情"); err != nil {
-		t.Fatal(err)
-	}
-	view.Frame()
-	clip := view.Clipboard()
-	if !strings.Contains(clip, reason) {
-		t.Fatalf("复制详情中其他路径前缀被误删：%s", clip)
+	for _, reason := range []string{
+		"请先移走 /tmp/项目-旧 中的文件。",
+		"请先移走「/tmp/项目 旧」中的文件。",
+	} {
+		card := failureCardData{
+			statusLabel: "写入失败",
+			subject:     "alpha · Codex",
+			reason:      reason,
+			paths:       []string{path},
+			copyKey:     "copy-prefix-safe",
+		}
+		view := ui.NewTester(func() {
+			setTheme()
+			renderFailureCard(card)
+		}, 640, 260)
+		joined := strings.Join(view.Texts(), "\n")
+		if !strings.Contains(joined, reason) {
+			view.Close()
+			t.Fatalf("原因中其他路径前缀被误删：%s", joined)
+		}
+		if err := view.Click("复制详情"); err != nil {
+			view.Close()
+			t.Fatal(err)
+		}
+		view.Frame()
+		clip := view.Clipboard()
+		view.Close()
+		if !strings.Contains(clip, reason) {
+			t.Fatalf("复制详情中其他路径前缀被误删：%s", clip)
+		}
 	}
 }
 

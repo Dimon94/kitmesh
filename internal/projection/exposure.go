@@ -650,21 +650,6 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 		hosts = append(hosts, approved.Scope.Host)
 	}
 	unstable := s.stable(committed)
-	if unstable == nil {
-		for _, target := range approved.Targets {
-			if target.Claim.Level != p.Disabled {
-				continue
-			}
-			if err := checkEntryRemovalAccess(target); err != nil {
-				for i, t := range approved.Targets {
-					r := readback(t)
-					fail(&r, &r.Entry, target.Path, err)
-					results[i] = r
-				}
-				return results
-			}
-		}
-	}
 	for i, t := range approved.Targets {
 		r := readback(t)
 		c, saved := claimFor(committed, t.Claim.ID, t.Claim.Host)

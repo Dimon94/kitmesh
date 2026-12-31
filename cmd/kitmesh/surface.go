@@ -233,6 +233,17 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 	if d.Status == readmodel.SurfaceUnverified && len(d.Conflicts) > 0 {
 		hint += "检测到同名入口，请在技术详情中核对。"
 	}
+	stopped := false
+	if u := d.Host.ProjectUse; u != nil && (u.Expected() == p.Disabled || u.Level == p.Disabled) {
+		stopped = true
+		title, note, state, mark := projectStopSummary(*u, host)
+		// 受限、同名和未核实的说明接在停用后面；只是找到入口时由停用说明取代。
+		if d.Status != readmodel.SurfacePresent || d.Blocked != nil {
+			note += hint
+			state += "；" + status
+		}
+		headline, hint, status, icon = title, note, state, mark
+	}
 	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text(icon).Style(s.AlignSelf(s.Start), s.Width(20), s.Height(20), s.TextAlign(s.Center), s.Background(s.Palette.TextMuted), s.TextColor(s.Palette.Background), s.Radius(10), s.FontSize(15))
@@ -241,7 +252,7 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 				ui.Text(hint).Style(s.FontSize(10)).Selectable()
 			})
 		})
-		if d.Status == readmodel.SurfaceDisabled && d.Command == "" {
+		if stopped || d.Status == readmodel.SurfaceDisabled && d.Command == "" {
 			return
 		}
 		ui.Row().Style(line, s.Padding(7, 12), s.Height(52), s.Background(inset()), s.Radius(8)).Children(func() {
@@ -282,6 +293,9 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 		for _, issue := range disabledPlaces(d, host) {
 			add(issue)
 		}
+	}
+	if stopped && d.Host.ProjectUse.Level == p.Unselected {
+		add(d.Host.ProjectUse.Gap)
 	}
 	for _, issue := range d.Unread {
 		add(issue)
@@ -328,6 +342,19 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			projectConfigText(readmodel.ProjectUse{}, "实际配置：未知（所选目标缺少配置证据）")
 		}
 	})
+}
+
+// projectStopSummary 按登记和实际档位写项目停用。两者不一致时不断言已停用。
+func projectStopSummary(u readmodel.ProjectUse, host string) (headline, hint, status, icon string) {
+	switch {
+	case u.Expected() != p.Disabled:
+		return "实际配置已停用，" + host + " 当前不会加载", "登记与实际配置不一致。请回主列表重新选择用法。", "登记与实际配置不一致", "!"
+	case u.Level == p.Unselected:
+		return "无法确认是否已在 " + host + " 停用", "登记为停用，但读不到实际配置。请先按下方提示处理，再点「重查」。", "未知（读不到实际配置）", "?"
+	case u.Level != p.Disabled:
+		return "登记为停用，但 " + host + " 仍可能读取", "登记与实际配置不一致。请回主列表重新选择用法。", "登记与实际配置不一致", "!"
+	}
+	return "已在 " + host + " 停用", "项目文件仍保留，需要时可回主列表重新启用。", "已停用", "−"
 }
 
 // disabledSummary 写停用后的摘要。标题只写最要紧的一项，说明和状态列全。

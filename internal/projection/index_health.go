@@ -83,6 +83,9 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	if err != nil {
 		return failed(s.locations.Home, err)
 	}
+	if file, _ := dataFiles(string(cmp.Or(selected, p.StaticIndex))); file != "" {
+		h.TablePath = filepath.Join(t.IndexPath, file)
+	}
 	want := indexed(records, host)
 	exists, err := directory(t.IndexPath)
 	if err != nil {
@@ -94,13 +97,15 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 			if selected == p.CLIIndex {
 				h.Command = p.Unchecked
 			}
+			h.TablePath = ""
 			h.State, h.Rows, h.FirstTurn, h.OnDemand = p.IndexNotGenerated, p.Count{Known: true}, p.Count{Known: true}, p.Count{Known: true}
 			return h
 		}
 		h.State = p.IndexUnavailable
 		return failed(t.IndexPath, blocked(t.IndexPath, "已有按需技能，但索引目录缺失。请修复索引。"))
 	}
-	if _, ownErr := s.checkOwned(t, true); ownErr != nil {
+	_, ownErr := s.checkOwned(t, true)
+	if ownErr != nil {
 		h.Protected = true
 	}
 	ownerFile := filepath.Join(t.IndexPath, markerName)
@@ -180,6 +185,9 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	}
 	if !missing {
 		h.OnDemand = p.Count{Value: (utf8.RuneCount(body) + readCount + 3) / 4, Known: true}
+	}
+	if ownErr != nil && len(h.Issues) == 0 {
+		h.Issues = append(h.Issues, issue(t.IndexPath, ownErr))
 	}
 	switch {
 	case len(h.Issues) != 0:

@@ -110,12 +110,38 @@ func TestInspectIndexProtectedMatchesCheckOwned(t *testing.T) {
 		l := testkit.New(t)
 		f := newFixture(t, l, "", "codex")
 		f.installIndexed(map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}, "alpha")
-		table := filepath.Join(l.Home, ".codex", "skills", "kitmesh-skill-index", "catalog.tsv")
-		testkit.Write(t, table, read(t, table)+"rogue\tunknown\t/tmp/foreign/rogue/SKILL.md\n")
+		index := filepath.Join(l.Home, ".codex", "skills", "kitmesh-skill-index")
+		table := filepath.Join(index, "catalog.tsv")
 
+		// 静态索引目录中 search 被普通文件占用 -> Protected=true, State=failed, Issues 非空, TablePath 非空
+		searchFile := filepath.Join(index, "search")
+		testkit.Write(t, searchFile, "foreign")
+		if h := f.projector.InspectIndex(p.Codex, p.StaticIndex); !h.Protected || h.State != p.IndexFailed || len(h.Issues) == 0 || h.TablePath != table {
+			t.Fatalf("静态索引 search 被普通文件占用应标 Protected+Failed 且保留原因：%+v", h)
+		}
+		remove(t, searchFile)
+
+		// 静态表未知行 -> Protected=true 且带 TablePath
+		testkit.Write(t, table, read(t, table)+"rogue\tunknown\t/tmp/foreign/rogue/SKILL.md\n")
 		h := f.projector.InspectIndex(p.Codex, p.StaticIndex)
 		if !h.Protected || h.TablePath != table || h.State != p.IndexFailed {
 			t.Fatalf("静态表含未知行应标 Protected 且带 TablePath：%+v", h)
+		}
+
+		// 归属标记不符 -> Protected=true 且保留预期 TablePath
+		marker := filepath.Join(index, ".kitmesh-managed.json")
+		testkit.Write(t, marker, `{"schemaVersion":1,"kind":"other"}`)
+		if h := f.projector.InspectIndex(p.Codex, p.StaticIndex); !h.Protected || h.TablePath != table {
+			t.Fatalf("归属标记异常应标 Protected 且带 TablePath：%+v", h)
+		}
+
+		// 整个索引目录被普通文件占用 -> Protected=true 且保留预期 TablePath
+		if err := os.RemoveAll(index); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, index, "foreign-dir-file")
+		if h := f.projector.InspectIndex(p.Codex, p.StaticIndex); !h.Protected || h.TablePath != table {
+			t.Fatalf("索引目录被普通文件占用应标 Protected 且带 TablePath：%+v", h)
 		}
 	})
 

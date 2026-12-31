@@ -32,7 +32,6 @@ func transition(effect m.Effect) s.Attr {
 			return s.Of(ui.Animate(tr), s.Enter(s.Opacity(0)))
 		}
 		tr.Pose = spec.TranslateX != 0 || spec.Scale != 1
-		tr.Position = effect == m.Row
 		if effect == m.Expand {
 			pose = s.Collapse(true)
 		}

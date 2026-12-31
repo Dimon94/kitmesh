@@ -994,14 +994,21 @@ func exposureDialog(a *app.App) editExposure {
 			if !inDialog(c) {
 				return
 			}
-			for _, line := range confirmErrLines(c) {
-				readable(line)
+			project := c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0
+			showErrors := func() {
+				for _, line := range confirmErrLines(c) {
+					readable(line)
+				}
+			}
+			if !project {
+				showErrors()
 			}
 			if c.Stale {
 				staleBanner(c)
 			}
-			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6)).Children(func() {
-				if c.Impact.Operation == p.ProjectLevel && len(c.Impact.Targets) > 0 {
+			ui.ScrollView().Style(s.MaxHeight(340), s.When(project, s.Height(340)), s.Gap(6)).Children(func() {
+				if project {
+					showErrors()
 					renderProjectExposure(a, c)
 				} else if len(c.Impact.Targets) > 0 {
 					renderExitGuidance(c.ExitGuidance)

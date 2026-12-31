@@ -538,6 +538,9 @@ func TestProjectDialogRead(t *testing.T) {
 	} {
 		t.Run(string(tc.host), func(t *testing.T) {
 			l := testkit.New(t)
+			if tc.host == p.Codex {
+				l.Home = filepath.Join(l.Home, strings.Repeat("long-home-", 16))
+			}
 			testkit.SourceHosts(t, l, string(tc.host))
 			root := filepath.Join(l.Home, "Atlas")
 			dir := filepath.Join(root, ".agents/skills/lint")
@@ -552,7 +555,7 @@ func TestProjectDialogRead(t *testing.T) {
 			defer a.TerminateInFlight()
 			(<-posts)()
 			a.SelectScope(app.Projects)
-			v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+			v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 594)
 			defer v.Close()
 			open := func() {
 				t.Helper()
@@ -588,23 +591,31 @@ func TestProjectDialogRead(t *testing.T) {
 						t.Fatal(action, v.Texts())
 					}
 				}
-				if err := os.Remove(config); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(config, 0755); err != nil {
-					t.Fatal(err)
-				}
-				open()
-				publish()
-				if b, ok := v.AccessNamed("确认更改"); !ok || !b.Disabled || !v.HasText("实际配置：未知（无法读取项目配置）") || !v.HasText("不是普通文件") {
-					t.Fatal(v.Texts())
-				}
-				clickAll(t, v, "取消")
-				if err := os.Remove(config); err != nil {
-					t.Fatal(err)
-				}
-				testkit.Write(t, config, tc.broken)
 			}
+			if err := os.Remove(config); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(config, 0755); err != nil {
+				t.Fatal(err)
+			}
+			open()
+			cancel := assertInViewport(t, v, "取消", 0, 594)
+			confirm := assertInViewport(t, v, "确认更改", 0, 594)
+			publish()
+			if b, ok := v.AccessNamed("确认更改"); !ok || !b.Disabled || !v.HasText("实际配置：未知（无法读取项目配置）") || !v.HasText("不是普通文件") {
+				t.Fatal(v.Texts())
+			}
+			after := assertInViewport(t, v, "确认更改", 0, 594)
+			if after.Bounds != confirm.Bounds {
+				t.Errorf("确认更改位置变化：%v → %v", confirm.Bounds, after.Bounds)
+			}
+			sameButton(t, v, cancel, "取消", false)
+			assertInViewport(t, v, a.Model().ExposurePreview.Err.Error(), 0, cancel.Bounds.Y)
+			clickAll(t, v, "取消")
+			if err := os.Remove(config); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, config, tc.broken)
 			open()
 			publish()
 			if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasText("实际配置：未知（项目配置不可解析）") {

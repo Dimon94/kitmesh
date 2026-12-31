@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1092,5 +1093,103 @@ func TestBatch3S9MultiReaderPerHostInspectNoGuessing(t *testing.T) {
 			t.Fatalf("点击 %q 期望范围 %+v，实际 %+v", tc.label, tc.scope, insp)
 		}
 		a.CloseInspection()
+	}
+}
+
+func TestExitEntryRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, reason, disabled, confirm, success string
+		open                                           []string
+	}{
+		{"缺摘要解除管理", ".kitmesh-managed.json", "入口标记缺少正文摘要，整处保留。", "确认解除（不可用）", "确认解除管理", "已解除 alpha 的管理", []string{"更多 alpha", "解除管理"}},
+		{"常驻入口含同内容策略停用", "agents/openai.yaml", "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件后重新检查。", "确认停用（不可用）", "确认停用", "已停用。", []string{"alpha · Codex"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			entry := filepath.Join(l.Home, ".codex/skills/alpha")
+			path := filepath.Join(entry, tc.file)
+			move := path
+			reason := tc.reason
+			if tc.file == ".kitmesh-managed.json" {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var marker map[string]any
+				if err := json.Unmarshal(data, &marker); err != nil {
+					t.Fatal(err)
+				}
+				delete(marker, "generatedBodySHA256")
+				data, err = json.Marshal(marker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testkit.Write(t, path, string(data))
+				move = entry
+				reason += "请把整个入口文件夹 " + entry + " 移到所有 AI 的技能目录之外，保留其中的文件。重新检查后再次确认。"
+			} else {
+				testkit.Write(t, path, "policy:\n  allow_implicit_invocation: false\n")
+			}
+			before := treeDigests(t, l.Home, l.ConfigDir)
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			clickAll(t, v, tc.open...)
+			if btn, ok := v.AccessNamed(tc.disabled); !ok || !btn.Disabled {
+				t.Fatalf("拒绝时必须禁用确认：%v", v.Texts())
+			}
+			card := strings.Join(v.Texts(), "\n")
+			for _, want := range []string{path, reason, "下一步", "处理上述原因后，点「重新检查」。"} {
+				if !strings.Contains(card, want) {
+					t.Errorf("卡片缺少 %q：%s", want, card)
+				}
+			}
+			if strings.Contains(card, "恢复目录读取权限") {
+				t.Error("误报目录权限问题")
+			}
+			assertSameDigests(t, "拒绝时原样保留", before, treeDigests(t, l.Home, l.ConfigDir))
+			moved := filepath.Join(l.Home, "移出")
+			if err := os.Rename(move, moved); err != nil {
+				t.Fatal(err)
+			}
+			saved := treeDigests(t, moved)
+			clickAll(t, v, "重新检查")
+			if btn, ok := v.AccessNamed(tc.confirm); !ok || btn.Disabled {
+				t.Fatalf("移走后应能确认：%v", v.Texts())
+			}
+			clickAll(t, v, tc.confirm)
+			if !v.HasText(tc.success) {
+				t.Fatalf("未显示成功：%v", v.Texts())
+			}
+			if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("入口未撤回：%v", err)
+			}
+			assertSameDigests(t, "移走的文件应原样保留", saved, treeDigests(t, moved))
+		})
+	}
+}
+
+func TestExitEntryPermissionDenied(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	path := filepath.Join(l.Home, ".codex/skills/alpha/.kitmesh-managed.json")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.ReadFile(path)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("未触发读取权限错误：%v", err)
+	}
+	state := newWindowState(a)
+	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+	defer v.Close()
+	clickAll(t, v, "alpha · Codex")
+	for _, want := range []string{path, err.Error(), "无法读取此位置。请恢复访问权限后重新选择。", "确认停用（不可用）"} {
+		if !v.HasText(want) {
+			t.Fatalf("权限卡片缺少 %q：%v", want, v.Texts())
+		}
 	}
 }

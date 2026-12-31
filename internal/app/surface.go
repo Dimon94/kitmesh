@@ -175,6 +175,12 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 				}
 			}
 			targets, issues := proj.ClaimTargets(m.Records)
+			for _, profile := range routes {
+				if withdrawn != nil && profile.Host == scope.Host {
+					// 停用时不做安装读回。所选宿主不可用由 Blocked 说明，不算位置读不到。
+					issues = slices.DeleteFunc(issues, func(i p.Issue) bool { return i.Path == profile.Root })
+				}
+			}
 			facts.Issues = append(facts.Issues, issues...)
 			for _, t := range targets {
 				// 停用没有应有入口，改由残留核对。

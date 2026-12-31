@@ -377,13 +377,17 @@ func disabledPlaces(d readmodel.SurfaceDetail, host string) []p.Issue {
 		out = append(out, p.Issue{Path: h.Entry, Reason: "KitMesh 的入口仍在这里。请移走这个目录，再点「重查」。"})
 	}
 	for _, row := range h.Rows {
-		out = append(out, p.Issue{Path: row.File, Reason: fmt.Sprintf("索引的第 %d 条记录仍指向 %s。请删除这条记录，再点「重查」。", row.Row, row.Path)})
+		out = append(out, p.Issue{Path: row.File, Reason: fmt.Sprintf("索引里仍有这条记录：第 %d 条，路径 %s。请删除这条记录，再点「重查」。", row.Row, row.Path)})
 	}
 	if h.Rule != "" {
 		out = append(out, p.Issue{Path: h.Rule, Reason: "KitMesh 的短指引仍在这里。请删除 KitMesh 标记及其中的指引，再点「重查」。"})
 	}
 	for _, e := range d.Readable {
 		reason := host + " 仍会读取这里。不需要时请移走这个入口，再点「重查」。"
+		others := slices.DeleteFunc(slices.Clone(e.Hosts), func(h p.Host) bool { return h == d.Host.Host })
+		if len(others) > 0 {
+			reason = host + " 仍会读取这里。" + hostNames(others) + " 也从这里读取，移走会影响它们。确认都不需要后再移走这个入口，然后点「重查」。"
+		}
 		if e.AsFound == string(d.Original) {
 			reason = "这里是技能原件，" + host + " 仍会读取这里。移走原件会影响其他 AI，请先确认不再需要。"
 		}

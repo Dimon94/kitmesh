@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -109,7 +110,7 @@ func disabledWindow(t *testing.T, host p.Host, levels map[p.Host]p.ExposureLevel
 	return w, l
 }
 
-// sameFiles 比对登记和相关文件的内容。链接比对目标，不可读目录比对权限。
+// sameFiles 比对登记和相关文件的内容。链接比对目标，不可读的目录和文件比对权限。
 func (w surfaceWindow) sameFiles(l p.Locations, label string, act func()) {
 	w.t.Helper()
 	shot := func() map[string]string {
@@ -130,7 +131,10 @@ func (w surfaceWindow) sameFiles(l p.Locations, label string, act func()) {
 					to, err = os.Readlink(path)
 					data = []byte(to)
 				} else if info.Mode().IsRegular() {
-					data, err = os.ReadFile(path)
+					// 测试故意设为不可读的文件只比对权限。
+					if data, err = os.ReadFile(path); errors.Is(err, fs.ErrPermission) {
+						err = nil
+					}
 				}
 				out[path] += string(data)
 				return err
@@ -204,7 +208,7 @@ func TestSurfaceDisabledResidue(t *testing.T) {
 		card  string
 	}{
 		{"入口", 0, p.Direct, ".codex/skills/alpha", ".codex/skills/alpha", "KitMesh 的入口仍在这里"},
-		{"索引行", 1, p.Indexed, ".claude/skills/" + index, ".claude/skills/" + index + "/catalog.tsv", "索引的第 1 条记录仍指向"},
+		{"索引行", 1, p.Indexed, ".claude/skills/" + index, ".claude/skills/" + index + "/catalog.tsv", "索引里仍有这条记录：第 1 条"},
 		{"指引", 3, p.Indexed, ".gemini/GEMINI.md", ".gemini/GEMINI.md", "KitMesh 的短指引仍在这里"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -399,4 +403,218 @@ func TestSurfaceDisabledCounterexamples(t *testing.T) {
 	w.view.Advance(time.Second)
 	w.recheck(l)
 	w.expect([]string{"在 Codex 中找到入口"}, []string{"停用", "检查受阻", "未核实。"})
+}
+
+// 移走入口前要知道还有谁在读。没有其他读者时不提影响。
+func TestSurfaceDisabledOtherReaders(t *testing.T) {
+	for _, tt := range []struct {
+		name, rel string
+		host      p.Host
+		others    bool
+	}{
+		{"共享目录", ".agents/skills/alpha", p.Codex, true},
+		{"Codex 专属目录", ".codex/skills/alpha", p.Codex, false},
+		{"Claude Code 专属目录", ".claude/skills/alpha", p.Claude, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, l := disabledWindow(t, tt.host, map[p.Host]p.ExposureLevel{tt.host: p.Direct}, func(l p.Locations) func() {
+				return func() {
+					path := filepath.Join(l.Home, tt.rel)
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(filepath.Join(l.Home, "alpha"), path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if !tt.others {
+				w.expect([]string{"仍会读取这里"}, []string{"也从这里读取", "移走会影响"})
+				return
+			}
+			// 期望名单取自该入口的实际读者。
+			var want []string
+			for _, e := range w.a.Model().Inspection.Detail.Entries {
+				if e.AsFound != filepath.Join(l.Home, tt.rel) {
+					continue
+				}
+				for _, h := range e.Hosts {
+					if h != tt.host {
+						want = append(want, hostNames([]p.Host{h}))
+					}
+				}
+			}
+			if len(want) == 0 {
+				t.Fatal("共享目录应有其他读者")
+			}
+			panel := w.expect([]string{"也从这里读取，移走会影响它们"}, nil)
+			_, rest, _ := strings.Cut(panel, "仍会读取这里。")
+			names, _, _ := strings.Cut(rest, "也从这里读取")
+			for _, name := range want {
+				if !strings.Contains(names, name) {
+					t.Errorf("缺少读者 %s：%q", name, names)
+				}
+			}
+			if strings.Contains(names, hostNames([]p.Host{tt.host})) {
+				t.Errorf("所选 AI 不应列为其他读者：%q", names)
+			}
+		})
+	}
+}
+
+// 写法不规范但指向本技能的索引行要列出；目标不存在的不算。
+func TestSurfaceDisabledIrregularRow(t *testing.T) {
+	for _, tt := range []struct {
+		name, target string
+		listed       bool
+	}{{"指向原件", "alpha", true}, {"目标不存在", ".codex/skills/alpha", false}, {"指向其他技能", "other", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var file, row string
+			w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}, func(l p.Locations) func() {
+				file = filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv")
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				head, _, _ := strings.Cut(string(data), "\n")
+				row = filepath.Join(l.Home, tt.target) + "/./SKILL.md"
+				testkit.Write(t, filepath.Join(l.Home, "other/SKILL.md"), "其他技能")
+				return func() { testkit.Write(t, file, head+"\nalpha\t示例\t"+row+"\n") }
+			})
+			if !tt.listed {
+				w.clean("Codex")
+				return
+			}
+			w.expect([]string{"已在 Codex 停用，但仍有残留", "索引里仍有这条记录", row}, append([]string{"仍会读取", "仍可读"}, disabledDenied...))
+			if w.count(file) != 1 {
+				t.Errorf("索引路径应出现一次\n%s", w.panel())
+			}
+			if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+				t.Fatal(err)
+			}
+			w.recheck(l)
+			w.clean("Codex")
+		})
+	}
+}
+
+// 标记损坏或读不到时归属不明，不能说已撤回。
+func TestSurfaceDisabledMarkerUnclear(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		spoil func(path string) error
+	}{
+		{"损坏", func(path string) error { return os.WriteFile(path, []byte("坏标记"), 0o644) }},
+		{"不可读", func(path string) error { return os.Chmod(path, 0) }},
+		// 标记本身有效，扫描不报问题，只有残留核对能发现。
+		{"归属不符", func(path string) error {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, bytes.Replace(data, []byte(`"repositoryRelativePath":"`), []byte(`"repositoryRelativePath":"other`), 1), 0o644)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var entry, marker string
+			w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct}, func(l p.Locations) func() {
+				entry = filepath.Join(l.Home, ".codex/skills/alpha")
+				marker = filepath.Join(entry, ".kitmesh-managed.json")
+				restore := keepCopy(t, entry)
+				return func() {
+					restore()
+					if err := tt.spoil(marker); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			w.expect([]string{"部分位置无法确认", marker, "再点「重查」"}, append([]string{"入口已撤回"}, disabledDenied...))
+			if err := os.RemoveAll(entry); err != nil {
+				t.Fatal(err)
+			}
+			w.recheck(l)
+			w.clean("Codex")
+		})
+	}
+}
+
+// 目录只是不可写时位置都读得到，只说明写入受限。
+func TestSurfaceDisabledReadOnlyRoot(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		residue bool
+		want    []string
+	}{
+		{"无残留", false, []string{"已在 Codex 停用", "已停用（入口已撤回），Codex 受限"}},
+		{"有残留", true, []string{"已在 Codex 停用，但仍有残留"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, _ := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct}, func(l p.Locations) func() {
+				root := filepath.Join(l.Home, ".codex/skills")
+				restore := keepCopy(t, filepath.Join(root, "alpha"))
+				return func() {
+					if tt.residue {
+						restore()
+					}
+					if err := os.MkdirAll(root, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(root, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
+				}
+			})
+			w.expect(append(tt.want, "此目录无法写入"), append([]string{"读不到", "无法读回", "无法确认"}, disabledDenied...))
+		})
+	}
+}
+
+// 使用检查列出不规范的行，不改变停用、解除和修复索引：仍整次拒绝，文件不变。
+func TestSurfaceDisabledIrregularRowKeepsExit(t *testing.T) {
+	exit := func(action app.ExitAction) func(t *testing.T, a *app.App) error {
+		return func(t *testing.T, a *app.App) error {
+			plan := a.PreviewExit("disabled-inspect", a.Model().Records.Managed[0].ID, action, p.Codex)
+			if plan.ID != 0 {
+				t.Errorf("不应签发确认 %+v", plan)
+			}
+			return plan.Err
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		stopped bool
+		act     func(t *testing.T, a *app.App) error
+	}{
+		{"停用", false, exit(app.ExitStopHost)},
+		{"解除", false, exit(app.ExitRelease)},
+		{"停用后解除", true, exit(app.ExitRelease)},
+		{"修复索引", false, func(_ *testing.T, a *app.App) error {
+			return a.ConfirmIndexAction(a.PreviewIndexRepair(p.Codex).ID)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+			file := filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			table := string(data)
+			if tt.stopped {
+				stopAlpha(t, a, p.Codex)
+				table, _, _ = strings.Cut(table, "\n")
+				table += "\n"
+			}
+			testkit.Write(t, file, table+"alpha\t示例\t"+l.Home+"/alpha/./SKILL.md\n")
+			a.Rescan()
+			surfaceWindow{t: t}.sameFiles(l, tt.name, func() {
+				if err := tt.act(t, a); err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "索引中有无效或重复的行") {
+					t.Errorf("应因 %s 拒绝：%v", file, err)
+				}
+			})
+		})
+	}
 }

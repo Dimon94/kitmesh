@@ -565,7 +565,7 @@ func TestProjectDialogRead(t *testing.T) {
 			open := func() {
 				t.Helper()
 				clickAll(t, v, "lint 档位 常驻自动", "停用")
-				if c := a.Model().ExposurePreview; c == nil || !c.Reading || c.ID != 0 || !v.HasText("正在读取") || v.HasText("实际配置") {
+				if c := a.Model().ExposurePreview; c == nil || !c.Reading || c.ID != 0 || !v.HasText("正在读取") || v.HasText("实际配置：") {
 					t.Fatal(v.Texts())
 				}
 			}
@@ -620,36 +620,66 @@ func TestProjectDialogRead(t *testing.T) {
 			if err := os.Remove(config); err != nil {
 				t.Fatal(err)
 			}
-			testkit.Write(t, config, tc.broken)
-			open()
-			publish()
 			gap := "项目配置不可解析"
 			if tc.broken == "" {
 				gap += "，文件为空"
 			}
-			if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasExactText("实际配置：未知（"+gap+"）") {
-				t.Error(v.Texts())
-			}
-			before := treeDigests(t, l.Home, l.ConfigDir)
-			clickAll(t, v, "确认更改")
-			publish()
-			assertSameDigests(t, "损坏配置拒写", before, treeDigests(t, l.Home, l.ConfigDir))
-			if !v.HasExactText("未完成") || !v.HasText("项目配置不可解析") || v.HasExactText("更改档位") {
-				t.Fatal(v.Texts())
-			}
-			if tc.host == p.Pi {
-				reason := "Pi " + gap + "。请修复或移走该文件后重试。"
+			for _, drift := range []bool{true, false} {
+				if drift {
+					testkit.Write(t, config, tc.fixed)
+				} else {
+					testkit.Write(t, config, tc.broken)
+				}
+				open()
+				publish()
+				if drift {
+					if !v.HasExactText("实际配置：常驻自动") {
+						t.Fatal(v.Texts())
+					}
+					testkit.Write(t, config, tc.broken)
+				} else if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasExactText("实际配置：未知（"+gap+"）") {
+					t.Fatal(v.Texts())
+				}
+				before := treeDigests(t, l.Home, l.ConfigDir)
+				clickAll(t, v, "确认更改")
+				publish()
+				assertSameDigests(t, "损坏配置拒写", before, treeDigests(t, l.Home, l.ConfigDir))
+				if !v.HasExactText("未完成") || !v.HasText("项目配置不可解析") || v.HasExactText("更改档位") {
+					t.Fatal(v.Texts())
+				}
+				if tc.host == p.Codex && !drift {
+					if v.HasExactText("原文") {
+						t.Error(v.Texts())
+					}
+					continue
+				}
+				reason := hostNames([]p.Host{tc.host}) + " " + gap + "。"
+				if !drift {
+					reason += "请修复或移走该文件后重试。"
+				}
 				text := strings.Join(v.Texts(), "\n")
-				if !v.HasExactText(reason) || strings.Count(text, reason) != 1 ||
-					!v.HasExactText("路径") || !v.HasExactText(config) || strings.Count(text, config) != 1 ||
-					!v.HasExactText("原文") || !v.HasExactText(tc.raw) || !v.HasExactText("使用位置") {
+				// Codex 的扫描提示还会单独列出读取失败的文件。
+				if strings.Count(text, reason) != 1 || !v.HasExactText("路径") || !v.HasExactText(config) ||
+					(tc.host == p.Pi && strings.Count(text, config) != 1) || !v.HasExactText("使用位置") {
 					t.Error(v.Texts())
 				}
 				clickAll(t, v, "复制详情")
 				detail := v.Clipboard()
-				if !strings.Contains(detail, "原文："+tc.raw) || !strings.Contains(detail, "路径："+config) || strings.Count(detail, config) != 1 || strings.Count(detail, reason) != 1 {
+				if drift && (!v.HasText("上次确认已失效，请重新选择。") || !strings.Contains(detail, "上次确认已失效，请重新选择。")) {
+					t.Error(v.Texts(), detail)
+				}
+				if !strings.Contains(detail, "路径："+config) || strings.Count(detail, config) != 1 || strings.Count(detail, reason) != 1 {
 					t.Error(detail)
 				}
+				if tc.raw == "" {
+					if v.HasExactText("原文") || strings.Contains(detail, "原文：") {
+						t.Error(detail)
+					}
+				} else if !v.HasExactText("原文") || !v.HasExactText(tc.raw) || strings.Count(text, tc.raw) != 1 || !strings.Contains(detail, "原文："+tc.raw) || strings.Count(detail, tc.raw) != 1 {
+					t.Error(text, detail)
+				}
+			}
+			if tc.host == p.Pi {
 				clickAll(t, v, "使用位置　lint · Pi")
 				publish()
 				clickAll(t, v, "查看技术详情")
@@ -814,5 +844,16 @@ func TestProjectDialogMixedFailure(t *testing.T) {
 	change()
 	if v.HasText("未完成") || v.HasText(pi) || v.HasText(codex) || !v.HasText("上次操作 · lint · Codex 已改为常驻自动。") || !v.HasText("上次操作 · lint · Pi 已改为常驻自动。") {
 		t.Fatal(v.Texts())
+	}
+
+	// 预览之后才损坏时，未执行的 Codex 不应复用 Pi 的解析错误。
+	clickAll(t, v, "lint 档位 常驻自动", "停用")
+	testkit.Write(t, config, "!")
+	before = treeDigests(t, l.Home, l.ConfigDir)
+	clickAll(t, v, "确认更改")
+	assertSameDigests(t, "混选确认失效", before, treeDigests(t, l.Home, l.ConfigDir))
+	text = strings.Join(v.Texts(), "\n")
+	if strings.Count(text, "未完成") != 2 || strings.Count(text, "Pi 项目配置不可解析。") != 1 || strings.Count(text, "invalid character '!' looking for beginning of value") != 1 || !v.HasExactText("项目配置已变化，本次未执行。上次确认已失效，请重新选择。") {
+		t.Fatal(text)
 	}
 }

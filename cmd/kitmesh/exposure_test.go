@@ -451,7 +451,7 @@ func TestProjectExposureFeedback(t *testing.T) {
 		sameButton(t, view, b, step.after, false)
 		result := a.Model().Exposure
 		if i == 2 {
-			if view.HasExactText("更改档位") || !view.HasExactText("未完成") || !view.HasExactText("路径") || !view.HasExactText(filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")) || !view.HasExactText("原文") || !view.HasExactText("Pi 项目配置不可解析") {
+			if view.HasExactText("更改档位") || !view.HasExactText("未完成") || !view.HasExactText("路径") || !view.HasExactText(filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")) || !view.HasExactText("原文") || !view.HasExactText("unexpected end of JSON input") || !view.HasText("上次确认已失效，请重新选择。") {
 				t.Error(view.Texts())
 			}
 			if result.Err == nil || !strings.Contains(strings.Join(view.Texts(), " "), "Pi 项目配置不可解析") || !slices.Contains(view.Announcements(), "未能更改技能档位。"+result.Err.Error()) {

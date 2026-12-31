@@ -277,13 +277,6 @@ func failureCardFromOutcome(o app.ExposureTargetOutcome, copyKey string, inspect
 		addPath(o.MigrationPath)
 	}
 	for _, f := range extraOutcomeErrors(o) {
-		if o.ProjectConfigPath != "" {
-			if detail, ok := strings.CutPrefix(f.reason, o.ProjectConfigPath+"　"); ok {
-				if raw, reason, found := strings.Cut(detail, "。"); found {
-					f.path, f.rawErr, f.reason = o.ProjectConfigPath, raw, reason
-				}
-			}
-		}
 		addPath(f.path)
 		addReason(f.reason)
 		addRaw(f.rawErr)

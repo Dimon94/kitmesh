@@ -167,3 +167,78 @@ func TestProjectQueueCarriesVerifiedConfigWithoutRegistryWrite(t *testing.T) {
 		t.Fatalf("alpha 应恢复默认常驻：%+v", u)
 	}
 }
+
+func TestProjectQueueCarriesBothHostSnapshots(t *testing.T) {
+	for _, background := range []bool{false, true} {
+		mode := "Synchronous"
+		if background {
+			mode = "Background"
+		}
+		t.Run(mode, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "codex", "pi")
+			root := filepath.Join(l.Home, "Atlas")
+			dirs := []string{filepath.Join(root, ".agents/skills/alpha"), filepath.Join(root, ".agents/skills/beta")}
+			for _, dir := range dirs {
+				testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: "+filepath.Base(dir)+"\ndescription: 项目样本\n---\n")
+			}
+			a := Open(l)
+			if err := a.AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			posted := make(chan func(), 2)
+			release := func() {}
+			if background {
+				start := make(chan struct{})
+				a.exposureTail = &exposureBatch{done: start, records: a.Model().Records}
+				a.post = func(publish func()) { posted <- publish }
+				release = sync.OnceFunc(func() { close(start) })
+				defer a.TerminateInFlight()
+				defer release()
+			}
+			reportFor := func(dir string) {
+				t.Helper()
+				report := a.Model().ExposureReport
+				if report == nil || report.Origin != filepath.Base(dir) || report.Err != nil || len(report.Outcomes) != 2 {
+					t.Fatalf("%s 的两个宿主都应写入成功：%+v", dir, report)
+				}
+			}
+			for _, dir := range dirs {
+				loc := p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)}
+				a.PreviewExposurePlan(filepath.Base(dir), []p.Selection{
+					{Location: loc, Host: p.Codex, Level: p.Disabled},
+					{Location: loc, Host: p.Pi, Level: p.Disabled},
+				})
+				if background {
+					awaitProjectPost(t, posted)()
+				}
+				c := a.Model().ExposurePreview
+				if c == nil || c.ID == 0 {
+					t.Fatalf("缺少项目确认：%+v", c)
+				}
+				if err := a.ConfirmExposurePlan(c.ID); err != nil {
+					t.Fatal(err)
+				}
+				if !background {
+					reportFor(dir)
+				}
+			}
+			if background {
+				release()
+				for _, dir := range dirs {
+					awaitProjectPost(t, posted)()
+					reportFor(dir)
+				}
+			}
+			m := a.Model()
+			for _, dir := range dirs {
+				for _, host := range []p.Host{p.Pi, p.Codex} {
+					use, ok := m.ProjectUse(p.CanonicalPath(root), p.CanonicalPath(dir), host)
+					if !ok || use.Registered != p.Disabled || use.Level != p.Disabled {
+						t.Errorf("%s · %s 的配置和登记都应已停用：%+v", dir, host, use)
+					}
+				}
+			}
+		})
+	}
+}

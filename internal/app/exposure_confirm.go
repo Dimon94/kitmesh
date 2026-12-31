@@ -983,7 +983,8 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	// 区分已核实的队列自身变更（baseline）与外部修改（fresh.Records != baseline）。
 	recordsChanged := baseline.SchemaVersion != fresh.Records.SchemaVersion ||
 		!reflect.DeepEqual(baseline.ProjectClaims, fresh.Records.ProjectClaims)
-	driftTarget, configIssue, drift := a.projectPlanDrift(fresh, plan)
+	expectedCodex, expectedPi := projectConfigBaselines(plan, chain, piChain)
+	driftTarget, configIssue, drift := a.projectPlanDrift(fresh, plan, expectedCodex, expectedPi)
 	if recordsChanged || drift != nil {
 		var errs []error
 		if recordsChanged {
@@ -1006,7 +1007,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 				Unverified:        true,
 			}
 			if configIssue.Reason != "" {
-				if projectUseTarget(plan.Impact.Scope.Workspace, t) == driftTarget {
+				if t.Claim.Host == driftTarget.Host {
 					outcome.Readback = p.Readback{
 						Target: t, Entry: p.VerificationFailed, Index: p.NotApplicable, Rule: p.NotApplicable,
 						Issues: []p.Issue{configIssue},
@@ -1029,30 +1030,14 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	var appliedOutcomes []ExposureTargetOutcome
 	var transition *codexTransition
 	var piTrans *piTransition
-	hosts := slices.Sorted(maps.Keys(grouped))
-	// 先处理 Pi 预览已披露的解析失败，避免写入 Codex 后才报告。
-	piBlocksMixed := len(hosts) > 1 && slices.ContainsFunc(grouped[p.Pi], func(t p.InstallTarget) bool {
-		return plan.ProjectUses[projectUseTarget(plan.Impact.Scope.Workspace, t)].Malformed()
-	})
-	if piBlocksMixed {
-		slices.Reverse(hosts)
-	}
-	for _, h := range hosts {
+	for _, h := range slices.Sorted(maps.Keys(grouped)) {
 		sub := plan.Impact
 		sub.Scope.Host, sub.Targets = h, grouped[h]
 		var results []p.Readback
 		if h == p.Pi {
-			var expectedPi *projection.PiConfigSnapshot
 			var piSeq uint64
 			var wrapRename func(func() error) error
-			if plan.piConfig != nil {
-				cur := *plan.piConfig
-				for _, step := range piChain {
-					if step.seq > plan.piAfterSeq && cur.Equal(step.from) {
-						cur = step.to
-					}
-				}
-				expectedPi = &cur
+			if expectedPi != nil {
 				wrapRename = func(commit func() error) error {
 					a.piReplaceMu.Lock()
 					defer a.piReplaceMu.Unlock()
@@ -1088,20 +1073,6 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 						Unverified:        true,
 					})
 				}
-				if piBlocksMixed {
-					for _, t := range grouped[p.Codex] {
-						appliedOutcomes = append(appliedOutcomes, ExposureTargetOutcome{
-							Target:     t,
-							Workspace:  sub.Scope.Workspace,
-							Dir:        p.CanonicalPath(t.Path),
-							Name:       cmp.Or(skillNameForLocation(fresh.Catalog, p.SkillID{}, p.CanonicalPath(t.Path), sub.Scope.Workspace), plan.SkillName),
-							Host:       t.Claim.Host,
-							Level:      t.Claim.Level,
-							Err:        errors.New("Pi 项目配置不可解析，本次未执行 Codex。请修复 Pi 配置后重新选择。"),
-							Unverified: true,
-						})
-					}
-				}
 				report.Outcomes = appliedOutcomes
 				return report, nil, nil, nil
 			}
@@ -1109,17 +1080,9 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 				piTrans = &piTransition{seq: piSeq, from: *expectedPi, to: *writtenPi}
 			}
 		} else {
-			var expected *projection.CodexConfigSnapshot
 			var writeSeq uint64
 			var wrapRename func(func() error) error
-			if h == p.Codex && plan.codexConfig != nil {
-				cur := *plan.codexConfig
-				for _, step := range chain {
-					if step.seq > plan.codexAfterSeq && cur.Equal(step.from) {
-						cur = step.to
-					}
-				}
-				expected = &cur
+			if expectedCodex != nil {
 				wrapRename = func(commit func() error) error {
 					a.codexReplaceMu.Lock()
 					defer a.codexReplaceMu.Unlock()
@@ -1131,7 +1094,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 				}
 			}
 			var written *projection.CodexConfigSnapshot
-			results, written = projector.ApplyProjectChecked(sub, baseline, expected, wrapRename)
+			results, written = projector.ApplyProjectChecked(sub, baseline, expectedCodex, wrapRename)
 			if err := exposureErrors(results); err != nil {
 				report.Err = projectFailure(claims, err)
 				for i := range appliedOutcomes {
@@ -1158,8 +1121,8 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 				report.Outcomes = appliedOutcomes
 				return report, nil, nil, nil
 			}
-			if h == p.Codex && expected != nil && written != nil && writeSeq > 0 {
-				transition = &codexTransition{seq: writeSeq, from: *expected, to: *written}
+			if expectedCodex != nil && written != nil && writeSeq > 0 {
+				transition = &codexTransition{seq: writeSeq, from: *expectedCodex, to: *written}
 			}
 		}
 		for _, r := range results {

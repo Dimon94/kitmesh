@@ -660,7 +660,7 @@ func setEnabled(block []string, value string) []string {
 func (s *Projection) readCodex(t p.InstallTarget) p.Readback {
 	rb := p.Readback{Target: t, Index: p.NotApplicable, Rule: p.NotApplicable, Entry: p.VerificationFailed}
 	target := ProjectTarget{SurfaceScope: p.SurfaceScope{Host: p.Codex}, Dir: p.CanonicalPath(t.Path)}
-	config := s.codexProjectReader()(target, "")
+	config := s.codexProjectReader(nil)(target, "")
 	switch {
 	case config.Gap != (p.Issue{}):
 		rb.Issues = append(rb.Issues, config.Gap)

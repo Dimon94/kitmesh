@@ -110,6 +110,7 @@ func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
 						if outcome.Host == tc.host {
 							if len(issues) != 1 || issues[0].Path != config || issues[0].RawErr != tc.raw ||
 								!strings.HasPrefix(issues[0].Reason, hostName+" 项目配置不可解析") ||
+								!strings.Contains(issues[0].Reason, "请修复或移走该文件后重试") ||
 								tc.raw != "" && strings.Contains(issues[0].Reason, tc.raw) {
 								t.Errorf("%s 的路径、原因、解析器原文应分开：%+v", tc.host, issues)
 							}
@@ -235,7 +236,8 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					}
 					if !slices.ContainsFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool {
 						return o.Host == p.Pi && slices.ContainsFunc(o.Readback.Issues, func(i p.Issue) bool {
-							return i.Path == config && strings.Contains(i.Reason, "项目配置不可解析") && i.RawErr == tc.wantRaw
+							return i.Path == config && strings.Contains(i.Reason, "项目配置不可解析") &&
+								strings.Contains(i.Reason, "请修复或移走该文件后重试") && i.RawErr == tc.wantRaw
 						})
 					}) {
 						t.Fatalf("Pi 回执缺少配置路径、原因或解析器原文 %q：%+v", tc.wantRaw, report.Outcomes)

@@ -516,3 +516,53 @@ func TestUsageB5HistoryExitViewport(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageB5DirectoryDisclosure(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "codex", "claude")
+	root := filepath.Join(l.Home, ".codex", "skills")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0o755)
+	a := app.Open(l)
+	v := exposureView(a)
+	defer v.Close()
+	expanded := func() bool {
+		t.Helper()
+		for _, node := range v.AccessAll() {
+			if strings.HasPrefix(node.Name, "目录情况　") {
+				return node.Expanded
+			}
+		}
+		t.Fatal("未找到目录情况", v.Texts())
+		return false
+	}
+	issues := a.Model().Issues
+	if len(issues) != 1 || issues[0].Path != root || expanded() || !v.HasExactText("个人技能目录读取受限") ||
+		strings.Count(strings.Join(v.Texts(), " "), root+"　"+issues[0].Detail()) != 1 {
+		t.Fatal("只有权限问题时应收起目录详情，完整问题只显示一次", v.Texts())
+	}
+
+	other := filepath.Join(l.Home, ".claude", "skills")
+	testkit.Write(t, other, "普通文件")
+	a.Rescan()
+	v.Advance(time.Second)
+	issues = a.Model().Issues
+	if len(issues) != 2 || !v.HasExactText("个人技能目录读取受限") {
+		t.Fatal(issues, v.Texts())
+	}
+	for _, issue := range issues {
+		if issue.Path == other {
+			if !expanded() || !v.HasExactText(other+"　"+issue.Detail()) {
+				t.Fatal("非权限问题未自动展示", issue, v.Texts())
+			}
+			return
+		}
+	}
+	t.Fatal("未触发第二个根目录的问题", issues)
+}

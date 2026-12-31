@@ -36,7 +36,7 @@ func arrow(expanded bool) string {
 }
 
 func directories(m app.SkillReadModel) {
-	open := ui.NewSignal(len(m.Issues) > 0 && len(restrictedRoots(m)) == 0)
+	open := ui.NewSignal(len(m.Issues) > len(restrictedRoots(m)))
 	missing, available := 0, 0
 	for _, root := range m.Roots {
 		if root.Missing {

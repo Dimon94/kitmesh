@@ -123,24 +123,28 @@ func (f motionFrame) rect(t *testing.T, name string) ui.Rect {
 	return r
 }
 
-// confirmAndSample 点击确认后逐帧采样 400ms，覆盖 Row 的进入与退出时长。
+// confirmAndSample 点击确认后逐帧采样 400ms，覆盖 Row 的进入与退出时长。Click 已推进一帧，首个样本就是点击当帧。
 func confirmAndSample(t *testing.T, v *ui.Tester, label string) []motionFrame {
 	t.Helper()
 	if err := v.Click(label); err != nil {
 		t.Fatalf("点击 %q 失败：%v", label, err)
 	}
-	var frames []motionFrame
+	frames := []motionFrame{sampleFrame(v)}
 	for range 25 {
 		v.Frame()
-		f := motionFrame{rects: map[string]ui.Rect{}, img: v.Image()}
-		for _, n := range v.AccessAll() {
-			if n.Bounds.H > 0 {
-				f.rects[n.Name] = n.Bounds
-			}
-		}
-		frames = append(frames, f)
+		frames = append(frames, sampleFrame(v))
 	}
 	return frames
+}
+
+func sampleFrame(v *ui.Tester) motionFrame {
+	f := motionFrame{rects: map[string]ui.Rect{}, img: v.Image()}
+	for _, n := range v.AccessAll() {
+		if n.Bounds.H > 0 {
+			f.rects[n.Name] = n.Bounds
+		}
+	}
+	return f
 }
 
 func intersects(a, b ui.Rect) bool {

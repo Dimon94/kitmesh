@@ -99,7 +99,7 @@ func surfaceDialog(a *app.App) {
 							return
 						}
 					} else {
-						surfaceSummary(v.Detail, v.Report.Scope)
+						surfaceSummary(v.Detail, v.Report.Scope, slices.Contains(ui.Untrack(a.Model).InstalledHosts, v.Report.Scope.Host))
 					}
 					ui.Column().Style(card, s.Padding(11, 12)).Children(func() {
 						title := func() string {
@@ -150,7 +150,8 @@ func surfacePlaceholder() {
 	})
 }
 
-func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
+// listed 表示主列表已有该宿主。重查不更新主列表，未列出时须先重新扫描。
+func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool) {
 	host := hostNames([]p.Host{scope.Host})
 	area, scopeText := "个人范围", "个人（全部项目通用）"
 	if scope.Workspace != "" {
@@ -159,6 +160,9 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
 	}
 	headline := "尚未安装到 " + host
 	hint := "在" + area + "没有找到这个技能，可关闭弹窗回主列表开启该 AI"
+	if !listed {
+		hint = "在" + area + "没有找到这个技能。主列表还没有 " + host + "，请关闭弹窗，在菜单「KitMesh」选「重新扫描」，再回主列表开启该 AI"
+	}
 	status := "未安装（当前范围无入口）"
 	icon := "−"
 	switch d.Status {
@@ -187,6 +191,25 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
 			hint = "在" + area + "未找到该宿主的入口，请核对项目路径。"
 		}
 	}
+	// 宿主受限时原因直接列在摘要下方。没有入口按受限写，已有入口保留找到的事实。
+	if d.Blocked != nil {
+		switch d.Status {
+		case readmodel.SurfaceMissing:
+			headline = host + " 受限，暂时无法使用"
+			hint = "在" + area + "没有找到这个技能。请按下方提示处理后点「重查」。"
+			status = "受限（当前范围无入口）"
+			icon = "!"
+		case readmodel.SurfacePresent:
+			status = "已找到入口，" + host + " 受限"
+		case readmodel.SurfaceUnverified:
+			status += "，" + host + " 受限"
+			if slices.ContainsFunc(d.Entries, func(e p.Installation) bool { return slices.Contains(e.Hosts, scope.Host) }) {
+				status = "已找到入口（部分路径未核实），" + host + " 受限"
+			}
+		default:
+			status += "，" + host + " 受限"
+		}
+	}
 	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text(icon).Style(s.AlignSelf(s.Start), s.Width(20), s.Height(20), s.TextAlign(s.Center), s.Background(s.Palette.TextMuted), s.TextColor(s.Palette.Background), s.Radius(10), s.FontSize(15))
@@ -210,7 +233,13 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope) {
 			}
 		})
 	})
+	if b := d.Blocked; b != nil {
+		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text(b.Reason).Selectable(); surfacePath(b.Path) })
+	}
 	for _, path := range d.Gaps {
+		if b := d.Blocked; b != nil && b.Path == path {
+			continue
+		}
 		ui.Column().Style(card, s.Padding(12)).Children(func() { ui.Text("入口未核实。请检查目录和软链接后重查。"); surfacePath(path) })
 	}
 	usage := map[p.ExposureLevel]string{p.Unselected: "未设置（默认由宿主自动加载）", p.Direct: "常驻自动（每次对话自动加载）", p.Indexed: "按需搜索（AI 需要时自动查找）", p.ManualOnly: "仅手动（输入命令才触发）", p.Disabled: "已停用"}[d.Host.Expected]
@@ -249,7 +278,11 @@ func surfaceCopy(label, value string) {
 	pill(label, false).OnClick(func() { ctx.WriteClipboard(value); ctx.Announce("已复制") })
 }
 
+// 项目范围未检测到程序时没有路径，不渲染空行和复制动作。
 func surfacePath(path string) {
+	if path == "" {
+		return
+	}
 	ui.Row().Style(line).Children(func() {
 		ui.Text(path).Style(s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
 		surfaceCopy("复制路径", path)

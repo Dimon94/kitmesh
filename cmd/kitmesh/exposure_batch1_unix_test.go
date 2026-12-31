@@ -20,6 +20,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -413,7 +414,7 @@ func TestBatch1S11WindowCodexTwoLevelsAndConfigDrift(t *testing.T) {
 	clickAll(t, v, "停用")
 	driftedConfig := initialConfig + "\n[mcp_servers.external]\ncommand = \"ext-mcp\"\n"
 	testkit.Write(t, configPath, driftedConfig)
-	clickAll(t, v, "确认更改", "关闭")
+	clickAll(t, v, "确认更改")
 
 	if res := a.Model().Exposure; res == nil || res.Err == nil || strings.Count(res.Err.Error(), configPath) != 1 || strings.Contains(res.Err.Error(), "请重新应用") {
 		t.Fatalf("配置漂移后应仅报一次路径且无请重新应用：%+v", res)
@@ -461,4 +462,64 @@ func TestBatch1S11WindowCodexTwoLevelsAndConfigDrift(t *testing.T) {
 	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
 		t.Fatalf("恢复后未还原漂移后原配置：err=%v got=%q", err, string(got))
 	}
+}
+
+func TestExposureDialogRescan(t *testing.T) {
+	for _, name := range []string{"alpha", "lint"} {
+		t.Run(name, func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "pi")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+			if name == "lint" {
+				root := filepath.Join(l.Home, "project")
+				testkit.Write(t, filepath.Join(root, ".agents/skills/lint/SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+				if err := a.AddProject(root); err != nil {
+					t.Fatal(err)
+				}
+				a.SelectScope(app.Projects)
+			}
+			v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+			defer v.Close()
+			before := treeDigests(t, l.Home, l.ConfigDir)
+			clickAll(t, v, name+" 档位 常驻自动", "仅手动")
+			if !v.HasExactText("更改档位") || !v.HasExactText("确认更改") {
+				t.Fatal(v.Texts())
+			}
+			for _, item := range mygo.App.Menu().Items()[0].Submenu {
+				if item.Label == "重新扫描" {
+					item.Click(item, nil)
+					break
+				}
+			}
+			v.Frame()
+			assertSameDigests(t, name, before, treeDigests(t, l.Home, l.ConfigDir))
+			if a.Model().ExposurePreview != nil || v.HasExactText("更改档位") {
+				t.Fatal("重新扫描后弹窗未关闭", v.Texts())
+			}
+		})
+	}
+}
+
+func TestExposureDialogBusy(t *testing.T) {
+	l := testkit.New(t)
+	sourceHostsWithGitCmd(t, l, "codex")
+	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	posts := make(chan func(), 8)
+	a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+	defer a.TerminateInFlight()
+	(<-posts)()
+	v := exposureView(a)
+	defer v.Close()
+	clickAll(t, v, "alpha 档位 常驻自动", "仅手动")
+	preview := a.Model().ExposurePreview
+	a.ReviewUpdates(p.UpdateSelection{Roots: []p.CanonicalPath{p.CanonicalPath(filepath.Join(l.Home, "alpha"))}})
+	clickAll(t, v, "确认更改")
+	if preview == nil || a.Model().ExposurePreview != preview || !v.HasExactText("更改档位") || !v.HasText("当前无法更改档位。请等待扫描或检查结束后重试。") {
+		t.Fatal(v.Texts())
+	}
+	clickAll(t, v, "关闭")
+	if a.Model().ExposurePreview != nil || v.HasExactText("更改档位") {
+		t.Fatal(v.Texts())
+	}
+	(<-posts)()
 }

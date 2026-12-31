@@ -319,8 +319,8 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 		}
 	}
 	reasons = appendUniqueErrorEntries(reasons, c.Err, covered)
-	if len(reasons) == 0 {
-		reasons = append(reasons, "当前缺少可确认的退出凭据，已保留原有记录与入口。")
+	if len(reasons) == 0 && !c.Stale {
+		reasons = append(reasons, "无法确认要移除哪些入口。请点「重新检查」后再确认。")
 	}
 	return reasons
 }
@@ -372,6 +372,9 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				title = "无法解除 " + name + " 的管理"
 				disabledLabel = "确认解除（不可用）"
 			}
+			if c.Stale {
+				subtitle = "技能文件或管理记录已变化，上次确认已失效。"
+			}
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(title).Role(ui.RoleAlert).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(redFg))
@@ -385,9 +388,10 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 					exitFactRow(fmt.Sprintf("阻断原因 %d", i+1), reason, true, false)
 				}
 				exitFactRow("保留内容", "已保留原管理记录和完整索引表，未删除任何文件。", false, false)
-				exitFactRow("下一步", "处理上述阻断原因并恢复目录读取权限后，点「重新检查」。", false, false)
 				if c.Stale {
-					staleBanner(c)
+					exitFactRow("下一步", "请点「重新检查」，核对要移除的入口后再确认。", false, false)
+				} else {
+					exitFactRow("下一步", "处理上述阻断原因并恢复目录读取权限后，点「重新检查」。", false, false)
 				}
 			})
 			hairline()

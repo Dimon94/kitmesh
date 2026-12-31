@@ -966,8 +966,8 @@ func exposureDialog(a *app.App) editExposure {
 		return c != nil && c.Kind == app.ExposureChangeConfirm && c.Exit == nil && !isInlineSharedPreview(c) && !isBatchPreview(c)
 	}
 	ui.Watch(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c, _ *app.ExposureConfirm) {
-		// 提交失败时预览已清空，弹窗仍需展示错误。
-		if c != nil && !inDialog(c) {
+		// 扫描或提交结果会清空预览。未受理的提交仍有预览，错误留在弹窗内。
+		if !inDialog(c) {
 			open.Set(false)
 		}
 		if c == nil || !c.Stale {

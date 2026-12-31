@@ -52,7 +52,7 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 		case "single":
 			clickAll(t, v, "beta 档位 按需搜索", "常驻自动")
 			lockAndRestore()
-			clickAll(t, v, "确认更改", "关闭")
+			clickAll(t, v, "确认更改")
 		case "shared":
 			clickAll(t, v, "beta 档位 按需搜索", "常驻自动")
 			lockAndRestore()
@@ -126,7 +126,7 @@ func TestFollowup396Item1FailureDetailPunctuation(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
-		clickAll(t, v, "确认更改", "关闭")
+		clickAll(t, v, "确认更改")
 		_ = os.Chmod(indexDir, 0o755)
 
 		clickAll(t, v, "复制详情")

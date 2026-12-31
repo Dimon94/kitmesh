@@ -419,6 +419,9 @@ func TestProjectExposureFeedback(t *testing.T) {
 			testkit.Write(t, filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json"), "{")
 		}
 		enter("确认更改")
+		if view.HasExactText("更改档位") {
+			t.Fatal("后台提交后弹窗未关闭", view.Texts())
+		}
 		sameButton(t, view, b, b.Name, false)
 		view.Key(0, ui.KeyEnter)
 		view.Frame()
@@ -437,6 +440,9 @@ func TestProjectExposureFeedback(t *testing.T) {
 		sameButton(t, view, b, step.after, false)
 		result := a.Model().Exposure
 		if i == 2 {
+			if view.HasExactText("更改档位") || !view.HasExactText("未完成") || !view.HasExactText("路径") || !view.HasExactText(filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")) || !view.HasExactText("原文") || !view.HasExactText("Pi 项目配置不可解析") {
+				t.Error(view.Texts())
+			}
 			if result.Err == nil || !strings.Contains(strings.Join(view.Texts(), " "), "Pi 项目配置不可解析") || !slices.Contains(view.Announcements(), "未能更改技能档位。"+result.Err.Error()) {
 				t.Fatal(result, view.Texts())
 			}
@@ -592,12 +598,11 @@ func TestExposureResultInspectPersonalAndProject(t *testing.T) {
 			t.Fatal("只读检查改变了 Pi 项目配置", err)
 		}
 
-		// 失败分支：破坏 Pi 项目配置后改档失败，关闭确认错误弹窗后错误旁仍可使用只读“使用位置”。
+		// 失败分支：破坏 Pi 项目配置后改档失败，行内仍可使用只读“使用位置”。
 		testkit.Write(t, piConfig, "{")
 		click("lint 档位 各不相同")
 		click("仅手动")
 		click("确认更改")
-		click("关闭")
 		if !has("未完成") || !has("Pi 项目配置不可解析") {
 			t.Fatal("未显示项目改档失败", view.Texts())
 		}

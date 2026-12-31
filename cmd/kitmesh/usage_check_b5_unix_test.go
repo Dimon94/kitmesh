@@ -926,6 +926,10 @@ func TestUsageB5ExitRecheck(t *testing.T) {
 				if c := a.Model().ExposurePreview; c == nil || !c.Stale || c.ID != 0 {
 					t.Fatal(c, v.Texts())
 				}
+				texts := strings.Join(v.Texts(), "\n")
+				if strings.Contains(texts, "退出凭据") || strings.Count(texts, "已失效") != 1 || strings.Contains(texts, "已作废") || !strings.Contains(texts, "技能文件或管理记录已变化") || !strings.Contains(texts, "请点「重新检查」") {
+					t.Fatal(texts)
+				}
 				focused("关闭")
 				if b, ok := v.AccessNamed("重新检查"); !ok || b.Disabled {
 					t.Fatal(v.Texts())

@@ -134,7 +134,7 @@ func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
 	}
 }
 
-func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
+func TestProjectConfirmPreservesInvalidConfig(t *testing.T) {
 	const malformed = "{]"
 	const syntaxError = "invalid character ']' looking for beginning of object key string"
 	for _, mode := range []string{"Synchronous", "Background"} {
@@ -144,15 +144,18 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 				beforeScan string
 				afterScan  *string
 				mixed      bool
+				badHost    p.Host
 				wantRaw    string
 			}{
 				{name: "EmptyBeforeScan", wantRaw: "unexpected end of JSON input"},
+				{name: "EmptyMixedBeforeScan", mixed: true, wantRaw: "unexpected end of JSON input"},
 				{name: "EmptyAfterScan", beforeScan: "{}", afterScan: new(""), wantRaw: "unexpected end of JSON input"},
 				{name: "EmptyMixed", beforeScan: "{}", afterScan: new(""), mixed: true, wantRaw: "unexpected end of JSON input"},
 				{name: "Missing"},
 				{name: "Malformed", beforeScan: malformed, wantRaw: syntaxError},
 				{name: "MalformedMixedBeforeScan", beforeScan: malformed, mixed: true, wantRaw: syntaxError},
 				{name: "MalformedMixedAfterScan", beforeScan: "{}", afterScan: new(malformed), mixed: true, wantRaw: syntaxError},
+				{name: "CodexMalformedMixedBeforeScan", beforeScan: "[skills.\n", mixed: true, badHost: p.Codex},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					l := testkit.New(t)
@@ -160,12 +163,23 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					root := filepath.Join(l.Home, "Atlas")
 					dir := filepath.Join(root, ".agents/skills/beta")
 					config := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+					otherConfig := filepath.Join(l.Home, ".codex/config.toml")
+					host, other := p.Pi, p.Codex
+					hostName, otherName := "Pi", "Codex"
+					initialOther := "# 保留原配置\n"
+					if tc.badHost == p.Codex {
+						config, otherConfig = otherConfig, config
+						host, other = other, host
+						hostName, otherName = otherName, hostName
+						initialOther = "{}\n"
+					}
+					invalid := tc.wantRaw != "" || tc.badHost == p.Codex
 					testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("beta"))
-					if tc.wantRaw != "" {
+					if invalid {
 						testkit.Write(t, config, tc.beforeScan)
 					}
 					if tc.mixed {
-						testkit.Write(t, filepath.Join(l.Home, ".codex/config.toml"), "# 保留原配置\n")
+						testkit.Write(t, otherConfig, initialOther)
 					}
 					a := app.Open(l)
 					if err := a.AddProject(root); err != nil {
@@ -183,12 +197,12 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					}
 					items := []p.Selection{{
 						Location: p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)},
-						Host:     p.Pi, Level: p.Disabled,
+						Host:     host, Level: p.Disabled,
 					}}
 					if tc.mixed {
-						codex := items[0]
-						codex.Host = p.Codex
-						items = append(items, codex)
+						skipped := items[0]
+						skipped.Host = other
+						items = append(items, skipped)
 					}
 					a.PreviewExposurePlan("beta", items)
 					if background {
@@ -198,9 +212,9 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					if plan == nil || plan.ID == 0 || plan.Err != nil {
 						t.Fatalf("缺少可确认的项目预览：%+v", plan)
 					}
-					if tc.wantRaw != "" {
+					if invalid {
 						key := projection.ProjectTarget{
-							SurfaceScope: p.SurfaceScope{Workspace: p.CanonicalPath(root), Host: p.Pi},
+							SurfaceScope: p.SurfaceScope{Workspace: p.CanonicalPath(root), Host: host},
 							Dir:          p.CanonicalPath(dir),
 						}
 						actual := plan.ProjectUses[key]
@@ -219,7 +233,7 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					report := a.Model().ExposureReport
 					after := disk(t, l)
 					registry := filepath.Join(support(l), "registry.json")
-					if tc.wantRaw == "" {
+					if !invalid {
 						if err != nil || report == nil || report.Err != nil || after[config] == "" ||
 							before[registry] == after[registry] || len(a.Model().Records.ProjectClaims) != 1 ||
 							a.Model().Records.ProjectClaims[0].Level != p.Disabled {
@@ -228,24 +242,31 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 						return
 					}
 					if !reflect.DeepEqual(before, after) {
-						t.Errorf("拒写后磁盘字节或目录发生变化：Pi 配置 %d→%d 字节，登记 %d→%d 字节",
-							len(before[config]), len(after[config]), len(before[registry]), len(after[registry]))
+						t.Errorf("拒写后磁盘字节或目录发生变化：%s 配置 %d→%d 字节，登记 %d→%d 字节",
+							hostName, len(before[config]), len(after[config]), len(before[registry]), len(after[registry]))
 					}
 					if (!background && err == nil) || report == nil || report.Err == nil {
-						t.Fatalf("无效 Pi 配置必须拒绝确认：%v，回执 %+v", err, report)
+						t.Fatalf("无效 %s 配置必须拒绝确认：%v，回执 %+v", hostName, err, report)
+					}
+					const notRun = "本次未执行，配置和登记均未改动。"
+					if !strings.Contains(report.Err.Error(), notRun) || strings.Contains(report.Err.Error(), "已变化") || strings.Contains(report.Err.Error(), "上次确认已失效") {
+						t.Errorf("预览时已损坏的配置应说明未执行：%v", report.Err)
 					}
 					if !slices.ContainsFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool {
-						return o.Host == p.Pi && slices.ContainsFunc(o.Readback.Issues, func(i p.Issue) bool {
-							return i.Path == config && strings.Contains(i.Reason, "项目配置不可解析") &&
-								strings.Contains(i.Reason, "请修复或移走该文件后重试") && i.RawErr == tc.wantRaw
-						})
+						return o.Host == host && !o.AppliedProject && o.Err != nil && strings.Contains(o.Err.Error(), notRun) &&
+							!strings.Contains(o.Err.Error(), "已变化") && !strings.Contains(o.Err.Error(), "上次确认已失效") &&
+							slices.ContainsFunc(o.Readback.Issues, func(i p.Issue) bool {
+								return i.Path == config && strings.Contains(i.Reason, "项目配置不可解析") &&
+									strings.Contains(i.Reason, "请修复或移走该文件后重试") && i.RawErr == tc.wantRaw
+							})
 					}) {
-						t.Fatalf("Pi 回执缺少配置路径、原因或解析器原文 %q：%+v", tc.wantRaw, report.Outcomes)
+						t.Errorf("%s 回执应说明未执行，保留路径、原因和适用的原文 %q：%+v", hostName, tc.wantRaw, report.Outcomes)
 					}
+					skipReason := hostName + " 项目配置不可解析，本次未执行 " + otherName + "。请修复 " + hostName + " 配置后重新选择。"
 					if tc.mixed && !slices.ContainsFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool {
-						return o.Host == p.Codex && !o.AppliedProject && o.Err != nil && strings.Contains(o.Err.Error(), "未执行")
+						return o.Host == other && !o.AppliedProject && o.Err != nil && o.Err.Error() == skipReason
 					}) {
-						t.Fatal("Codex 应报告因 Pi 配置不可解析而未执行")
+						t.Errorf("%s 回执应说明未执行及修复步骤：%q", otherName, skipReason)
 					}
 				})
 			}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 )
+
+var errProjectConfigAlreadyMalformed = errors.New("本次未执行，配置和登记均未改动。")
 
 func (m Scan) ProjectUse(workspace, dir p.CanonicalPath, host p.Host) (readmodel.ProjectUse, bool) {
 	if m.projectUses == nil {
@@ -142,6 +145,9 @@ func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm, codex *project
 						host = "Pi"
 					}
 					got.Gap.Reason = host + " " + got.Gap.Reason + "。请修复或移走该文件后重试。"
+					if plan.ProjectUses[key].Malformed() {
+						err = errProjectConfigAlreadyMalformed
+					}
 				}
 				return key, got.Gap, err
 			}

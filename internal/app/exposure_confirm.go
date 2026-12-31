@@ -1012,6 +1012,12 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 						Target: t, Entry: p.VerificationFailed, Index: p.NotApplicable, Rule: p.NotApplicable,
 						Issues: []p.Issue{configIssue},
 					}
+				} else if drift == errProjectConfigAlreadyMalformed {
+					host, skipped := "Pi", "Codex"
+					if driftTarget.Host == p.Codex {
+						host, skipped = skipped, host
+					}
+					outcome.Err = fmt.Errorf("%s 项目配置不可解析，本次未执行 %s。请修复 %s 配置后重新选择。", host, skipped, host)
 				} else {
 					outcome.Err = errors.New("项目配置已变化，本次未执行。上次确认已失效，请重新选择。")
 				}

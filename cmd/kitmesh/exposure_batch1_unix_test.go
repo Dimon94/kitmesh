@@ -655,3 +655,91 @@ func TestProjectDialogRead(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectDialogGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hosts []string
+	}{
+		{"Pi", []string{"pi"}},
+		{"Codex", []string{"codex"}},
+		{"Both", []string{"pi", "codex"}},
+		{"Long", []string{"codex"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testkit.New(t)
+			home, err := os.MkdirTemp("/tmp", "km-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(home)
+			l.Home, err = filepath.EvalSymlinks(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "Long" {
+				l.Home = filepath.Join(l.Home, strings.Repeat("long-home-", 18))
+			}
+			testkit.SourceHosts(t, l, tc.hosts...)
+			root := filepath.Join(l.Home, "Atlas")
+			testkit.Write(t, filepath.Join(root, ".agents/skills/lint/SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
+			if err := app.Open(l).AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			posts := make(chan func(), 1)
+			a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+			defer a.TerminateInFlight()
+			(<-posts)()
+			a.SelectScope(app.Projects)
+			v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 594)
+			defer v.Close()
+			for _, fail := range []bool{false, true} {
+				if fail {
+					path := ".codex/config.toml"
+					if tc.hosts[0] == "pi" {
+						path = ".pi/agent/kitmesh-project-skills.json"
+					}
+					if err := os.MkdirAll(filepath.Join(l.Home, path), 0755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clickAll(t, v, "lint 档位 常驻自动", "停用")
+				if c := a.Model().ExposurePreview; c == nil || !c.Reading || len(c.Impact.Targets) != len(tc.hosts) {
+					t.Fatal(v.Texts())
+				}
+				dialog, ok := v.AccessByRole(ui.RoleDialog, "更改档位")
+				if !ok {
+					t.Fatal(v.Texts())
+				}
+				cancel := assertInViewport(t, v, "取消", 0, 594)
+				confirm := assertInViewport(t, v, "确认更改", 0, 594)
+				(<-posts)()
+				v.Frame()
+				ready, _ := v.AccessByRole(ui.RoleDialog, "更改档位")
+				after := assertInViewport(t, v, "确认更改", 0, 594)
+				back := assertInViewport(t, v, "取消", 0, 594)
+				t.Logf("fail=%v dialog=%v -> %v cancel=%v -> %v confirm=%v -> %v", fail, dialog.Bounds, ready.Bounds, cancel.Bounds, back.Bounds, confirm.Bounds, after.Bounds)
+				if ready.Bounds != dialog.Bounds || after.Bounds != confirm.Bounds || after.Disabled != fail {
+					t.Error("弹窗位置、按钮位置或可用状态不符")
+				}
+				sameButton(t, v, cancel, "取消", false)
+				if fail {
+					assertInViewport(t, v, "不是普通文件", ready.Bounds.Y, back.Bounds.Y)
+				} else {
+					// 1771294 的正文按内容定高，最后一行与按钮之间只有面板的 12 点间距。
+					var bottom float32
+					for _, node := range v.AccessAll() {
+						if node.Name == "目标用法：停用" {
+							bottom = max(bottom, node.Bounds.Y+node.Bounds.H)
+						}
+					}
+					wantHeight := bottom - ready.Bounds.Y + 12 + back.Bounds.H + 23
+					if delta := ready.Bounds.H - wantHeight; delta < -0.01 || delta > 0.01 {
+						t.Errorf("弹窗高度 %.2f，按正文应为 %.2f", ready.Bounds.H, wantHeight)
+					}
+				}
+				clickAll(t, v, "取消")
+			}
+		})
+	}
+}

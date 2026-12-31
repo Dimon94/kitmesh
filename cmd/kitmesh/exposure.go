@@ -990,6 +990,7 @@ func exposureDialog(a *app.App) editExposure {
 	})
 	mappingPanelWithMotion(a, open, "更改档位", 560, false, func(finish func(error)) {
 		preview := func() *app.ExposureConfirm { return a.Model().ExposurePreview }
+		var readingHeight float32
 		ui.DynamicOn(preview, func(c *app.ExposureConfirm) {
 			if !inDialog(c) {
 				return
@@ -1006,7 +1007,14 @@ func exposureDialog(a *app.App) editExposure {
 			if c.Stale {
 				staleBanner(c)
 			}
-			ui.ScrollView().Style(s.MaxHeight(340), s.When(project, s.Height(340)), s.Gap(6)).Children(func() {
+			body := ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6))
+			if c.Reading {
+				ui.AfterFrame(func() { readingHeight = body.LayoutBounds().H })
+			} else if project && c.Err != nil && readingHeight > 0 {
+				// 读取错误占用原有正文空间，避免把确认按钮推离原位。
+				body.Style(s.Height(readingHeight))
+			}
+			body.Children(func() {
 				if project {
 					showErrors()
 					renderProjectExposure(a, c)

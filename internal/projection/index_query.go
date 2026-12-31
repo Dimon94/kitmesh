@@ -83,8 +83,14 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	if !filepath.IsAbs(s.search) {
 		return indexQueryResult(p.Unchecked, link, "无法定位应用内查询工具。", reinstallIndexTool)
 	}
-	if info, err := os.Lstat(s.search); err != nil || !searchExecutable(info, s.search) {
-		return indexQueryResult(p.Unchecked, s.search, "应用内查询工具缺失、不可执行或不是普通文件。", reinstallIndexTool)
+	info, err := os.Lstat(s.search)
+	if err != nil {
+		result := indexQueryResult(p.Unchecked, s.search, "无法读取应用内查询工具。", reinstallIndexTool)
+		result.Issue.RawErr = err.Error()
+		return result
+	}
+	if !searchExecutable(info, s.search) {
+		return indexQueryResult(p.Unchecked, s.search, "应用内查询工具不可执行或不是普通文件。", reinstallIndexTool)
 	}
 	missing, err := (artifact{path: link, link: s.search}).missing()
 	if err != nil {

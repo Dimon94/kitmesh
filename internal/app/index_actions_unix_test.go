@@ -196,6 +196,64 @@ func TestIndexActionsThresholdAndSingleHostSwitch(t *testing.T) {
 	f.assertCalls(t, f.claude, f.claude)
 }
 
+func TestIndexActionPreviewInvalidatedByInspection(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "claude", "codex")
+	testkit.Write(t, filepath.Join(l.Home, ".codex/skills/sample/SKILL.md"), skill("sample"))
+	a := app.Open(l)
+	claude, codex := p.SurfaceScope{Host: p.Claude}, p.SurfaceScope{Host: p.Codex}
+	for _, tc := range []struct {
+		name   string
+		change func()
+	}{
+		{"切换宿主", func() { a.InspectSurface(codex) }},
+		{"切到技能", func() { a.InspectSkill(a.Model().Catalog.Unattributed[0], claude) }},
+		{"关闭核对", a.CloseInspection},
+		{"重新扫描", a.Rescan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.InspectSurface(claude)
+			v := a.PreviewIndexMode(p.Claude, p.CLIIndex)
+			if v == nil || v.ID == 0 {
+				t.Fatalf("未取得确认凭据：%+v", v)
+			}
+			before := disk(t, l)
+			tc.change()
+			err := a.ConfirmIndexAction(v.ID)
+			if err != nil || a.Model().IndexActionPreview != nil || a.Model().IndexActionResult != nil || !reflect.DeepEqual(before, disk(t, l)) {
+				t.Fatalf("旧预览仍可确认：%v %+v %+v", err, a.Model().IndexActionPreview, a.Model().IndexActionResult)
+			}
+		})
+	}
+}
+
+func TestIndexActionConfirmationUsesOriginalTarget(t *testing.T) {
+	for _, fromModel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("model=%v", fromModel), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, "claude", "codex")
+			a := app.Open(l)
+			v := a.PreviewIndexMode(p.Claude, p.CLIIndex)
+			if v == nil || v.ID == 0 {
+				t.Fatalf("未取得确认凭据：%+v", v)
+			}
+			if fromModel {
+				v = a.Model().IndexActionPreview
+			}
+			v.Host, v.TargetMode, v.Operation = p.Codex, p.StaticIndex, p.RepairIndex
+			if err := a.ConfirmIndexAction(v.ID); err != nil {
+				t.Fatal(err)
+			}
+			r := a.Model().IndexActionResult
+			modes := app.Open(l).Model().Records.IndexModes
+			if r == nil || r.Host != p.Claude || r.Operation != p.SelectIndexMode || !r.ModeSaved ||
+				modes[p.Claude] != string(p.CLIIndex) || modes[p.Codex] != "" {
+				t.Fatalf("公开预览改变了确认凭据或目标：%+v，磁盘偏好 %v", r, modes)
+			}
+		})
+	}
+}
+
 func TestIndexActionsQueryFailureAndExplicitRecheck(t *testing.T) {
 	f := newIndexActionFixture(t)
 	f.install(t, []string{"alpha"}, p.Claude)
@@ -227,13 +285,23 @@ func TestIndexActionsQueryFailureAndExplicitRecheck(t *testing.T) {
 	}
 	next()
 	r := a.Model().IndexActionResult
-	if r.Verifying || !r.ModeSaved || !r.WriteSucceeded || r.Err != nil || r.Health.Actual != p.CLIIndex || r.QueryMessage() != "" ||
+	if r.Verifying || !r.ModeSaved || !r.WriteSucceeded || r.Err != nil || r.Health.Actual != p.CLIIndex || r.QueryMessage() != "已写入、查询未通过" ||
 		r.QueryResult.Outcome != p.IndexQueryExit || r.QueryResult.ExitCode != 23 || r.QueryResult.Issue.Path != f.claude ||
 		r.QueryResult.Issue.Reason == "" || r.QueryResult.Issue.RawErr != stderr || r.QueryResult.Next == "" ||
 		app.Open(f.loc).Model().Records.IndexModes[p.Claude] != string(p.CLIIndex) {
-		t.Fatalf("查询失败与已保存模式未分列：%+v", r)
+		t.Errorf("查询失败与已保存模式未分列：摘要 %q，结果 %+v", r.QueryMessage(), r)
 	}
 	f.assertCalls(t, f.claude)
+	beforeRecheck := disk(t, f.loc)
+	if err := a.RecheckIndexQuery(p.Claude); err != nil {
+		t.Fatal(err)
+	}
+	next()
+	failed := a.Model().IndexActionResult
+	if failed.WriteSucceeded || failed.ModeSaved || failed.QueryMessage() != "查询未通过" || failed.QueryResult != r.QueryResult ||
+		!reflect.DeepEqual(beforeRecheck, disk(t, f.loc)) {
+		t.Errorf("手动查询失败状态不符：摘要 %q，结果 %+v", failed.QueryMessage(), failed)
+	}
 	if err := os.Remove(f.failure); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +317,7 @@ func TestIndexActionsQueryFailureAndExplicitRecheck(t *testing.T) {
 		!reflect.DeepEqual(before, disk(t, f.loc)) {
 		t.Fatalf("手动查询未只读核实：%+v", r)
 	}
-	f.assertCalls(t, f.claude, f.claude)
+	f.assertCalls(t, f.claude, f.claude, f.claude)
 }
 
 func TestIndexActionsRepairAndSkippedPath(t *testing.T) {

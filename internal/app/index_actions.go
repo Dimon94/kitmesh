@@ -25,8 +25,12 @@ type IndexActionPreview struct {
 	MigrationPath       string
 	Issues              []p.Issue
 	RegistryUnknown     bool
-	registry            *registry.Registry
-	records             p.Records
+}
+
+type indexActionConfirmation struct {
+	IndexActionPreview
+	registry *registry.Registry
+	records  p.Records
 }
 
 // IndexActionResult 分列偏好保存、索引写入与单次查询核实。手动核实只发布健康和查询结果。
@@ -46,10 +50,17 @@ type IndexActionResult struct {
 }
 
 func (r IndexActionResult) QueryMessage() string {
-	if r.QueryResult.Outcome == p.Verified {
+	switch r.QueryResult.Outcome {
+	case p.Verified:
 		return "已查到预期技能，正文可用"
+	case p.Unchecked, p.NotApplicable:
+		return ""
+	default:
+		if r.WriteSucceeded {
+			return "已写入、查询未通过"
+		}
+		return "查询未通过"
 	}
-	return ""
 }
 
 var errIndexActionBusy = errors.New("当前无法操作索引。请等待检查或其他操作完成后重试。")
@@ -75,7 +86,8 @@ func (a *App) previewIndexAction(host p.Host, mode p.IndexMode, operation p.Oper
 	}
 	reg := registry.New(a.locations)
 	records, err := reg.Load()
-	v := &IndexActionPreview{Operation: operation, Host: host, TargetMode: mode, registry: reg, records: records}
+	v := &IndexActionPreview{Operation: operation, Host: host, TargetMode: mode}
+	a.indexActionConfirmation = nil
 	if err != nil {
 		v.RegistryUnknown = true
 		_, problem := a.indexRegistryProblem(err)
@@ -96,6 +108,10 @@ func (a *App) previewIndexAction(host p.Host, mode p.IndexMode, operation p.Oper
 			}
 			a.nextPreview++
 			v.ID = a.nextPreview
+			confirmed := *v
+			confirmed.Health.Issues = slices.Clone(v.Health.Issues)
+			confirmed.Skipped = slices.Clone(v.Skipped)
+			a.indexActionConfirmation = &indexActionConfirmation{IndexActionPreview: confirmed, registry: reg, records: records}
 		}
 	}
 	m.IndexActionPreview, m.IndexActionResult = v, nil
@@ -107,15 +123,20 @@ func (a *App) previewIndexAction(host p.Host, mode p.IndexMode, operation p.Oper
 func (a *App) CancelIndexAction() {
 	m := a.model.Peek()
 	if m.IndexActionPreview != nil {
-		m.IndexActionPreview = nil
+		a.clearIndexActionPreview(&m)
 		a.model.Set(m)
 	}
+}
+
+func (a *App) clearIndexActionPreview(m *SkillReadModel) {
+	a.indexActionConfirmation = nil
+	m.IndexActionPreview = nil
 }
 
 // ConfirmIndexAction 一次消费预览。偏好先提交，修复沿用原偏好。查询结果单独发布。
 func (a *App) ConfirmIndexAction(id PreviewID) error {
 	m := a.model.Peek()
-	v := m.IndexActionPreview
+	v := a.indexActionConfirmation
 	if v == nil || id == 0 || v.ID != id {
 		return nil
 	}
@@ -208,7 +229,8 @@ func (a *App) runIndexAction(m SkillReadModel, result IndexActionResult, work fu
 	op := &operation{cancel: cancel, done: make(chan struct{})}
 	a.inFlight = op
 	initial := result
-	m.IndexActionPreview, m.IndexActionResult, m.Loading = nil, &initial, true
+	a.clearIndexActionPreview(&m)
+	m.IndexActionResult, m.Loading = &initial, true
 	a.model.Set(m)
 	post := func(publish func()) {
 		if a.post == nil {

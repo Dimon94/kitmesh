@@ -1404,19 +1404,29 @@ func TestBatch4ReviewFR4ExitRowOutcomesMatrixAndRepros(t *testing.T) {
 				default:
 					clickAll(t, v, "更多 alpha", "全部停用")
 				}
-				if mode == "fail" || mode == "release" || mode == "notrun" {
-					if mode == "notrun" {
-						piEntryDir = filepath.Join(l.Home, ".codex", "skills", "alpha", "agents")
-					}
-					if err := os.Chmod(piEntryDir, 0o500); err != nil {
+				var unlock func()
+				switch mode {
+				case "fail", "release":
+					unlock = lockExitBody(t, piEntryDir)
+				case "notrun":
+					agents := filepath.Join(l.Home, ".codex", "skills", "alpha", "agents")
+					if err := os.Chmod(agents, 0o500); err != nil {
 						t.Fatal(err)
 					}
-					t.Cleanup(func() { _ = os.Chmod(piEntryDir, 0o755) })
+					t.Cleanup(func() { _ = os.Chmod(agents, 0o755) })
 				}
 				if mode == "release" {
 					clickAll(t, v, "确认解除管理")
 				} else {
 					clickAll(t, v, "确认停用")
+				}
+				if unlock != nil {
+					unlock()
+					_, codexErr := os.Lstat(filepath.Join(l.Home, ".codex/skills/alpha"))
+					_, piErr := os.Stat(filepath.Join(piEntryDir, "SKILL.md"))
+					if !errors.Is(codexErr, os.ErrNotExist) || piErr != nil {
+						t.Fatalf("应已撤回 Codex 入口并保留 Pi 正文：Codex=%v，Pi=%v", codexErr, piErr)
+					}
 				}
 				if _, ok := v.Find("关闭"); ok {
 					if err := v.Focus("关闭"); err != nil {

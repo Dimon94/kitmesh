@@ -378,12 +378,14 @@ func TestS6OtherOperationsKeepTheirEntryDiagnostics(t *testing.T) {
 			}
 			set.Items = []p.Selection{{ID: r.x.ID, Host: p.Codex, Location: p.Location{Root: r.x.Main.Root}}}
 			want := "恢复受管内容"
+			var exitRecovery bool
 			switch operation {
 			case p.PersonalLevel:
 				set = r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Codex: p.Disabled})
 				fallthrough
 			case p.ReleaseManaged:
-				want = "恢复受管正文后重新撤回"
+				want = "正文与标记记录不符"
+				exitRecovery = true
 			}
 			var approved p.Impact
 			if operation == p.RepairIndex || operation == p.SelectIndexMode {
@@ -396,7 +398,7 @@ func TestS6OtherOperationsKeepTheirEntryDiagnostics(t *testing.T) {
 			testkit.Write(t, body, "用户正文")
 			keepsDiagnostic := func(issue p.Issue) bool {
 				return issue.Path == body && strings.Contains(issue.Reason, want) &&
-					!strings.Contains(issue.Reason, "所有 AI 的技能目录之外")
+					strings.Contains(issue.Reason, "所有 AI 的技能目录之外") == exitRecovery
 			}
 			preview, err := r.projector.PreviewExposure(set, catalog, r.records)
 			if err != nil || !slices.ContainsFunc(preview.Skipped, func(skip p.Skip) bool {

@@ -132,7 +132,7 @@ func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill
 			return t, patch, blocked(path, "无法核实该索引的宿主及归属。请恢复受管索引标记后重新选择。")
 		}
 	}
-	if t.Work.EntryFiles, err = previewExitEntry(t); err != nil {
+	if t.Work.EntryFiles, err = removeEntry(t, false); err != nil {
 		return t, patch, err
 	}
 	hasTable := false
@@ -174,36 +174,31 @@ func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill
 	return t, patch, nil
 }
 
+func checkEntryRemovalAccess(t p.InstallTarget) error {
+	if len(t.Work.EntryFiles) == 0 {
+		return nil
+	}
+	if err := checkDirectoryWrite(t.Path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	agents := filepath.Join(t.Path, "agents")
+	if slices.Contains(t.Work.EntryFiles, agents) {
+		if err := checkDirectoryWrite(agents); err != nil {
+			return err
+		}
+	}
+	return checkDirectoryWrite(filepath.Dir(t.Path))
+}
+
 func exitAccessError(err error) error {
 	var disk *os.PathError
 	if !errors.As(err, &disk) || errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return issueError{Path: disk.Path, Reason: "无法读取此位置。请恢复访问权限后重新选择。", RawErr: err.Error()}
-}
-
-func previewExitEntry(t p.InstallTarget) ([]string, error) {
-	files, err := removeEntry(t, false)
-	var problem issueError
-	if !errors.As(err, &problem) {
-		return files, err
-	}
-	path := problem.Path
-	info, readErr := os.Lstat(path)
-	if readErr == nil {
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			_, readErr = os.Readlink(path)
-		case info.Mode().IsRegular() &&
-			(path == filepath.Join(t.Path, markerName) || path == filepath.Join(t.Path, "SKILL.md") ||
-				path == filepath.Join(t.Path, "agents", "openai.yaml")):
-			_, readErr = os.ReadFile(path)
-		}
-	}
-	if accessErr := exitAccessError(readErr); accessErr != nil {
-		return files, accessErr
-	}
-	return files, err
 }
 
 func planRuleRemoval(path, guidance string) (exitRuleCut, error) {

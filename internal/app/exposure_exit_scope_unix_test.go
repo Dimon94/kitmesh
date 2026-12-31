@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -338,7 +340,7 @@ func TestS26StopHostVerifiesWithdrawnArtifacts(t *testing.T) {
 	}
 }
 
-func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
+func TestS26StopAllPermissionFailureKeepsHostUsage(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受目录写入权限限制")
 	}
@@ -364,10 +366,62 @@ func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
 			}
 			piPath := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
 			codexPath := filepath.Join(l.Home, ".codex", "skills", "alpha")
-			oldEntry := readFile(t, filepath.Join(piPath, "SKILL.md"))
-			oldMarker := readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))
+			history := usageHistoryPath(l)
+			registry := filepath.Join(support(l), "registry.json")
+			files := []string{history, registry, filepath.Join(codexPath, "SKILL.md"),
+				filepath.Join(codexPath, ".kitmesh-managed.json"), filepath.Join(piPath, "SKILL.md"),
+				filepath.Join(piPath, ".kitmesh-managed.json")}
+			if level == p.Indexed {
+				files = append(files, filepath.Join(piPath, "agents", "openai.yaml"),
+					filepath.Join(filepath.Dir(piPath), "kitmesh-skill-index", "catalog.tsv"))
+			}
+			watched := snapshotStopFiles(t, files...)
 			chmodPath(t, piPath, 0500)
 			t.Cleanup(func() { _ = os.Chmod(piPath, 0755) })
+			if err := a.ConfirmExposurePlan(plan.ID); err == nil {
+				t.Fatal("Pi 权限核对失败却报告全停成功")
+			}
+			result := a.Model().ExposureReport
+			if result == nil || result.Exit == nil || result.Exit.Stage != app.ExitWithdraw {
+				t.Fatalf("未报告撤回前的权限失败：%+v", result)
+			}
+			exitItem(t, result.Exit.Items, app.ExitNotRun, p.Codex, codexPath)
+			exitItem(t, result.Exit.Items, app.ExitFailed, p.Pi, piPath)
+			assertStopFiles(t, watched)
+		})
+	}
+}
+
+func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("需要 macOS 的 chflags uchg 模拟删除正文时中断")
+	}
+	for _, level := range []p.ExposureLevel{p.Direct, p.Indexed} {
+		t.Run(string(level), func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex", "pi")
+			_, alpha, _ := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Pi: level})
+			a, _, _ := batch1InstallPersonal(t, l, "beta", map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+			hist := loadreport.NewHistory(l)
+			before, err := hist.Load()
+			if err != nil || len(before) != 2 {
+				t.Fatalf("需要两条只包含 alpha 的旧宿主快照：%+v %v", before, err)
+			}
+			for _, row := range before {
+				if len(row.Skills) != 1 || row.Skills[0].Name != "alpha" {
+					t.Fatalf("初始快照不符：%+v", row)
+				}
+			}
+			plan := a.PreviewExit("alpha", alpha.ID, app.ExitStopAll, "")
+			if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != 2 {
+				t.Fatalf("全停预览缺少目标：%+v", plan)
+			}
+			piPath := filepath.Join(l.Home, ".pi", "agent", "skills", "alpha")
+			codexPath := filepath.Join(l.Home, ".codex", "skills", "alpha")
+			oldEntry := readFile(t, filepath.Join(piPath, "SKILL.md"))
+			oldMarker := readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))
+			lockExitSkillBody(t, piPath)
 			if err := a.ConfirmExposurePlan(plan.ID); err == nil {
 				t.Fatal("Pi 撤回失败却仍报告全停成功")
 			}
@@ -377,6 +431,13 @@ func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
 			}
 			exitItem(t, result.Exit.Items, app.ExitRemoved, p.Codex, codexPath)
 			exitItem(t, result.Exit.Items, app.ExitFailed, p.Pi, piPath)
+			assertExitPathMissing(t, codexPath)
+			if !slices.ContainsFunc(result.Exit.Items, func(i app.ExitItem) bool {
+				return i.Kind == app.ExitEntry && i.Status == app.ExitFailed && i.Host == p.Pi &&
+					i.Path == piPath && i.FailedPath == filepath.Join(piPath, "SKILL.md")
+			}) {
+				t.Fatalf("Pi 应在删除锁定正文时中断：%+v", result.Exit.Items)
+			}
 			if !bytes.Equal(oldEntry, readFile(t, filepath.Join(piPath, "SKILL.md"))) ||
 				!bytes.Equal(oldMarker, readFile(t, filepath.Join(piPath, ".kitmesh-managed.json"))) {
 				t.Fatal("Pi 的旧入口或标记没有保留")
@@ -400,4 +461,28 @@ func TestS26PartialStopAllPreservesUnknownHostUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func lockExitSkillBody(t *testing.T, entry string) func() {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("需要 macOS 的 chflags uchg 模拟删除正文时中断")
+	}
+	body := filepath.Join(entry, "SKILL.md")
+	if out, err := exec.Command("/usr/bin/chflags", "uchg", body).CombinedOutput(); err != nil {
+		t.Fatalf("锁定 %s：%v %s", body, err, out)
+	}
+	locked := true
+	unlock := func() {
+		t.Helper()
+		if !locked {
+			return
+		}
+		if out, err := exec.Command("/usr/bin/chflags", "nouchg", body).CombinedOutput(); err != nil {
+			t.Fatalf("解锁 %s：%v %s", body, err, out)
+		}
+		locked = false
+	}
+	t.Cleanup(unlock)
+	return unlock
 }

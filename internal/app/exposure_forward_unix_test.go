@@ -487,12 +487,14 @@ func TestS6EmptyFirstPublicationOffersManualRecovery(t *testing.T) {
 	}
 	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
 		plan := a.PreviewExit("S6", skill.ID, action, item.Host)
-		if plan.ID != 0 || plan.Err == nil || !strings.Contains(plan.Err.Error(), marker) {
-			t.Fatalf("退出不应接管空目录：%+v", plan)
+		if plan.ID == 0 || plan.Err != nil || !slices.ContainsFunc(plan.Impact.Targets, func(target p.InstallTarget) bool {
+			return target.Path == dir && slices.Equal(target.Work.EntryFiles, []string{dir})
+		}) {
+			t.Fatalf("退出应只披露待撤空目录：%+v", plan)
 		}
 	}
 	if names, err := os.ReadDir(dir); err != nil || len(names) != 0 || !bytes.Equal(raw, batch1RegistryBytes(t, l)) {
-		t.Fatalf("拒绝后空目录或登记有变化：%v %v", names, err)
+		t.Fatalf("预览后空目录或登记有变化：%v %v", names, err)
 	}
 	moved := filepath.Join(l.Home, "held")
 	if err := os.Rename(dir, moved); err != nil {

@@ -259,9 +259,19 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 忽略目录写权限")
 	}
-	for _, phase := range []app.ExitStage{app.ExitWithdraw, app.ExitCommit} {
-		t.Run(string(phase), func(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		phase   app.ExitStage
+		partial bool
+	}{
+		{name: string(app.ExitWithdraw), phase: app.ExitWithdraw},
+		{name: "withdraw-partial", phase: app.ExitWithdraw, partial: true},
+		{name: string(app.ExitCommit), phase: app.ExitCommit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			phase := test.phase
 			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
 			testkit.SourceHosts(t, l, "claude", "codex", "pi", "antigravity")
 			a, sk, orig := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{
 				p.Claude: p.Direct, p.Codex: p.Direct, p.Pi: p.ManualOnly, p.Antigravity: p.Direct,
@@ -292,6 +302,10 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 			var reset func()
 			switch phase {
 			case app.ExitWithdraw:
+				if test.partial {
+					reset = lockExitSkillBody(t, pi)
+					break
+				}
 				if err := os.Chmod(pi, 0500); err != nil {
 					t.Fatalf("%v；预览：%+v", err, c.Exit.Items)
 				}
@@ -320,23 +334,44 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 				t.Fatalf("中断阶段或风险有误：%+v", report)
 			}
 			exitItem(t, report.Items, app.ExitMissing, p.Claude, claude)
-			exitItem(t, report.Items, app.ExitRemoved, p.Codex, codex)
 			exitItem(t, report.Items, app.ExitPreserved, p.Codex, old)
 			exitItem(t, report.Items, app.ExitPreserved, p.Pi, old)
 			if phase == app.ExitWithdraw {
+				if test.partial {
+					exitItem(t, report.Items, app.ExitRemoved, p.Codex, codex)
+				} else {
+					exitItem(t, report.Items, app.ExitNotRun, p.Codex, codex)
+				}
 				exitItem(t, report.Items, app.ExitFailed, p.Pi, pi)
 				exitItem(t, report.Items, app.ExitNotRun, p.Antigravity, ag)
 			} else {
+				exitItem(t, report.Items, app.ExitRemoved, p.Codex, codex)
 				exitItem(t, report.Items, app.ExitFailed, "", reg)
 				exitItem(t, report.Items, app.ExitRemoved, p.Pi, pi)
 			}
 			if !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("中断后登记变化")
 			}
-			a.RecheckExposure()
-			if r := a.Model().ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 || a.Model().ExposurePreview != nil {
-				t.Fatalf("重查未只读刷新：%+v", r)
+			watched := snapshotStopFiles(t, reg, filepath.Join(old, "SKILL.md"))
+			if phase == app.ExitWithdraw {
+				for _, dir := range []string{pi, ag} {
+					body := filepath.Join(dir, "SKILL.md")
+					watched[body] = readFile(t, body)
+				}
+				if !test.partial {
+					body := filepath.Join(codex, "SKILL.md")
+					watched[body] = readFile(t, body)
+				}
 			}
+			a.RecheckExposure()
+			if test.partial {
+				assertExitPathMissing(t, codex)
+			}
+			m := a.Model()
+			if r := m.ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 || m.ExposurePreview != nil {
+				t.Fatalf("重查未只读刷新：%+v", m)
+			}
+			assertStopFiles(t, watched)
 			if err := a.ConfirmExposurePlan(c.ID); err != nil || !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("旧确认重放")
 			}
@@ -471,7 +506,7 @@ func TestExitFailurePreservesAllSharedReaders(t *testing.T) {
 	}
 	if !slices.ContainsFunc(report.Items, func(i app.ExitItem) bool {
 		return i.Host == p.Codex && i.Status == app.ExitFailed && i.Path == entry &&
-			i.FailedPath == body && strings.Contains(i.Reason, "文件类型与权限") && strings.Contains(i.RawErr, "permission denied")
+			i.FailedPath == entry && strings.Contains(i.Reason, "文件类型与权限") && strings.Contains(i.RawErr, "permission denied")
 	}) {
 		t.Fatalf("专属入口失败没有具体文件和原因：%+v", report.Items)
 	}

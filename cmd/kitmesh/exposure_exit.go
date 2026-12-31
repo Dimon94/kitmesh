@@ -391,7 +391,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				if c.Stale {
 					exitFactRow("下一步", "请点「重新检查」，核对要移除的入口后再确认。", false, false)
 				} else {
-					exitFactRow("下一步", "处理上述阻断原因并恢复目录读取权限后，点「重新检查」。", false, false)
+					exitFactRow("下一步", "处理上述原因后，点「重新检查」。", false, false)
 				}
 			})
 			hairline()

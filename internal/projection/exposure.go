@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -242,7 +244,7 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 		if t.Work.OriginalDigest, err = exitOriginalDigest(t.Original.Path); err != nil {
 			return t, indexRow{}, err
 		}
-		t.Work.EntryFiles, err = previewExitEntry(t)
+		t.Work.EntryFiles, err = removeEntry(t, false)
 		if err != nil {
 			return t, indexRow{}, err
 		}
@@ -354,7 +356,7 @@ func planEntry(t p.InstallTarget, files entryFiles, entry p.Entry, changingLevel
 	}
 	var recovery string
 	if changingLevel {
-		recovery = entryRecovery(t.Path)
+		recovery = entryRecovery(t.Path) + "重新扫描后再次选择目标档位。"
 	}
 	markerPath := filepath.Join(t.Path, markerName)
 	markerIssue := func(reason, ordinary string) error {
@@ -421,23 +423,50 @@ func (e entryPlan) digest() string {
 	return bodyHash(b.Bytes())
 }
 
-// removeEntry 核对入口只含本身份的受管产物：标记、摘要一致的正文、指向原件的资源链接、
-// agents 下指向原件的链接和隔离策略。apply 为假时只返回待删路径；任一外来内容整处保留。
 func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 	exists, err := directory(t.Path)
 	if err != nil || !exists {
 		return nil, err
 	}
 	ownerPath := filepath.Join(t.Path, markerName)
+	recovery := entryRecovery(t.Path) + "重新检查后再次确认。"
+	badDigest := "入口标记的正文摘要格式无法识别，整处保留。" + recovery
 	owner, err := readMarker(ownerPath)
+	var wrongType markerBodyHashTypeError
+	if errors.As(err, &wrongType) {
+		return nil, blocked(ownerPath, badDigest)
+	}
+	if accessErr := exitAccessError(err); accessErr != nil {
+		return nil, accessErr
+	}
 	if err != nil || !owner.matches(t) {
 		return nil, blocked(ownerPath, "无法核实该入口的宿主、原件或所有权，整处保留。请恢复原标记或手动处理。")
 	}
+	bodyPath := filepath.Join(t.Path, "SKILL.md")
+	body, err := readRegular(bodyPath)
+	bodyExists := err == nil
+	if !bodyExists && !errors.Is(err, os.ErrNotExist) {
+		if accessErr := exitAccessError(err); accessErr != nil {
+			return nil, accessErr
+		}
+		return nil, err
+	}
+	if owner.BodyHash == "" {
+		return nil, blocked(ownerPath, "入口标记缺少正文摘要，整处保留。"+recovery)
+	}
+	if digest, err := hex.DecodeString(owner.BodyHash); err != nil || len(digest) != sha256.Size {
+		return nil, blocked(ownerPath, badDigest)
+	}
+	if bodyExists && !strings.EqualFold(bodyHash(body), owner.BodyHash) {
+		return nil, blocked(bodyPath, "正文与标记记录不符，整处保留。"+recovery)
+	}
+	isolated := bodyExists && isolatedEntryBody(body)
 	linksTo := func(path, dir string) bool {
 		target, err := os.Readlink(path)
 		return err == nil && filepath.Base(target) == filepath.Base(path) && pathmatch.Directory(filepath.Dir(target), dir)
 	}
-	var files, dirs []string
+	const foreign = "入口含非受管内容，整处保留。"
+	var files []string
 	names, err := os.ReadDir(t.Path)
 	if err != nil {
 		return nil, err
@@ -445,16 +474,13 @@ func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 	for _, e := range names {
 		path := filepath.Join(t.Path, e.Name())
 		switch e.Name() {
-		case markerName:
+		case markerName, "SKILL.md":
 			continue
-		case "SKILL.md":
-			body, err := readRegular(path)
-			if err != nil || owner.BodyHash == "" || bodyHash(body) != owner.BodyHash {
-				return nil, blocked(path, "入口正文已修改，整处保留。请保留修改或恢复受管正文后重新撤回。")
-			}
 		case "agents":
-			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
-				return nil, blocked(path, "入口含非受管内容，整处保留。请移走后重新撤回。")
+			if info, err := os.Lstat(path); err != nil {
+				return nil, err
+			} else if !info.IsDir() {
+				return nil, blocked(path, foreign+"请移走后重新撤回。")
 			}
 			children, err := os.ReadDir(path)
 			if err != nil {
@@ -462,40 +488,47 @@ func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 			}
 			for _, c := range children {
 				child := filepath.Join(path, c.Name())
-				data, readErr := readRegular(child)
-				policy := c.Name() == "openai.yaml" && readErr == nil && string(data) == isolationPolicy
-				if !policy && !linksTo(child, filepath.Join(string(t.Original.Path), "agents")) {
-					return nil, blocked(child, "入口含非受管内容，整处保留。请移走后重新撤回。")
+				switch {
+				case c.Name() != "openai.yaml":
+					if !linksTo(child, filepath.Join(string(t.Original.Path), "agents")) {
+						return nil, blocked(child, foreign+"请移走后重新撤回。")
+					}
+				case !bodyExists:
+					return nil, blocked(child, "入口缺少 SKILL.md，无法确认此文件的来源，整处保留。"+recovery)
+				case !isolated:
+					return nil, blocked(child, "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件后重新检查。")
+				default:
+					data, err := readRegular(child)
+					if accessErr := exitAccessError(err); accessErr != nil {
+						return nil, accessErr
+					}
+					if err != nil || string(data) != isolationPolicy {
+						return nil, blocked(child, foreign+"请移走此文件后重新检查。")
+					}
 				}
 				files = append(files, child)
 			}
-			dirs = append(dirs, path)
-			continue
+			files = append(files, path)
 		default:
 			if !linksTo(path, string(t.Original.Path)) {
-				return nil, blocked(path, "入口含非受管内容，整处保留。请移走后重新撤回。")
+				return nil, blocked(path, foreign+"请移走后重新撤回。")
 			}
+			files = append(files, path)
 		}
-		files = append(files, path)
+	}
+	if bodyExists {
+		files = append(files, bodyPath)
 	}
 	files = append(files, ownerPath)
 	if !apply {
-		return append(files, dirs...), nil
+		return files, nil
 	}
-	for _, path := range files[:len(files)-1] {
+	for _, path := range files {
 		if err := os.Remove(path); err != nil {
 			return nil, err
 		}
 	}
-	for _, dir := range dirs {
-		if err := os.Remove(dir); err != nil {
-			return nil, err
-		}
-	}
-	if err := os.Remove(ownerPath); err != nil {
-		return nil, err
-	}
-	return append(files, dirs...), os.Remove(t.Path)
+	return files, os.Remove(t.Path)
 }
 
 // stable 核对调用方交来的 Records 与磁盘登记一致，未持久化的选择不能授权写入。

@@ -361,8 +361,9 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 			t.Fatalf("停用预览失败：%+v", plan)
 		}
 		entry := plan.Impact.Targets[0].Path
-		chmodPath(t, entry, 0500)
-		t.Cleanup(func() { chmodPath(t, entry, 0755) })
+		agents := filepath.Join(entry, "agents")
+		chmodPath(t, agents, 0555)
+		t.Cleanup(func() { chmodPath(t, agents, 0755) })
 		if err := a.ConfirmExposurePlan(plan.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -373,7 +374,7 @@ func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
 		if !bytes.Equal(old, readFile(t, historyPath)) {
 			t.Fatal("不完整的撤回改动了历史")
 		}
-		chmodPath(t, entry, 0755)
+		chmodPath(t, agents, 0755)
 		if got := projection.New(l, "").SyncIndex(p.Codex, a.Model().Records); got.State != p.IndexHealthy || len(got.Issues) != 0 {
 			t.Fatalf("恢复原索引失败：%+v", got)
 		}

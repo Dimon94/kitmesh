@@ -331,7 +331,7 @@ func TestS6StopUnregisteredHostIsUnchangedInMixedBatch(t *testing.T) {
 			skip.Path == string(ao.Path) && skip.Reason == "该宿主尚未启用此技能，无需停用。"
 	}) || !slices.ContainsFunc(plan.Impact.Skipped, func(skip p.Skip) bool {
 		return skip.Location == items[2].Location && skip.Host == p.Claude && !skip.Unchanged &&
-			skip.Path == gammaBody && strings.Contains(skip.Reason, "入口正文已修改")
+			skip.Path == gammaBody && strings.Contains(skip.Reason, "正文与标记记录不符")
 	}) {
 		t.Errorf("未启用和手改冲突没有分开披露：%+v", plan.Impact.Skipped)
 	}

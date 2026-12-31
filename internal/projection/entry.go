@@ -21,6 +21,8 @@ const markerName = ".kitmesh-managed.json"
 // isolationPolicy 是非常驻档位关闭宿主隐式调用的策略文件内容。
 const isolationPolicy = "policy:\n  allow_implicit_invocation: false\n"
 
+const isolationHeader = "disable-model-invocation: true"
+
 type marker struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	Kind          string          `json:"kind"`
@@ -51,14 +53,23 @@ func readMarker(path string) (marker, error) {
 	return m, err
 }
 
+type markerBodyHashTypeError struct{ issueError }
+
+func (e markerBodyHashTypeError) Unwrap() error { return e.issueError }
+
 func readMarkerFile(path string) (marker, []byte, error) {
 	var m marker
 	data, err := readRegular(path)
 	if err != nil {
 		return m, nil, err
 	}
-	if json.Unmarshal(data, &m) != nil {
-		return m, nil, blocked(path, "受管标记无法解析。请恢复原标记后重新确认。")
+	if err := json.Unmarshal(data, &m); err != nil {
+		problem := issueError{Path: path, Reason: "受管标记无法解析。请恢复原标记后重新确认。"}
+		var field *json.UnmarshalTypeError
+		if errors.As(err, &field) && field.Field == "generatedBodySHA256" {
+			return m, nil, markerBodyHashTypeError{problem}
+		}
+		return m, nil, problem
 	}
 	return m, data, nil
 }
@@ -142,21 +153,11 @@ func render(text, description string, level p.ExposureLevel) ([]byte, error) {
 		newline = "\r\n"
 	}
 	lines := strings.Split(text, newline)
-	end := 1
-	for end < len(lines) && strings.TrimSpace(lines[end]) != "---" {
-		end++
-	}
+	end, indent := entryHeader(lines, len(text))
 	if end == len(lines) {
 		return nil, errors.New("技能文件头已变化。请恢复原件后重新确认。")
 	}
 	header := lines[1:end]
-	indent := len(text)
-	for _, line := range header {
-		field := strings.TrimLeft(line, " ")
-		if _, _, ok := strings.Cut(field, ":"); ok && !strings.HasPrefix(field, "#") {
-			indent = min(indent, len(line)-len(field))
-		}
-	}
 	out := []string{lines[0]}
 	for i := 0; i < len(header); i++ {
 		line := header[i]
@@ -180,9 +181,31 @@ func render(text, description string, level p.ExposureLevel) ([]byte, error) {
 		out = append(out, line)
 	}
 	if level != p.Direct {
-		out = append(out, strings.Repeat(" ", indent)+"disable-model-invocation: true")
+		out = append(out, strings.Repeat(" ", indent)+isolationHeader)
 	}
 	return []byte(strings.Join(append(out, lines[end:]...), newline)), nil
+}
+
+func entryHeader(lines []string, textSize int) (end, indent int) {
+	indent = textSize
+	for end = 1; end < len(lines); end++ {
+		line := lines[end]
+		if strings.TrimSpace(line) == "---" {
+			break
+		}
+		field := strings.TrimLeft(line, " ")
+		if _, _, ok := strings.Cut(field, ":"); ok && !strings.HasPrefix(field, "#") {
+			indent = min(indent, len(line)-len(field))
+		}
+	}
+	return end, indent
+}
+
+func isolatedEntryBody(body []byte) bool {
+	lines := strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+	end, indent := entryHeader(lines, len(body))
+	return strings.TrimSpace(lines[0]) == "---" && end > 1 && end < len(lines) &&
+		lines[end-1] == strings.Repeat(" ", indent)+isolationHeader
 }
 
 func directory(path string) (bool, error) {

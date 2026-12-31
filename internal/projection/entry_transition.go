@@ -12,7 +12,7 @@ import (
 )
 
 func entryRecovery(dir string) string {
-	return "请把整个入口文件夹 " + dir + " 移到所有 AI 的技能目录之外，保留其中的文件。重新扫描后再次选择目标档位。"
+	return "请把整个入口文件夹 " + dir + " 移到所有 AI 的技能目录之外，保留其中的文件。"
 }
 
 func expectedPaths(files []artifact) map[string]bool {

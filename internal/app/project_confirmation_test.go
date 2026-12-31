@@ -16,6 +16,123 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func publishProjectResult(t *testing.T, posted <-chan func()) {
+	t.Helper()
+	select {
+	case f := <-posted:
+		f()
+	case <-time.After(5 * time.Second):
+		t.Fatal("未收到项目读取或提交结果")
+	}
+}
+
+func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
+	const expired = "上次确认已失效，请重新选择。"
+	for _, mode := range []string{"Synchronous", "Background"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, invalid, raw string
+				host               p.Host
+			}{
+				{"PiEmpty", "", "unexpected end of JSON input", p.Pi},
+				{"PiMalformed", "{]", "invalid character ']' looking for beginning of object key string", p.Pi},
+				{"CodexMalformed", "[skills.\n", "", p.Codex},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					l := testkit.New(t)
+					testkit.SourceHosts(t, l, "pi", "codex")
+					root := filepath.Join(l.Home, "Atlas")
+					dir := filepath.Join(root, ".agents/skills/beta")
+					pi := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+					codex := filepath.Join(l.Home, ".codex/config.toml")
+					testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("beta"))
+					testkit.Write(t, pi, "{}\n")
+					testkit.Write(t, codex, "# 保留原配置\n")
+					a := app.Open(l)
+					if err := a.AddProject(root); err != nil {
+						t.Fatal(err)
+					}
+					posted := make(chan func(), 2)
+					background := mode == "Background"
+					if background {
+						a = app.OpenWithPost(l, func(f func()) { posted <- f })
+						defer a.TerminateInFlight()
+						publishProjectResult(t, posted)
+					}
+					loc := p.Location{Workspace: p.CanonicalPath(root), Dir: p.CanonicalPath(dir)}
+					a.PreviewExposurePlan("beta", []p.Selection{
+						{Location: loc, Host: p.Codex, Level: p.Disabled},
+						{Location: loc, Host: p.Pi, Level: p.Disabled},
+					})
+					if background {
+						publishProjectResult(t, posted)
+					}
+					plan := a.Model().ExposurePreview
+					if plan == nil || plan.ID == 0 {
+						t.Fatalf("配置正常时应生成确认凭据：%+v", plan)
+					}
+					config, hostName := pi, "Pi"
+					if tc.host == p.Codex {
+						config, hostName = codex, "Codex"
+					}
+					testkit.Write(t, config, tc.invalid)
+					before := disk(t, l)
+					err := a.ConfirmExposurePlan(plan.ID)
+					if background {
+						if err != nil {
+							t.Fatal(err)
+						}
+						publishProjectResult(t, posted)
+					} else if err == nil {
+						t.Fatal("配置漂移时必须拒绝确认")
+					}
+					if !reflect.DeepEqual(before, disk(t, l)) {
+						t.Error("配置漂移后改变了两边配置、登记或其他文件")
+					}
+					report := a.Model().ExposureReport
+					if report == nil || report.Err == nil || len(report.Outcomes) != 2 {
+						t.Fatalf("缺少两项拒写回执：%+v", report)
+					}
+					assertExpired := func(err error) {
+						t.Helper()
+						if err == nil || !strings.Contains(err.Error(), expired) ||
+							strings.Contains(err.Error(), config) || tc.raw != "" && strings.Contains(err.Error(), tc.raw) {
+							t.Errorf("确认失效文案应与配置路径、原文分开：%v", err)
+						}
+					}
+					assertExpired(report.Err)
+					for _, outcome := range report.Outcomes {
+						assertExpired(outcome.Err)
+						if outcome.AppliedProject {
+							t.Errorf("%s 不应标为已执行", outcome.Host)
+						}
+						issues := outcome.Readback.Issues
+						if outcome.Host == tc.host {
+							if len(issues) != 1 || issues[0].Path != config || issues[0].RawErr != tc.raw ||
+								!strings.HasPrefix(issues[0].Reason, hostName+" 项目配置不可解析") ||
+								tc.raw != "" && strings.Contains(issues[0].Reason, tc.raw) {
+								t.Errorf("%s 的路径、原因、解析器原文应分开：%+v", tc.host, issues)
+							}
+						} else if len(issues) != 0 || outcome.Err == nil || !strings.Contains(outcome.Err.Error(), "未执行") {
+							t.Errorf("%s 应报告未执行：错误=%v，问题=%+v", outcome.Host, outcome.Err, issues)
+						}
+					}
+					a.RecheckExposure()
+					if background {
+						publishProjectResult(t, posted)
+					}
+					rechecked := a.Model().ExposureReport
+					summary := strings.Join(rechecked.RecheckSummary, "\n")
+					if !rechecked.Rechecked || !strings.Contains(summary, "状态未知") ||
+						!strings.Contains(summary, "项目配置不可解析") || tc.raw != "" && strings.Contains(summary, tc.raw) {
+						t.Errorf("重查的未知状态只应显示原因：%s", summary)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 	const malformed = "{]"
 	const syntaxError = "invalid character ']' looking for beginning of object key string"
@@ -54,20 +171,11 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 						t.Fatal(err)
 					}
 					posted := make(chan func(), 2)
-					publish := func() {
-						t.Helper()
-						select {
-						case f := <-posted:
-							f()
-						case <-time.After(5 * time.Second):
-							t.Fatal("未收到项目读取或提交结果")
-						}
-					}
 					background := mode == "Background"
 					if background {
 						a = app.OpenWithPost(l, func(f func()) { posted <- f })
 						defer a.TerminateInFlight()
-						publish()
+						publishProjectResult(t, posted)
 					}
 					if tc.afterScan != nil {
 						testkit.Write(t, config, *tc.afterScan)
@@ -83,7 +191,7 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 					}
 					a.PreviewExposurePlan("beta", items)
 					if background {
-						publish()
+						publishProjectResult(t, posted)
 					}
 					plan := a.Model().ExposurePreview
 					if plan == nil || plan.ID == 0 || plan.Err != nil {
@@ -105,7 +213,7 @@ func TestPiProjectConfirmPreservesInvalidConfig(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						publish()
+						publishProjectResult(t, posted)
 					}
 					report := a.Model().ExposureReport
 					after := disk(t, l)

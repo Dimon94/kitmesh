@@ -96,10 +96,10 @@ func (a *App) readProjectExposurePreview(scan Scan, plan *ExposureConfirm) {
 	plan.piConfig = &snap
 }
 
-func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) error {
+func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) (projection.ProjectTarget, p.Issue, error) {
 	for _, t := range plan.Impact.Targets {
 		if !slices.Contains(fresh.InstalledHosts, t.Claim.Host) {
-			return fmt.Errorf("%s 无可用的宿主程序。上次确认已失效，请恢复程序后重新选择。", t.Claim.Host)
+			return projection.ProjectTarget{}, p.Issue{}, fmt.Errorf("%s 无可用的宿主程序。上次确认已失效，请恢复程序后重新选择。", t.Claim.Host)
 		}
 	}
 	current := a.readProjectUses(fresh, plan.Impact.Scope, plan.ProjectUses)
@@ -113,12 +113,16 @@ func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) error {
 				if key.Host == p.Pi {
 					host = "Pi"
 				}
-				return fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Detail(), err)
+				if got.Malformed() {
+					got.Gap.Reason = host + " " + got.Gap.Reason + "。"
+					return key, got.Gap, err
+				}
+				err = fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Detail(), err)
 			}
-			return err
+			return key, p.Issue{}, err
 		}
 	}
-	return nil
+	return projection.ProjectTarget{}, p.Issue{}, nil
 }
 
 func projectUseTarget(workspace p.CanonicalPath, target p.InstallTarget) projection.ProjectTarget {

@@ -18,6 +18,13 @@ type ProjectConfig struct {
 	Gap   p.Issue
 }
 
+const malformedProjectConfig = "项目配置不可解析"
+
+// Malformed 区分配置解析失败与配置可解析但入口或索引无法核实。
+func (c ProjectConfig) Malformed() bool {
+	return strings.HasPrefix(c.Gap.Reason, malformedProjectConfig)
+}
+
 func projectConfigGap(path, reason string) ProjectConfig {
 	return ProjectConfig{Gap: p.Issue{Path: path, Reason: reason}}
 }
@@ -51,9 +58,9 @@ func (s *Projection) piProjectReader() func(ProjectTarget, string) ProjectConfig
 	cfg, err := parsePi(path, snap.Data, snap.Existed)
 	if err != nil {
 		gap := issue(path, err)
-		gap.Reason = "项目配置不可解析"
+		gap.Reason = malformedProjectConfig
 		if len(snap.Data) == 0 {
-			gap.Reason = "项目配置不可解析，文件为空"
+			gap.Reason += "，文件为空"
 		}
 		return func(ProjectTarget, string) ProjectConfig { return ProjectConfig{Gap: gap} }
 	}
@@ -158,7 +165,7 @@ func (s *Projection) codexProjectReader() func(ProjectTarget, string) ProjectCon
 	levels, err := parseCodexProjectConfig(snap.Path, snap.Data)
 	if err != nil {
 		return func(ProjectTarget, string) ProjectConfig {
-			return projectConfigGap(snap.Path, "项目配置不可解析")
+			return projectConfigGap(snap.Path, malformedProjectConfig)
 		}
 	}
 	return func(target ProjectTarget, _ string) ProjectConfig {

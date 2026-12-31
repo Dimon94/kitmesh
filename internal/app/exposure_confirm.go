@@ -983,7 +983,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	// 区分已核实的队列自身变更（baseline）与外部修改（fresh.Records != baseline）。
 	recordsChanged := baseline.SchemaVersion != fresh.Records.SchemaVersion ||
 		!reflect.DeepEqual(baseline.ProjectClaims, fresh.Records.ProjectClaims)
-	drift := a.projectPlanDrift(fresh, plan)
+	driftTarget, configIssue, drift := a.projectPlanDrift(fresh, plan)
 	if recordsChanged || drift != nil {
 		var errs []error
 		if recordsChanged {
@@ -994,7 +994,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 		}
 		report.Err = errors.Join(errs...)
 		for _, t := range plan.Impact.Targets {
-			report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
+			outcome := ExposureTargetOutcome{
 				Target:            t,
 				Workspace:         plan.Impact.Scope.Workspace,
 				Dir:               p.CanonicalPath(t.Path),
@@ -1004,7 +1004,18 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 				Err:               report.Err,
 				ProjectConfigPath: projectConfigPath(a.locations, t.Claim.Host),
 				Unverified:        true,
-			})
+			}
+			if configIssue.Reason != "" {
+				if projectUseTarget(plan.Impact.Scope.Workspace, t) == driftTarget {
+					outcome.Readback = p.Readback{
+						Target: t, Entry: p.VerificationFailed, Index: p.NotApplicable, Rule: p.NotApplicable,
+						Issues: []p.Issue{configIssue},
+					}
+				} else {
+					outcome.Err = errors.New("项目配置已变化，本次未执行。上次确认已失效，请重新选择。")
+				}
+			}
+			report.Outcomes = append(report.Outcomes, outcome)
 		}
 		return report, nil, nil, nil
 	}
@@ -1019,9 +1030,9 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 	var transition *codexTransition
 	var piTrans *piTransition
 	hosts := slices.Sorted(maps.Keys(grouped))
-	// Pi 预览只在配置解析失败时提供解析器原文。先处理该失败，避免写入 Codex 后才报告。
+	// 先处理 Pi 预览已披露的解析失败，避免写入 Codex 后才报告。
 	piBlocksMixed := len(hosts) > 1 && slices.ContainsFunc(grouped[p.Pi], func(t p.InstallTarget) bool {
-		return plan.ProjectUses[projectUseTarget(plan.Impact.Scope.Workspace, t)].Gap.RawErr != ""
+		return plan.ProjectUses[projectUseTarget(plan.Impact.Scope.Workspace, t)].Malformed()
 	})
 	if piBlocksMixed {
 		slices.Reverse(hosts)
@@ -1302,7 +1313,7 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 	if o.Workspace != "" {
 		use, found := scan.ProjectUse(o.Workspace, o.Dir, o.Host)
 		if !found || use.Level == p.Unselected {
-			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Detail(), "未找到该项目入口"))
+			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Reason, "未找到该项目入口"))
 		}
 		if use.Level == o.Level && use.Expected() == o.Level {
 			return fmt.Sprintf("%s · %s 磁盘设置与本机记录均已为「%s」，无需重复执行。", o.Name, o.Host, o.Level)

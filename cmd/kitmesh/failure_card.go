@@ -150,6 +150,28 @@ type failureCardData struct {
 	inspect     func()
 }
 
+func dedupFailureReason(reason string, paths []string) string {
+	out := strings.TrimSpace(reason)
+	if out == "" || len(paths) == 0 {
+		return out
+	}
+	for _, raw := range paths {
+		path := strings.TrimSpace(raw)
+		if path == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(out, "登记 "+path+" "):
+			out = "登记" + strings.TrimPrefix(out, "登记 "+path+" ")
+		case strings.HasPrefix(out, path+"："):
+			out = strings.TrimSpace(strings.TrimPrefix(out, path+"："))
+		case strings.HasPrefix(out, path+": "):
+			out = strings.TrimSpace(strings.TrimPrefix(out, path+": "))
+		}
+	}
+	return strings.TrimSpace(out)
+}
+
 func buildFailureCopyText(d failureCardData) string {
 	var lines []string
 	head := strings.Join(nonEmpty(d.subject, d.statusLabel), " · ")
@@ -159,8 +181,8 @@ func buildFailureCopyText(d failureCardData) string {
 	if head != "" {
 		lines = append(lines, head)
 	}
-	if strings.TrimSpace(d.reason) != "" {
-		lines = append(lines, d.reason)
+	if reason := dedupFailureReason(d.reason, d.paths); reason != "" {
+		lines = append(lines, reason)
 	}
 	for _, path := range d.paths {
 		if strings.TrimSpace(path) != "" {
@@ -387,8 +409,8 @@ func renderFailureCard(d failureCardData) {
 		})
 
 		// 第二层：原因与下一步（常规正文色，非整段红字）
-		if strings.TrimSpace(d.reason) != "" {
-			ui.Text(d.reason).Style(s.FontSize(12)).Selectable()
+		if reason := dedupFailureReason(d.reason, d.paths); reason != "" {
+			ui.Text(reason).Style(s.FontSize(12)).Selectable()
 		}
 
 		// 第三层：完整路径、系统原文与进度（等宽次级色块，每路径一行）

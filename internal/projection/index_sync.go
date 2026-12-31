@@ -74,7 +74,7 @@ func (s *Projection) wantedRows(t p.InstallTarget, records p.Records) (map[strin
 
 // checkOwned 核对现有索引目录全部属于本宿主且可重建。损坏到无法解码的数据文件可以重写；
 // 能解码但含无法归属的行时整表保留。
-func (s *Projection) checkOwned(t p.InstallTarget) (map[string][]byte, error) {
+func (s *Projection) checkOwned(t p.InstallTarget, preserveUnknown bool) (map[string][]byte, error) {
 	files := make(map[string][]byte)
 	ownerFile := filepath.Join(t.IndexPath, markerName)
 	if got, err := readMarker(ownerFile); err != nil || got != indexOwner(t.Claim.Host) {
@@ -102,13 +102,19 @@ func (s *Projection) checkOwned(t p.InstallTarget) (map[string][]byte, error) {
 		}
 		files[path] = data
 		disk := indexDisk{rows: make(map[string]indexRow), data: data, file: path}
-		if decodeRows(&disk, mode) != nil {
+		if err := decodeRows(&disk, mode); err != nil {
+			if preserveUnknown {
+				return nil, issueError{Path: path, Reason: issue(path, err).Reason, RawErr: string(data)}
+			}
 			continue
 		}
 		target := t
 		target.IndexMode = mode
 		for _, row := range disk.rows {
 			if _, err := indexRowOwner(row, target); err != nil {
+				if preserveUnknown {
+					return nil, issueError{Path: path, Reason: "索引含无法归属的行，整表保留。请核对 " + row.Path + " 后重新修复。", RawErr: string(data)}
+				}
 				return nil, blocked(path, "索引含无法归属的行，整表保留。请核对该行后重新修复。")
 			}
 		}
@@ -124,19 +130,24 @@ func (s *Projection) checkOwned(t p.InstallTarget) (map[string][]byte, error) {
 
 func (s *Projection) syncIndex(t p.InstallTarget, records p.Records) error {
 	rows, rowErr := s.wantedRows(t, records)
+	return errors.Join(rowErr, s.writeIndexRows(t, rows, rowErr == nil, false))
+}
+
+// allowEmpty 仅在没有跳过项时授权撤下零行索引。preserveUnknown 用于显式索引操作。
+func (s *Projection) writeIndexRows(t p.InstallTarget, rows map[string]indexRow, allowEmpty, preserveUnknown bool) error {
 	exists, err := directory(t.IndexPath)
 	if err != nil {
 		return err
 	}
 	var files map[string][]byte
 	if exists {
-		if files, err = s.checkOwned(t); err != nil {
-			return errors.Join(rowErr, err)
+		if files, err = s.checkOwned(t, preserveUnknown); err != nil {
+			return err
 		}
 	}
 	if len(rows) == 0 {
-		if rowErr != nil {
-			return rowErr
+		if !allowEmpty {
+			return nil
 		}
 		var artifacts []string
 		if exists {
@@ -163,24 +174,24 @@ func (s *Projection) syncIndex(t p.InstallTarget, records p.Records) error {
 	if t.IndexMode == cliMode {
 		info, err := os.Stat(s.search)
 		if !filepath.IsAbs(s.search) || err != nil || !searchExecutable(info, s.search) {
-			return errors.Join(rowErr, blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。"))
+			return blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
 		}
 	}
 	if !exists {
 		if err := os.Mkdir(t.IndexPath, 0o755); err != nil {
-			return errors.Join(rowErr, err)
+			return err
 		}
 		owner, err := json.Marshal(indexOwner(t.Claim.Host))
 		if err == nil {
 			err = writeArtifact(artifact{path: filepath.Join(t.IndexPath, markerName), data: owner})
 		}
 		if err != nil {
-			return errors.Join(rowErr, err)
+			return err
 		}
 	}
 	data, err := encodeRows(rows, t.IndexMode)
 	if err != nil {
-		return errors.Join(rowErr, err)
+		return err
 	}
 	name, alternate := dataFiles(t.IndexMode)
 	for path, after := range map[string][]byte{
@@ -188,30 +199,30 @@ func (s *Projection) syncIndex(t p.InstallTarget, records p.Records) error {
 		filepath.Join(t.IndexPath, name):       data,
 	} {
 		if err := putFile(path, files[path], after); err != nil {
-			return errors.Join(rowErr, err)
+			return err
 		}
 	}
 	if err := removeIfExists(filepath.Join(t.IndexPath, alternate)); err != nil {
-		return errors.Join(rowErr, err)
+		return err
 	}
 	if t.IndexMode == cliMode {
 		if target, err := os.Readlink(link); err != nil || target != s.search {
 			if err := removeIfExists(link); err != nil {
-				return errors.Join(rowErr, err)
+				return err
 			}
 			if err := writeArtifact(artifact{path: link, link: s.search}); err != nil {
-				return errors.Join(rowErr, err)
+				return err
 			}
 		}
 	} else if err := removeIfExists(link); err != nil {
-		return errors.Join(rowErr, err)
+		return err
 	}
 	if t.RulePath != "" {
 		if err := updateRule(t); err != nil {
-			return errors.Join(rowErr, err)
+			return err
 		}
 	}
-	return rowErr
+	return nil
 }
 
 func putFile(path string, before, after []byte) error {

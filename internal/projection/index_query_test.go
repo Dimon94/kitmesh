@@ -124,7 +124,7 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 POSIX 进程替身验证零执行")
 	}
-	for _, name := range []string{"缺入口", "错指", "普通文件", "应用工具是外链", "应用工具不可执行", "外来索引", "模式不符", "缺索引", "登记损坏"} {
+	for _, name := range []string{"缺入口", "错指", "普通文件", "应用工具是外链", "应用工具不可执行", "应用工具缺失", "外来索引", "模式不符", "缺索引", "登记损坏"} {
 		t.Run(name, func(t *testing.T) {
 			l := testkit.New(t)
 			helper := filepath.Join(l.Home, "app", "skill-search")
@@ -163,6 +163,9 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 					t.Fatal(err)
 				}
 				path = helper
+			case "应用工具缺失":
+				remove(t, helper)
+				path = helper
 			case "外来索引":
 				path = filepath.Join(index, ".kitmesh-managed.json")
 				testkit.Write(t, path, `{"kind":"other"}`)
@@ -181,6 +184,12 @@ func TestIndexQueryExecutionGuards(t *testing.T) {
 			queryResult(t, r, p.Unchecked, path, "")
 			if path == helper && !strings.Contains(r.Next, "重新安装 KitMesh") {
 				t.Fatalf("查询工具问题应提示重新安装：%+v", r)
+			}
+			if name == "应用工具缺失" {
+				_, err := os.Lstat(helper)
+				if !os.IsNotExist(err) || r.Issue.RawErr != err.Error() {
+					t.Fatalf("系统原文为 %q，期望 %v", r.Issue.RawErr, err)
+				}
 			}
 			absent(t, marker)
 		})
@@ -239,7 +248,7 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 		code                       int
 	}{
 		{"参数和环境", fmt.Sprintf(`[ "$0" = '%s' ] && [ "$#" -eq 1 ] && [ "$1" = alpha ] && [ "$(pwd -P)" = '%s' ] && [ -z "$KITMESH_QUERY_SENTINEL" ] || exit 9; printf '%%s\n' '%s'`, helper, index, alpha), "", "", p.Verified, 0},
-		{"非零退出", "printf '替身查询失败' >&2; exit 7", index, "替身查询失败", p.IndexQueryExit, 7},
+		{"非零退出", "printf ' 替身查询失败\n' >&2; exit 7", index, "非零退出", p.IndexQueryExit, 7},
 		{"零命中", "exit 0", alpha, "首行", p.IndexQueryMismatch, 0},
 		{"错误首行", fmt.Sprintf("printf '%%s\n' '%s' '%s'", beta, alpha), alpha, "首行", p.IndexQueryMismatch, 0},
 		{"索引外路径", fmt.Sprintf("printf '%%s\n' '%s' '%s'", alpha, filepath.Join(l.Home, "outside")), index, "索引外", p.IndexQueryMismatch, 0},
@@ -255,6 +264,9 @@ func TestIndexQueryProcessFailures(t *testing.T) {
 			}
 			r := f.projector.VerifyIndexQuery(t.Context(), p.Claude)
 			queryResult(t, r, tt.outcome, tt.path, tt.reason)
+			if tt.outcome == p.IndexQueryExit && r.Issue.RawErr != " 替身查询失败\n" {
+				t.Fatalf("查询错误原文不符：%q", r.Issue.RawErr)
+			}
 			if r.ExitCode != tt.code || len(r.Issue.Reason) > 2048 {
 				t.Fatalf("退出码或诊断上限不符：%+v", r)
 			}

@@ -44,7 +44,7 @@ func TestSkillIndexMenu(t *testing.T) {
 				t.Fatal(part, text)
 			}
 		}
-		for _, label := range []string{"修复索引", "重试静态索引", "使用 CLI Top-5", "切回静态", "使用检查"} {
+		for _, label := range []string{"重试静态索引", "使用检查", "一键全修"} {
 			if _, ok := view.AccessNamed(label); ok {
 				t.Fatal(label)
 			}

@@ -166,6 +166,9 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 // 每次请求用自己的等待对象。只合并当前请求的结果，保留读取期间发生的搜索等更新。
 func (a *App) readInspection(pending *Inspection, read func() *Inspection, baseUses *readmodel.ProjectUses) {
 	m := a.model.Peek()
+	if m.Inspection == nil || m.Inspection.Report.Scope != pending.Report.Scope || m.Inspection.Row.RowID != pending.Row.RowID {
+		a.clearIndexActionPreview(&m)
+	}
 	m.Inspection = pending
 	a.model.Set(m)
 	publish := func(result *Inspection) {
@@ -278,6 +281,7 @@ func (a *App) ObserveAntigravity(path, runtime string) {
 func (a *App) CloseInspection() {
 	m := a.model.Peek()
 	m.Inspection = nil
+	a.clearIndexActionPreview(&m)
 	a.model.Set(m)
 }
 

@@ -366,9 +366,9 @@ func TestS28SessionResidueAndCorruptHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(path, 0o600) })
-		if _, err := h.Load(); os.Geteuid() != 0 && (!errors.Is(err, os.ErrPermission) ||
-			!strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "修复后重新扫描")) {
-			t.Fatalf("历史读取错误缺少权限、路径或恢复操作：%v", err)
+		_, err := h.Load()
+		if os.Geteuid() != 0 {
+			assertHistoryPermissionFailure(t, err, path)
 		}
 	}
 }
@@ -393,11 +393,17 @@ func TestHistoryAppendPermissionFailureReportsDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
-	err = h.Append([]p.LoadSnapshot{snapshot(now, p.Codex, 20)})
-	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "修复后重新扫描") {
-		t.Errorf("历史写入错误缺少权限、目标路径或恢复操作：%v", err)
-	}
+	assertHistoryPermissionFailure(t, h.Append([]p.LoadSnapshot{snapshot(now, p.Codex, 20)}), path)
 	if after, err := os.ReadFile(path); err != nil || string(before) != string(after) {
 		t.Fatalf("写入失败改动了历史：%v", err)
+	}
+}
+
+func assertHistoryPermissionFailure(t *testing.T, err error, path string) {
+	t.Helper()
+	var raw *os.PathError
+	if !errors.Is(err, os.ErrPermission) || !errors.As(err, &raw) || !strings.Contains(err.Error(), path) ||
+		!strings.Contains(err.Error(), "修复后重新扫描") || !strings.HasSuffix(err.Error(), "系统原文："+raw.Error()) {
+		t.Errorf("历史错误缺少权限、目标路径、恢复操作或系统原文：%v", err)
 	}
 }

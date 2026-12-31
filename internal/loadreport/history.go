@@ -24,14 +24,6 @@ type History struct {
 	mu   sync.Mutex
 }
 
-type historyIOError struct {
-	message string
-	cause   error
-}
-
-func (e historyIOError) Error() string { return e.message }
-func (e historyIOError) Unwrap() error { return e.cause }
-
 func NewHistory(locations personal.Locations) *History {
 	return &History{path: filepath.Join(locations.ConfigDir, "com.dimon.kitmesh", "load-history.json")}
 }
@@ -63,7 +55,7 @@ func (h *History) load() ([]personal.LoadSnapshot, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, historyIOError{fmt.Sprintf("无法读取用法历史 %s。请检查文件和读取权限，修复后重新扫描。", h.path), err}
+		return nil, fmt.Errorf("无法读取用法历史 %s。请检查文件和读取权限，修复后重新扫描。系统原文：%w", h.path, err)
 	}
 	var records []snapshotRecord
 	if err := json.Unmarshal(data, &records); err != nil {
@@ -107,7 +99,7 @@ func (h *History) Append(changes []personal.LoadSnapshot) error {
 		return nil
 	}
 	if err := h.replace(result); err != nil {
-		return historyIOError{fmt.Sprintf("无法保存用法历史 %s。请检查写入权限和磁盘空间，修复后重新扫描。", h.path), err}
+		return fmt.Errorf("无法保存用法历史 %s。请检查写入权限和磁盘空间，修复后重新扫描。系统原文：%w", h.path, err)
 	}
 	return nil
 }

@@ -423,13 +423,15 @@ func (e entryPlan) digest() string {
 	return bodyHash(b.Bytes())
 }
 
+// removeEntry 核对标记、正文摘要、资源链接与隔离策略，以摘要一致的正文头末行判断是否常驻。
+// apply 为假时只返回待删路径。先撤资源和 agents，再撤正文，最后撤标记，供中断后核实档位与归属。
 func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 	exists, err := directory(t.Path)
 	if err != nil || !exists {
 		return nil, err
 	}
 	ownerPath := filepath.Join(t.Path, markerName)
-	recovery := entryRecovery(t.Path) + "重新检查后再次确认。"
+	recovery := entryRecovery(t.Path) + "移走后重新检查或重新预览，再确认。"
 	badDigest := "入口标记的正文摘要格式无法识别，整处保留。" + recovery
 	owner, err := readMarker(ownerPath)
 	var wrongType markerBodyHashTypeError
@@ -461,11 +463,17 @@ func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 		return nil, blocked(bodyPath, "正文与标记记录不符，整处保留。"+recovery)
 	}
 	isolated := bodyExists && isolatedEntryBody(body)
-	linksTo := func(path, dir string) bool {
-		target, err := os.Readlink(path)
-		return err == nil && filepath.Base(target) == filepath.Base(path) && pathmatch.Directory(filepath.Dir(target), dir)
-	}
 	const foreign = "入口含非受管内容，整处保留。"
+	checkLink := func(path, dir string) error {
+		target, err := os.Readlink(path)
+		if errors.Is(err, os.ErrPermission) {
+			return exitAccessError(err)
+		}
+		if err != nil || filepath.Base(target) != filepath.Base(path) || !pathmatch.Directory(filepath.Dir(target), dir) {
+			return blocked(path, foreign+"请移走后重新撤回。")
+		}
+		return nil
+	}
 	var files []string
 	names, err := os.ReadDir(t.Path)
 	if err != nil {
@@ -490,28 +498,28 @@ func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
 				child := filepath.Join(path, c.Name())
 				switch {
 				case c.Name() != "openai.yaml":
-					if !linksTo(child, filepath.Join(string(t.Original.Path), "agents")) {
-						return nil, blocked(child, foreign+"请移走后重新撤回。")
+					if err := checkLink(child, filepath.Join(string(t.Original.Path), "agents")); err != nil {
+						return nil, err
 					}
 				case !bodyExists:
 					return nil, blocked(child, "入口缺少 SKILL.md，无法确认此文件的来源，整处保留。"+recovery)
 				case !isolated:
-					return nil, blocked(child, "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件后重新检查。")
+					return nil, blocked(child, "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件，重新检查或重新预览后再确认。")
 				default:
 					data, err := readRegular(child)
 					if accessErr := exitAccessError(err); accessErr != nil {
 						return nil, accessErr
 					}
 					if err != nil || string(data) != isolationPolicy {
-						return nil, blocked(child, foreign+"请移走此文件后重新检查。")
+						return nil, blocked(child, foreign+"请移走此文件，重新检查或重新预览后再确认。")
 					}
 				}
 				files = append(files, child)
 			}
 			files = append(files, path)
 		default:
-			if !linksTo(path, string(t.Original.Path)) {
-				return nil, blocked(path, foreign+"请移走后重新撤回。")
+			if err := checkLink(path, string(t.Original.Path)); err != nil {
+				return nil, err
 			}
 			files = append(files, path)
 		}

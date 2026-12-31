@@ -333,11 +333,11 @@ func TestExitEntryOwnershipRecheck(t *testing.T) {
 						assertStopAccessIssue(t, &p.Issue{Path: item.Path, Reason: item.Reason, RawErr: item.RawErr}, body)
 					case moveEntry:
 						if !strings.Contains(item.Reason, entry+" 移到所有 AI 的技能目录之外") ||
-							!strings.Contains(item.Reason, "重新检查") || !strings.Contains(item.Reason, "保留其中的文件") {
+							!strings.HasSuffix(item.Reason, "保留其中的文件。移走后重新检查或重新预览，再确认。") {
 							t.Errorf("应给出可执行的文件夹恢复动作：%s", item.Reason)
 						}
 					default:
-						if !strings.Contains(item.Reason, "移走") || !strings.Contains(item.Reason, "重新检查") {
+						if !strings.HasSuffix(item.Reason, "请移走此文件，重新检查或重新预览后再确认。") {
 							t.Errorf("应给出可执行的文件恢复动作：%s", item.Reason)
 						}
 					}
@@ -457,4 +457,123 @@ func assertExitPathMissing(t *testing.T, path string) {
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Errorf("路径应已撤下：%s，%v", path, err)
 	}
+}
+
+func TestExitEntryOwnershipRetainsLinkAccessError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录访问权限限制")
+	}
+	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
+		t.Run(string(action), func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "antigravity", "codex")
+			source := filepath.Join(l.Home, "alpha", "agents", "AAA.txt")
+			testkit.Write(t, source, "受管 agents 资源\n")
+			a, id, entry := installExitSkill(t, l, p.Indexed)
+			host := p.Host("")
+			if action == app.ExitStopHost {
+				host = p.Antigravity
+			}
+			agents := filepath.Join(entry, "agents")
+			link := filepath.Join(agents, "AAA.txt")
+			if target, err := os.Readlink(link); err != nil || target != source {
+				t.Fatalf("安装未生成受管链接：%s %v", target, err)
+			}
+			index := filepath.Join(filepath.Dir(entry), "kitmesh-skill-index")
+			before := snapshotStopFiles(t, source, link, filepath.Join(agents, "openai.yaml"),
+				filepath.Join(entry, "SKILL.md"), filepath.Join(entry, ".kitmesh-managed.json"),
+				filepath.Join(entry, "AAA.txt"), filepath.Join(index, "catalog.tsv"),
+				filepath.Join(index, ".kitmesh-managed.json"), filepath.Join(l.Home, ".gemini", "GEMINI.md"),
+				filepath.Join(support(l), "registry.json"))
+
+			chmodPath(t, agents, 0444)
+			t.Cleanup(func() { _ = os.Chmod(agents, 0755) })
+			if children, err := os.ReadDir(agents); err != nil || len(children) != 2 || children[0].Name() != "AAA.txt" {
+				t.Fatalf("夹具须能列出目录且先遇到链接：%v %v", children, err)
+			}
+			_, readErr := os.Readlink(link)
+			if !os.IsPermission(readErr) {
+				t.Fatalf("夹具须让 Readlink 返回权限错误：%v", readErr)
+			}
+			first := a.PreviewExit("alpha", id, action, host)
+			chmodPath(t, agents, 0755)
+			assertStopFiles(t, before)
+			if target, err := os.Readlink(link); err != nil || target != source {
+				t.Errorf("拒绝后受管链接变化：%s %v", target, err)
+			}
+			if first.ID != 0 || first.Err == nil || first.Exit == nil {
+				t.Fatalf("权限不足时预览仍可确认：%+v", first)
+			}
+			i := slices.IndexFunc(first.Exit.Items, func(item app.ExitItem) bool {
+				return item.Status == app.ExitFailed && item.Host == p.Antigravity && item.Path == link
+			})
+			if i < 0 {
+				t.Errorf("退出预览未定位不可读的链接：%v", first.Err)
+			} else {
+				item := first.Exit.Items[i]
+				assertStopAccessIssue(t, &p.Issue{Path: item.Path, Reason: item.Reason, RawErr: item.RawErr}, link)
+				if item.RawErr != readErr.Error() {
+					t.Errorf("未保留 Readlink 错误原文：得到 %q，预期 %q", item.RawErr, readErr)
+				}
+			}
+
+			a.RecheckExposure()
+			confirmExitOwnership(t, a, a.Model().ExposurePreview, action)
+			assertExitPathMissing(t, entry)
+			assertStopFiles(t, map[string][]byte{source: before[source]})
+		})
+	}
+}
+
+func TestExitEntryOwnershipRepreviewsBatchStopAfterMovingEntry(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "antigravity")
+	levels := map[p.Host]p.ExposureLevel{p.Antigravity: p.Indexed}
+	_, alpha, ao := batch1InstallPersonal(t, l, "alpha", levels)
+	a, beta, bo := batch1InstallPersonal(t, l, "beta", levels)
+	items := []p.Selection{
+		batch2Selection(t, a, alpha.ID, ao.Path, p.Antigravity, p.Disabled),
+		batch2Selection(t, a, beta.ID, bo.Path, p.Antigravity, p.Disabled),
+	}
+	root := filepath.Join(l.Home, ".gemini", "config", "skills")
+	alphaDir, betaDir := filepath.Join(root, "alpha"), filepath.Join(root, "beta")
+	marker := filepath.Join(alphaDir, ".kitmesh-managed.json")
+	raw := strings.Replace(string(readFile(t, marker)), `"generatedBodySHA256"`, `"ignored"`, 1)
+	testkit.Write(t, marker, raw)
+	first := planScopedIndex(t, a, items, 1)
+	if first.Impact.Targets[0].Claim.ID != beta.ID || len(first.Impact.Skipped) != 1 {
+		t.Fatalf("批量停用应仅跳过缺摘要的入口：%+v", first.Impact)
+	}
+	skip := first.Impact.Skipped[0]
+	if skip.Location != items[0].Location || skip.Path != marker || !strings.Contains(skip.Reason, "入口标记缺少正文摘要") ||
+		!strings.HasSuffix(skip.Reason, "移走后重新检查或重新预览，再确认。") {
+		t.Errorf("缺摘要未告知可用的批量重选路径：%+v", skip)
+	}
+
+	saved := filepath.Join(l.Home, "保留的入口")
+	if err := os.Rename(alphaDir, saved); err != nil {
+		t.Fatal(err)
+	}
+	a.CancelPreview()
+	if a.Model().ExposurePreview != nil {
+		t.Fatal("取消后仍持有旧预览")
+	}
+	next := planScopedIndex(t, a, items, 2)
+	if next.ID == first.ID || len(next.Impact.Skipped) != 0 {
+		t.Fatalf("重新预览未纳入两项停用：%+v", next)
+	}
+	if err := a.ConfirmExposurePlan(next.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report := a.Model().ExposureReport; report == nil || report.Err != nil || len(report.Outcomes) != 2 {
+		t.Fatalf("重新确认未完成两项停用：%+v", report)
+	}
+	for _, item := range items {
+		exposureClaim(t, a, item, p.Disabled)
+	}
+	assertExitPathMissing(t, alphaDir)
+	assertExitPathMissing(t, betaDir)
+	assertStopFiles(t, map[string][]byte{filepath.Join(saved, filepath.Base(marker)): []byte(raw)})
 }

@@ -416,11 +416,12 @@ func TestBatch1S11WindowCodexTwoLevelsAndConfigDrift(t *testing.T) {
 	testkit.Write(t, configPath, driftedConfig)
 	clickAll(t, v, "确认更改")
 
-	if res := a.Model().Exposure; res == nil || res.Err == nil || strings.Count(res.Err.Error(), configPath) != 1 || strings.Contains(res.Err.Error(), "请重新应用") {
-		t.Fatalf("配置漂移后应仅报一次路径且无请重新应用：%+v", res)
+	if res := a.Model().Exposure; res == nil || res.Err == nil || strings.Contains(res.Err.Error(), "请重新应用") {
+		t.Fatalf("配置漂移后应拒写且无请重新应用：%+v", res)
 	}
 	joinedTexts := strings.Join(v.Texts(), " ")
-	if !strings.Contains(joinedTexts, configPath) || strings.Contains(joinedTexts, "请重新应用") {
+	if strings.Count(joinedTexts, configPath) != 1 || strings.Count(joinedTexts, "配置文件在预览后被改动。") != 1 ||
+		strings.Count(joinedTexts, "重新选择") != 1 || !v.HasText("上次确认已失效，请重新选择。") || v.HasExactText("原文") || strings.Contains(joinedTexts, "请重新应用") {
 		t.Fatalf("窗口漂移错误提示不符：%v", v.Texts())
 	}
 	if got, err := os.ReadFile(configPath); err != nil || string(got) != driftedConfig {
@@ -647,16 +648,7 @@ func TestProjectDialogRead(t *testing.T) {
 				if !v.HasExactText("未完成") || !v.HasText("项目配置不可解析") || v.HasExactText("更改档位") {
 					t.Fatal(v.Texts())
 				}
-				if tc.host == p.Codex && !drift {
-					if v.HasExactText("原文") {
-						t.Error(v.Texts())
-					}
-					continue
-				}
-				reason := hostNames([]p.Host{tc.host}) + " " + gap + "。"
-				if !drift {
-					reason += "请修复或移走该文件后重试。"
-				}
+				reason := hostNames([]p.Host{tc.host}) + " " + gap + "。请修复或移走该文件后重试。"
 				text := strings.Join(v.Texts(), "\n")
 				// Codex 的扫描提示还会单独列出读取失败的文件。
 				if strings.Count(text, reason) != 1 || !v.HasExactText("路径") || !v.HasExactText(config) ||
@@ -665,7 +657,14 @@ func TestProjectDialogRead(t *testing.T) {
 				}
 				clickAll(t, v, "复制详情")
 				detail := v.Clipboard()
-				if drift && (!v.HasText("上次确认已失效，请重新选择。") || !strings.Contains(detail, "上次确认已失效，请重新选择。")) {
+				status := "上次确认已失效，请重新选择。"
+				if !drift {
+					status = "本次未执行，配置和登记均未改动。"
+					if strings.Contains(detail, "已变化") || v.HasText("已变化") {
+						t.Error(detail)
+					}
+				}
+				if strings.Count(text, status) != 1 || strings.Count(detail, status) != 1 {
 					t.Error(v.Texts(), detail)
 				}
 				if !strings.Contains(detail, "路径："+config) || strings.Count(detail, config) != 1 || strings.Count(detail, reason) != 1 {
@@ -802,58 +801,148 @@ func TestProjectDialogMixedFailure(t *testing.T) {
 	testkit.SourceHosts(t, l, "pi", "codex")
 	root := filepath.Join(l.Home, "Atlas")
 	testkit.Write(t, filepath.Join(root, ".agents/skills/lint/SKILL.md"), "---\nname: lint\ndescription: 检查\n---\n")
-	a := app.Open(l)
-	if err := a.AddProject(root); err != nil {
+	if err := app.Open(l).AddProject(root); err != nil {
 		t.Fatal(err)
 	}
+	posts := make(chan func(), 4)
+	a := app.OpenWithPost(l, func(fn func()) { posts <- fn })
+	defer a.TerminateInFlight()
+	(<-posts)()
 	a.SelectScope(app.Projects)
 	v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 594)
 	defer v.Close()
-	clickAll(t, v, "lint 档位 常驻自动", "停用", "确认更改")
-	if !v.HasText("上次操作 · lint · Codex 已停用。") {
-		t.Fatal(v.Texts())
+	preview := func(from, to string) {
+		t.Helper()
+		clickAll(t, v, "lint 档位 "+from, to)
+		if c := a.Model().ExposurePreview; c == nil || !c.Reading || len(c.Impact.Targets) != 2 {
+			t.Fatal(v.Texts())
+		}
+		(<-posts)()
+		v.Frame()
 	}
-	config := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
-	original, err := os.ReadFile(config)
-	if err != nil {
-		t.Fatal(err)
+	confirm := func() {
+		t.Helper()
+		clickAll(t, v, "确认更改")
+		(<-posts)()
+		v.Frame()
 	}
-	testkit.Write(t, config, "!")
-	before := treeDigests(t, l.Home, l.ConfigDir)
-	change := func() { clickAll(t, v, "lint 档位 停用", "常驻自动", "确认更改") }
-	change()
-	assertSameDigests(t, "Pi 解析失败时混选拒写", before, treeDigests(t, l.Home, l.ConfigDir))
-	const pi = "Pi 项目配置不可解析。请修复或移走该文件后重试。"
-	const codex = "Pi 项目配置不可解析，本次未执行 Codex。请修复 Pi 配置后重新选择。"
-	text := strings.Join(v.Texts(), "\n")
-	if strings.Count(text, "未完成") != 2 || !v.HasExactText(pi) || !v.HasExactText(codex) || v.HasText("上次操作 · lint · Codex") || v.HasText("已完成") || v.HasText("已更改") {
-		t.Fatal(text)
+	disable := func() {
+		t.Helper()
+		preview("常驻自动", "停用")
+		confirm()
+		if v.HasText("未完成") || v.HasText("本次未执行") || v.HasText("请重新选择") {
+			t.Fatal(v.Texts())
+		}
+		records, err := registry.New(l).Load()
+		if err != nil || len(records.ProjectClaims) != 2 || !slices.Equal(records.ProjectClaims, a.Model().Records.ProjectClaims) {
+			t.Fatal(err, records.ProjectClaims)
+		}
+		for _, host := range []p.Host{p.Pi, p.Codex} {
+			u, ok := a.Model().ProjectUse(p.CanonicalPath(root), p.CanonicalPath(filepath.Join(root, ".agents/skills/lint")), host)
+			if !ok || u.Level != p.Disabled || u.Registered != p.Disabled {
+				t.Fatal(host, u)
+			}
+		}
 	}
-	report := a.Model().ExposureReport
-	if report == nil || len(report.Outcomes) != 2 {
-		t.Fatal(report)
+	pi := filepath.Join(l.Home, ".pi/agent/kitmesh-project-skills.json")
+	codex := filepath.Join(l.Home, ".codex/config.toml")
+	reject := func() {
+		t.Helper()
+		before := treeDigests(t, l.Home, l.ConfigDir)
+		confirm()
+		assertSameDigests(t, "混选拒写", before, treeDigests(t, l.Home, l.ConfigDir))
+		report := a.Model().ExposureReport
+		if report == nil || len(report.Outcomes) != 2 || strings.Count(strings.Join(v.Texts(), "\n"), "未完成") != 2 || v.HasText("上次操作 · lint") || v.HasText("已完成") || v.HasText("已更改") {
+			t.Fatal(v.Texts())
+		}
+		for _, o := range report.Outcomes {
+			if o.Err == nil || !o.Unverified || o.AppliedProject {
+				t.Fatal(o)
+			}
+		}
 	}
-	i := slices.IndexFunc(report.Outcomes, func(o app.ExposureTargetOutcome) bool { return o.Host == p.Codex })
-	if i < 0 {
-		t.Fatal(report.Outcomes)
-	}
-	if o := report.Outcomes[i]; o.Err == nil || o.Err.Error() != codex || !o.Unverified || o.AppliedProject {
-		t.Fatal(o)
-	}
-	testkit.Write(t, config, string(original))
-	change()
-	if v.HasText("未完成") || v.HasText(pi) || v.HasText(codex) || !v.HasText("上次操作 · lint · Codex 已改为常驻自动。") || !v.HasText("上次操作 · lint · Pi 已改为常驻自动。") {
-		t.Fatal(v.Texts())
+	for _, tc := range []struct{ path, broken, host, other, raw string }{
+		{pi, "!", "Pi", "Codex", "invalid character '!' looking for beginning of value"},
+		{pi, "", "Pi", "Codex", "unexpected end of JSON input"},
+		{codex, "[skills.\n", "Codex", "Pi", ""},
+	} {
+		disable()
+		if !v.HasText("上次操作 · lint · Codex 已停用。") {
+			t.Fatal(v.Texts())
+		}
+		original, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testkit.Write(t, tc.path, tc.broken)
+		preview("停用", "常驻自动")
+		reject()
+		reason := tc.host + " 项目配置不可解析"
+		if tc.broken == "" {
+			reason += "，文件为空"
+		}
+		reason += "。请修复或移走该文件后重试。"
+		skipped := tc.host + " 项目配置不可解析，本次未执行 " + tc.other + "。请修复 " + tc.host + " 配置后重新选择。"
+		text := strings.Join(v.Texts(), "\n")
+		for _, want := range []string{reason, skipped, "本次未执行，配置和登记均未改动。"} {
+			if strings.Count(text, want) != 1 {
+				t.Fatal(text)
+			}
+		}
+		if v.HasText("已变化") || !v.HasExactText("路径") || !v.HasExactText(tc.path) || v.HasExactText("原文") != (tc.raw != "") || tc.raw != "" && strings.Count(text, tc.raw) != 1 {
+			t.Fatal(text)
+		}
+		for _, o := range a.Model().ExposureReport.Outcomes {
+			if hostNames([]p.Host{o.Host}) == tc.other && o.Err.Error() != skipped {
+				t.Fatal(o)
+			}
+		}
+		testkit.Write(t, tc.path, string(original))
+		preview("停用", "常驻自动")
+		confirm()
+		if v.HasText("未完成") || v.HasText("本次未执行") || !v.HasText("上次操作 · lint · Codex 已改为常驻自动。") || !v.HasText("上次操作 · lint · Pi 已改为常驻自动。") {
+			t.Fatal(v.Texts())
+		}
 	}
 
-	// 预览之后才损坏时，未执行的 Codex 不应复用 Pi 的解析错误。
-	clickAll(t, v, "lint 档位 常驻自动", "停用")
-	testkit.Write(t, config, "!")
-	before = treeDigests(t, l.Home, l.ConfigDir)
-	clickAll(t, v, "确认更改")
-	assertSameDigests(t, "混选确认失效", before, treeDigests(t, l.Home, l.ConfigDir))
-	text = strings.Join(v.Texts(), "\n")
-	if strings.Count(text, "未完成") != 2 || strings.Count(text, "Pi 项目配置不可解析。") != 1 || strings.Count(text, "invalid character '!' looking for beginning of value") != 1 || !v.HasExactText("项目配置已变化，本次未执行。上次确认已失效，请重新选择。") {
+	const skipped = "项目配置已变化，本次未执行。上次确认已失效，请重新选择。"
+	for _, tc := range []struct{ path, changed string }{
+		{pi, "{ }\n"},
+		{codex, "# 只改注释\n"},
+	} {
+		testkit.Write(t, pi, "{}\n")
+		testkit.Write(t, codex, "# 原配置\n")
+		preview("常驻自动", "停用")
+		testkit.Write(t, tc.path, tc.changed)
+		reject()
+		text := strings.Join(v.Texts(), "\n")
+		for _, o := range a.Model().ExposureReport.Outcomes {
+			if o.ProjectConfigPath == tc.path {
+				if len(o.Readback.Issues) != 1 || o.Readback.Issues[0].Path != tc.path || o.Readback.Issues[0].Reason != "配置文件在预览后被改动。" || o.Readback.Issues[0].RawErr != "" {
+					t.Error(o.Readback.Issues)
+				}
+			} else if o.Err.Error() != skipped {
+				t.Fatal(o)
+			}
+		}
+		if !v.HasExactText("路径") || !v.HasExactText(tc.path) || strings.Count(text, "配置文件在预览后被改动。") != 1 || !v.HasExactText(skipped) || v.HasExactText("原文") {
+			t.Fatal(text)
+		}
+		// 两张卡片各说明一次如何重新选择。
+		if strings.Count(text, "重新选择") != 2 || strings.Count(text, "上次确认已失效，请重新选择。") != 2 {
+			t.Error(text)
+		}
+		disable()
+		preview("停用", "常驻自动")
+		confirm()
+	}
+	preview("常驻自动", "停用")
+	testkit.Write(t, pi, "!")
+	reject()
+	text := strings.Join(v.Texts(), "\n")
+	if strings.Count(text, "Pi 项目配置不可解析。请修复或移走该文件后重试。") != 1 || strings.Count(text, "invalid character '!' looking for beginning of value") != 1 || !v.HasExactText(skipped) {
 		t.Fatal(text)
 	}
+	testkit.Write(t, pi, "{}\n")
+	disable()
 }

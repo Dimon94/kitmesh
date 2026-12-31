@@ -158,16 +158,29 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 				}
 			}
 		}
+		var withdrawn *projection.HostResidue
 		if scope.Workspace == "" {
 			facts.Residue = map[p.CanonicalPath][]projection.HostResidue{}
+			disabled := func(id p.SkillID) bool {
+				return slices.ContainsFunc(m.Records.Claims, func(c p.Claim) bool {
+					return c.ID == id && c.Host == scope.Host && c.Level == p.Disabled
+				})
+			}
 			for _, managed := range m.Records.Managed {
 				dir := p.CanonicalPath(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(managed.ID.RelativeDir)))
 				facts.Residue[dir] = proj.InspectResidue(m.Records, managed)
+				if dir == row.Dir && disabled(managed.ID) {
+					residue := proj.WithdrawnResidue(m.Records, managed, scope.Host)
+					withdrawn = &residue
+				}
 			}
 			targets, issues := proj.ClaimTargets(m.Records)
 			facts.Issues = append(facts.Issues, issues...)
 			for _, t := range targets {
-				facts.Readbacks = append(facts.Readbacks, proj.InspectInstallation(t))
+				// 停用没有应有入口，改由残留核对。
+				if t.Claim.Level != p.Disabled {
+					facts.Readbacks = append(facts.Readbacks, proj.InspectInstallation(t))
+				}
 			}
 		}
 		next.facts = facts
@@ -179,7 +192,9 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			a.reviewSamples(next)
 		}
 		if row.RowID != "" {
-			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues, entryPlaces(row, scope, routes, m))
+			places := entryPlaces(row, scope, routes, m)
+			places.Withdrawn = withdrawn
+			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues, places)
 			for _, hint := range slices.Concat(m.Residue.SharedConfigHints, m.Residue.UnverifiedPi) {
 				if hint.Host == scope.Host {
 					next.HostHints = append(next.HostHints, hint.Path)

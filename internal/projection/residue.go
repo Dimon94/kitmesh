@@ -43,6 +43,26 @@ func (s *Projection) ExitResidue(records p.Records, m p.ManagedSkill) []HostResi
 	return s.exitResidue(records, m, false)
 }
 
+// WithdrawnResidue 核对停用后所选宿主的残留。Entry 只列能确认归属的入口，归属不清的留在 Gaps。
+// 链接和没有受管标记的目录不是 KitMesh 的入口；路径无效的索引行不指向本技能。两者都不算残留或缺口。
+func (s *Projection) WithdrawnResidue(records p.Records, m p.ManagedSkill, host p.Host) HostResidue {
+	all := s.ExitResidue(records, m)
+	h := all[slices.IndexFunc(all, func(h HostResidue) bool { return h.Host == host })]
+	h.Gaps = slices.DeleteFunc(h.Gaps, func(gap p.Issue) bool {
+		if gap.Reason == invalidIndexPathReason {
+			return true
+		}
+		if filepath.Base(gap.Path) == markerName {
+			h.Entry = ""
+			_, err := os.Lstat(gap.Path)
+			return errors.Is(err, os.ErrNotExist)
+		}
+		info, err := os.Lstat(gap.Path)
+		return filepath.Base(gap.Path) == m.DirectorySlug && err == nil && info.Mode()&os.ModeSymlink != 0
+	})
+	return h
+}
+
 func (s *Projection) exitResidue(records p.Records, m p.ManagedSkill, reportMissingIndex bool) []HostResidue {
 	source := filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir), "SKILL.md")
 	profiles := hostprofile.Routes(s.locations.Home)

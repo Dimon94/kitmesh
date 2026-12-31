@@ -53,6 +53,8 @@ func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath, fo
 				ui.Text(projectGapDetail(u.Gap)).Selectable()
 				surfacePath(u.Gap.Path)
 			}
+		} else if d.Withdrawn != nil {
+			residueFacts(*d.Withdrawn)
 		} else if v.Report.Scope.Workspace == "" {
 			ui.Text("磁盘收录未知。没有该目标的索引读回。")
 		}

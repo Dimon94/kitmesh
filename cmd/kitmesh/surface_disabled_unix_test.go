@@ -1,0 +1,402 @@
+//go:build unix
+
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Dimon94/kitmesh/internal/app"
+	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/testkit"
+)
+
+var disabledHosts = []struct {
+	host          p.Host
+	name, command string
+	root          string
+}{
+	{p.Codex, "Codex", "codex", ".codex/skills"},
+	{p.Claude, "Claude Code", "claude", ".claude/skills"},
+	{p.Pi, "Pi", "pi", ".pi/agent/skills"},
+	{p.Antigravity, "Antigravity", "agy", ".gemini/config/skills"},
+}
+
+// 停用后不该再出现的安装提示和笼统报错。
+var disabledDenied = []string{"检查受阻", "尚未安装", "未安装（", "请检查目录和软链接", "读不到技能位置，"}
+
+// keepCopy 先存一份停用前的内容，返回放回原处的动作，用来合成停用后的残留。
+func keepCopy(t *testing.T, path string) func() {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := filepath.Join(t.TempDir(), "saved")
+	put := func(from, to string) {
+		t.Helper()
+		if info.IsDir() {
+			if err := os.RemoveAll(to); err != nil {
+				t.Fatal(err)
+			}
+			err = os.CopyFS(to, os.DirFS(from))
+		} else {
+			var data []byte
+			if data, err = os.ReadFile(from); err == nil {
+				err = os.WriteFile(to, data, 0o644)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(path, saved)
+	return func() { t.Helper(); put(saved, path) }
+}
+
+// stopAlpha 经公开的单个停用流程停用，并确认登记档位。
+func stopAlpha(t *testing.T, a *app.App, host p.Host) {
+	t.Helper()
+	a.Rescan()
+	managed := a.Model().Records.Managed
+	if len(managed) != 1 {
+		t.Fatalf("应只有一项受管技能 %+v", managed)
+	}
+	plan := a.PreviewExit("disabled-inspect", managed[0].ID, app.ExitStopHost, host)
+	if plan.ID == 0 || plan.Err != nil {
+		t.Fatalf("停用预览失败 %+v", plan)
+	}
+	if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+}
+
+// enableAlpha 经公开的改档流程设为直接启用。
+func enableAlpha(t *testing.T, a *app.App, host p.Host) {
+	t.Helper()
+	m := a.Model()
+	row := m.Catalog.Skills[0]
+	plan := a.PreviewExposurePlan("disabled-inspect", []p.Selection{{
+		Location: p.Location{RowID: row.RowID, Dir: row.Dir, DirectoryID: row.DirectoryID},
+		ID:       m.Records.Managed[0].ID, Original: m.Records.Originals[0], Host: host, Level: p.Direct,
+	}})
+	if plan.ID == 0 || plan.Err != nil {
+		t.Fatalf("启用预览失败 %+v", plan)
+	}
+	if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// disabledWindow 安装并停用。before 在停用前执行，它返回的动作在停用后布置现场。再从主窗口打开当前 AI 的使用检查。
+func disabledWindow(t *testing.T, host p.Host, levels map[p.Host]p.ExposureLevel, before func(l p.Locations) func()) (surfaceWindow, p.Locations) {
+	t.Helper()
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "claude", "pi", "agy")
+	a := installAlpha(t, l, levels)
+	after := before(l)
+	stopAlpha(t, a, host)
+	after()
+	a.Rescan()
+	w := openSurfaceWindow(t, a, l)
+	w.sameFiles(l, "打开", func() { w.open("alpha"); w.pick(host) })
+	return w, l
+}
+
+// sameFiles 比对登记和相关文件的内容。链接比对目标，不可读目录比对权限。
+func (w surfaceWindow) sameFiles(l p.Locations, label string, act func()) {
+	w.t.Helper()
+	shot := func() map[string]string {
+		out := map[string]string{}
+		for _, root := range []string{l.Home, l.ConfigDir} {
+			err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil && !errors.Is(err, fs.ErrPermission) {
+					return err
+				}
+				info, err := os.Lstat(path)
+				if err != nil {
+					return err
+				}
+				out[path] = info.Mode().String()
+				var data []byte
+				if info.Mode()&fs.ModeSymlink != 0 {
+					var to string
+					to, err = os.Readlink(path)
+					data = []byte(to)
+				} else if info.Mode().IsRegular() {
+					data, err = os.ReadFile(path)
+				}
+				out[path] += string(data)
+				return err
+			})
+			if err != nil {
+				w.t.Fatal(root, err)
+			}
+		}
+		return out
+	}
+	before := shot()
+	act()
+	assertSameDigests(w.t, label, before, shot())
+}
+
+func (w surfaceWindow) recheck(l p.Locations) {
+	w.t.Helper()
+	w.sameFiles(l, "重查", func() { w.click("重查") })
+}
+
+func (w surfaceWindow) expect(want, deny []string) string {
+	w.t.Helper()
+	panel := w.panel()
+	for _, text := range want {
+		if !strings.Contains(panel, text) {
+			w.t.Errorf("缺少「%s」\n%s", text, panel)
+		}
+	}
+	for _, text := range deny {
+		if strings.Contains(panel, text) {
+			w.t.Errorf("不应出现「%s」\n%s", text, panel)
+		}
+	}
+	return panel
+}
+
+// clean 断言彻底停用的默认画面。
+func (w surfaceWindow) clean(name string) {
+	w.t.Helper()
+	w.expect([]string{"KitMesh 的入口已撤回", "重新启用", "已停用（入口已撤回）"},
+		append([]string{"残留", "无法确认", "仍可读到", "复制路径"}, disabledDenied...))
+	if w.count("已在 "+name+" 停用") != 1 || w.count("已停用") != 1 {
+		w.t.Errorf("标题与当前用法应一致\n%s", w.panel())
+	}
+}
+
+func nothing(p.Locations) func() { return func() {} }
+
+func TestSurfaceDisabledClean(t *testing.T) {
+	for _, h := range disabledHosts {
+		for _, level := range []p.ExposureLevel{p.Direct, p.Indexed} {
+			t.Run(h.command+"-"+string(level), func(t *testing.T) {
+				w, l := disabledWindow(t, h.host, map[p.Host]p.ExposureLevel{h.host: level}, nothing)
+				w.clean(h.name)
+				w.recheck(l)
+				w.clean(h.name)
+			})
+		}
+	}
+}
+
+// 残留逐类出现，清掉后点「重查」恢复。
+func TestSurfaceDisabledResidue(t *testing.T) {
+	index := "kitmesh-skill-index"
+	for _, tt := range []struct {
+		name  string
+		host  int
+		level p.ExposureLevel
+		kept  string
+		path  string
+		card  string
+	}{
+		{"入口", 0, p.Direct, ".codex/skills/alpha", ".codex/skills/alpha", "KitMesh 的入口仍在这里"},
+		{"索引行", 1, p.Indexed, ".claude/skills/" + index, ".claude/skills/" + index + "/catalog.tsv", "索引的第 1 条记录仍指向"},
+		{"指引", 3, p.Indexed, ".gemini/GEMINI.md", ".gemini/GEMINI.md", "KitMesh 的短指引仍在这里"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := disabledHosts[tt.host]
+			var gone string
+			w, l := disabledWindow(t, h.host, map[p.Host]p.ExposureLevel{h.host: tt.level}, func(l p.Locations) func() {
+				gone = filepath.Join(l.Home, tt.kept)
+				return keepCopy(t, gone)
+			})
+			w.expect([]string{"已在 " + h.name + " 停用，但仍有残留", tt.card, "已停用（仍有残留", "再点「重查」"}, disabledDenied)
+			if n := w.count(filepath.Join(l.Home, tt.path)); n != 1 {
+				t.Errorf("残留位置应只出一张卡 %d\n%s", n, w.panel())
+			}
+			if err := os.RemoveAll(gone); err != nil {
+				t.Fatal(err)
+			}
+			w.recheck(l)
+			w.clean(h.name)
+		})
+	}
+}
+
+// 停用只撤 KitMesh 的入口，共享目录、原件目录和用户自己的链接仍会被读到。
+func TestSurfaceDisabledStillReadable(t *testing.T) {
+	link := func(t *testing.T, l p.Locations, rel string) string {
+		path := filepath.Join(l.Home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(l.Home, "alpha"), path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tt := range []struct{ name, rel string }{{"共享目录", ".agents/skills/alpha"}, {"用户链接", ".codex/skills/alpha"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var path string
+			w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct}, func(l p.Locations) func() {
+				return func() { path = link(t, l, tt.rel) }
+			})
+			w.expect([]string{"已在 Codex 停用，但仍可读到这个技能", "Codex 仍会读取这里", "已停用（仍可读到"}, append([]string{"残留", "无法确认", "此位置不是实际目录"}, disabledDenied...))
+			if w.count(path) != 1 {
+				t.Errorf("可读路径应出现一次\n%s", w.panel())
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			w.recheck(l)
+			w.clean("Codex")
+		})
+	}
+	t.Run("原件目录", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "claude", "codex")
+		dir := filepath.Join(l.Home, ".agents/skills/alpha")
+		testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 示例\n---\n")
+		a := app.Open(l)
+		a.PreviewSource(dir)
+		a.SelectInstall([]p.SkillID{a.Model().Preview.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Claude: p.Direct})
+		a.ConfirmInstall(a.Model().Preview.Review.ID)
+		a.CancelPreview()
+		a.Rescan()
+		enableAlpha(t, a, p.Codex)
+		stopAlpha(t, a, p.Codex)
+		w := openSurfaceWindow(t, a, l)
+		w.sameFiles(l, "打开", func() { w.open("alpha"); w.pick(p.Codex) })
+		w.expect([]string{"已在 Codex 停用，但仍可读到这个技能", "这里是技能原件", "已停用（仍可读到"}, append([]string{"残留"}, disabledDenied...))
+		if w.count(dir) != 1 {
+			t.Errorf("原件路径应出现一次\n%s", w.panel())
+		}
+	})
+}
+
+func TestSurfaceDisabledSameName(t *testing.T) {
+	var path string
+	w, _ := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct}, func(l p.Locations) func() {
+		path = filepath.Join(l.Home, ".codex/skills/alpha")
+		return func() {
+			testkit.Write(t, filepath.Join(path, "SKILL.md"), "---\nname: alpha\ndescription: 用户自己的\n---\n")
+		}
+	})
+	w.expect([]string{"已在 Codex 停用，但仍可读到同名技能", "同名技能"}, append([]string{"仍有残留", "无法确认"}, disabledDenied...))
+	if w.count(path) != 1 {
+		t.Errorf("同名目录应只出一张卡\n%s", w.panel())
+	}
+}
+
+// 读不到目录或索引时不能说已完全撤回。
+func TestSurfaceDisabledUnreadable(t *testing.T) {
+	t.Run("技能目录", func(t *testing.T) {
+		var root string
+		var restore func()
+		w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct}, func(l p.Locations) func() {
+			root = filepath.Join(l.Home, ".agents/skills")
+			return func() { restore = unreadableDir(t, root) }
+		})
+		w.expect([]string{"已在 Codex 停用，但部分位置无法确认", "已停用（部分位置无法确认", root, "再点「重查」"}, disabledDenied)
+		restore()
+		w.recheck(l)
+		w.clean("Codex")
+	})
+	t.Run("索引", func(t *testing.T) {
+		var file string
+		w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}, func(l p.Locations) func() {
+			file = filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv")
+			return func() { testkit.Write(t, file, "坏表\n") }
+		})
+		w.expect([]string{"已在 Codex 停用，但部分位置无法确认", "索引中有无效或重复的行"}, append([]string{"仍有残留"}, disabledDenied...))
+		if w.count(file) != 1 {
+			t.Errorf("索引路径应出现一次\n%s", w.panel())
+		}
+		if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+			t.Fatal(err)
+		}
+		w.recheck(l)
+		w.clean("Codex")
+	})
+}
+
+// 表里别人的坏行和别的 AI 的残留都不算到当前 AI。
+func TestSurfaceDisabledUnrelated(t *testing.T) {
+	t.Run("无关坏行", func(t *testing.T) {
+		w, _ := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed}, func(l p.Locations) func() {
+			file := filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, _, _ := strings.Cut(string(data), "\n")
+			return func() { testkit.Write(t, file, head+"\nother\t别人\t../other/SKILL.md\n") }
+		})
+		w.clean("Codex")
+	})
+	t.Run("另一个 AI", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex", "claude")
+		a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Claude: p.Direct})
+		restore := keepCopy(t, filepath.Join(l.Home, ".claude/skills/alpha"))
+		stopAlpha(t, a, p.Codex)
+		stopAlpha(t, a, p.Claude)
+		restore()
+		testkit.Write(t, filepath.Join(l.Home, ".claude/skills/kitmesh-skill-index/catalog.tsv"), "坏表\n")
+		a.Rescan()
+		w := openSurfaceWindow(t, a, l)
+		w.sameFiles(l, "打开", func() { w.open("alpha"); w.pick(p.Codex) })
+		w.clean("Codex")
+		w.sameFiles(l, "切换", func() { w.pick(p.Claude) })
+		w.expect([]string{"已在 Claude Code 停用，但仍有残留", "已停用（仍有残留、部分位置无法确认）", "索引中有无效或重复的行"}, disabledDenied)
+	})
+}
+
+func TestSurfaceDisabledBlocked(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "claude")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	entry := filepath.Join(l.Home, ".codex/skills/alpha")
+	restore := keepCopy(t, entry)
+	stopAlpha(t, a, p.Codex)
+	if err := os.Remove(filepath.Join(l.Home, "bin/codex")); err != nil {
+		t.Fatal(err)
+	}
+	w := openSurfaceWindow(t, a, l)
+	w.sameFiles(l, "打开", func() { w.open("alpha"); w.pick(p.Codex) })
+	w.expect([]string{"已在 Codex 停用", noClaudeApp, "KitMesh 的入口已撤回", "已停用（入口已撤回），Codex 受限"}, disabledDenied)
+	// 受限、残留和读不到叠加时逐条保留。
+	restore()
+	shared := filepath.Join(l.Home, ".agents/skills")
+	unreadableDir(t, shared)
+	w.recheck(l)
+	w.expect([]string{"已在 Codex 停用，但仍有残留", "部分位置无法确认", noClaudeApp, "KitMesh 的入口仍在这里", "Codex 受限"}, disabledDenied)
+	if w.count(entry) != 1 || w.count(shared) != 1 {
+		t.Errorf("每个位置应各出一张卡\n%s", w.panel())
+	}
+}
+
+// 启用档位的缺失仍受阻，从未选择的 AI 仍是尚未安装，重新启用后恢复正常。
+func TestSurfaceDisabledCounterexamples(t *testing.T) {
+	w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Claude: p.Direct}, func(l p.Locations) func() {
+		return func() {
+			if err := os.RemoveAll(filepath.Join(l.Home, ".claude/skills/alpha")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	w.clean("Codex")
+	w.pick(p.Claude)
+	w.expect([]string{"检查受阻", "入口未核实"}, []string{"停用"})
+	w.pick(p.Pi)
+	w.expect([]string{"尚未安装到 Pi"}, []string{"停用"})
+	w.pick(p.Codex)
+	enableAlpha(t, w.a, p.Codex)
+	w.view.Advance(time.Second)
+	w.recheck(l)
+	w.expect([]string{"在 Codex 中找到入口"}, []string{"停用", "检查受阻", "未核实。"})
+}

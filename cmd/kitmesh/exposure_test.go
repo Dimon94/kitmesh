@@ -598,7 +598,7 @@ func TestExposureResultInspectPersonalAndProject(t *testing.T) {
 		click("仅手动")
 		click("确认更改")
 		click("关闭")
-		if !has("未能更改档位") {
+		if !has("未完成") || !has("Pi 项目配置不可解析") {
 			t.Fatal("未显示项目改档失败", view.Texts())
 		}
 		click(inspectBtn)

@@ -149,7 +149,7 @@ func updateImpact(impact p.Impact, readers []p.Reach) {
 		if t.Claim.Level == p.Indexed {
 			updateLine("索引　" + t.IndexMode + "　" + indexFile(t))
 			if issue := t.Work.IndexIssue; issue != nil {
-				updateLine("保留　" + issue.Path + "　" + issue.Reason)
+				updateLine("保留　" + issue.Path + "　" + issue.Detail())
 			}
 		}
 	}
@@ -166,7 +166,7 @@ func keptUpdateEntries(impact p.Impact) {
 		}
 	}
 	for _, skip := range impact.Skipped {
-		updateLine("保留　" + hostNames([]p.Host{skip.Host}) + "　" + skip.Path + "　" + skip.Reason)
+		updateLine("保留　" + hostNames([]p.Host{skip.Host}) + "　" + skip.Path + "　" + skip.Detail())
 	}
 }
 
@@ -336,7 +336,7 @@ func updateResult(r p.Result, prefix string) {
 				updateLine("索引 · " + verificationText(b.Index) + "　" + indexFile(b.Target))
 			}
 			for _, issue := range b.Issues {
-				updateLine(issue.Path + "　" + issue.Reason)
+				updateLine(issue.Path + "　" + issue.Detail())
 			}
 		}
 	} else {

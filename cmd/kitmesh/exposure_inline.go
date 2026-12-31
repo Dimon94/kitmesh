@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -165,7 +167,7 @@ func renderTargetIssues(t p.InstallTarget) {
 		if iss == nil {
 			return
 		}
-		text := strings.Join(nonEmpty(iss.Path, iss.Reason), "：")
+		text := strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")
 		if text == "" || seen[text] {
 			return
 		}
@@ -176,7 +178,7 @@ func renderTargetIssues(t p.InstallTarget) {
 	renderAlert(t.Work.IndexIssue)
 	if iss := t.Work.RuleIssue; iss != nil {
 		if isPreservedRuleNotice(t) {
-			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Reason), "：")).Style(muted, s.BreakAll(true)).Selectable()
+			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")).Style(muted, s.BreakAll(true)).Selectable()
 		} else {
 			renderAlert(iss)
 		}
@@ -193,12 +195,13 @@ func confirmErrLines(c *app.ExposureConfirm) []string {
 	covered := map[string]bool{}
 	for _, sk := range c.Impact.Skipped {
 		addStructuredIssueCovered(covered, sk.Path, sk.Reason)
+		addStructuredIssueCovered(covered, sk.Path, sk.Detail())
 	}
 	return appendUniqueErrorEntries(nil, c.Err, covered)
 }
 
 func skipSummaryLine(skip p.Skip) string {
-	reason := skip.Reason
+	reason := skip.Detail()
 	if reason == "" && skip.Unchanged {
 		reason = "无需变化"
 	}
@@ -336,7 +339,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 					if c.ExternalConflict != nil {
 						ui.Column().Style(s.Gap(6)).Children(func() {
 							ui.Text("已有外部目录 · 保留原目录不覆盖，请先处理冲突。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger))
-							readable(c.ExternalConflict.Reason)
+							readable(c.ExternalConflict.Detail())
 							ui.Row().Style(line).Children(func() {
 								ui.Button("查看冲突处理").Key("inspect-conflict:" + string(r.RowID)).OnClick(func() {
 									a.InspectSkill(r.Row, p.SurfaceScope{Host: c.ConflictHost})
@@ -470,13 +473,13 @@ func renderPreservedIndexRows(rows []p.PreservedIndexRow) {
 	}
 }
 
-func renderUnverifiedReportBanner(a *app.App) {
+func renderUnverifiedReportBanner(a *app.App, window *windowState) {
 	ui.Show(func() bool {
 		rep := a.Model().ExposureReport
 		if rep == nil || rep.Exit != nil {
 			return false
 		}
-		if rep.Rechecked {
+		if rep.Rechecked || showUnlistedInReportBanner(rep, window) {
 			return true
 		}
 		return slices.ContainsFunc(rep.Outcomes, func(o app.ExposureTargetOutcome) bool {
@@ -484,48 +487,81 @@ func renderUnverifiedReportBanner(a *app.App) {
 		})
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
-			if rep == nil || rep.Exit != nil {
-				return
+			renderUnverifiedReportBannerForReport(a, window, rep)
+		})
+	})
+}
+
+func showUnlistedInReportBanner(rep *app.ExposureOutcomeReport, window *windowState) bool {
+	if rep == nil || rep.Exit != nil || rep.UnlistedErr == nil {
+		return false
+	}
+	return window == nil || window.batch == nil || !window.batch.showingReport(rep)
+}
+
+func renderUnverifiedReportBannerForReport(a *app.App, window *windowState, rep *app.ExposureOutcomeReport) {
+	if rep == nil || rep.Exit != nil {
+		return
+	}
+	ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {
+		if rep.Rechecked {
+			ui.Row().Style(line).Children(func() {
+				ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontWeight(s.Semibold), s.Grow(1))
+				ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
+			})
+			ui.Text("当前只读核查结果").Style(s.FontWeight(s.Semibold))
+			for _, lineText := range rep.RecheckSummary {
+				readable(lineText)
 			}
-			ui.Column().Style(card, s.Padding(12, 14), s.Gap(8), s.BreakAll(true)).Children(func() {
-				if rep.Rechecked {
-					ui.Row().Style(line).Children(func() {
-						ui.Text("重新检查完成 · 请按当前实际状态重新选择").Style(s.FontWeight(s.Semibold), s.Grow(1))
-						ui.Text("上次确认已作废 · 不自动重跑").Style(muted)
-					})
-					ui.Text("当前只读核查结果").Style(s.FontWeight(s.Semibold))
-					for _, lineText := range rep.RecheckSummary {
-						readable(lineText)
-					}
-					if rep.Err != nil {
-						hairline()
-						ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
-						readable(rep.Err.Error())
-					}
-					return
-				}
+			if rep.Err != nil {
+				hairline()
+				ui.Text("上次操作结果（已作废，仅作对照）").Style(muted)
+				readable(rep.Err.Error())
+			}
+			return
+		}
+		if showUnlistedInReportBanner(rep, window) {
+			renderUnlistedErrors(rep.UnlistedErr, "copy-report-unlisted")
+		}
 				for _, o := range rep.Outcomes {
 					if !(o.AppliedProject && o.RegistryPending) {
 						continue
 					}
+					titleSuffix := "设置已写入，个人记录未保存"
+					regLineSuffix := " · 未写入本次例外"
+					if o.Readback.RegistryUnknown {
+						titleSuffix = "设置已写入，个人记录状态未知"
+						regLineSuffix = " · 登记状态未知，请重新读取后核对"
+					}
 					ui.Row().Style(line).Children(func() {
-						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" 设置已写入，个人记录未保存").Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
+						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" "+titleSuffix).Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
 						ui.Text("未核实 · 不报成功").Style(muted)
 					})
 					readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
-					readable("KitMesh 记录　" + o.RegistryPath + " · 未写入本次例外")
-					if o.Err != nil {
-						readable(o.Err.Error())
+					readable("KitMesh 记录　" + o.RegistryPath + regLineSuffix)
+					if len(o.Readback.Issues) > 0 {
+						for _, iss := range o.Readback.Issues {
+							readable(iss.Detail())
+						}
+					} else if o.Err != nil {
+						for _, f := range unlistedFailures(o.Err) {
+							readable(f.reason + f.rawErr)
+						}
 					}
-					ui.Text("解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。").Style(muted)
-					ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-						inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
-						ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
-					})
-				}
-			})
+					nextStep := "处理上述异常后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					switch {
+					case o.Readback.RegistryUnknown:
+						nextStep = "请重新读取登记后核对当前设置，再点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					case errors.Is(o.Err, fs.ErrPermission):
+						nextStep = "解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+					}
+					ui.Text(nextStep).Style(muted)
+				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+					inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
+					ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+				})
+			}
 		})
-	})
 }
 
 func unmanagedCandidateCount(m app.SkillReadModel, r member) int {

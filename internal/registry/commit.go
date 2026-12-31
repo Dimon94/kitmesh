@@ -160,7 +160,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	defer r.mu.Unlock()
 	var empty personal.Records
 	if !r.loaded {
-		return empty, fmt.Errorf("登记尚未就绪。请重新读取 %s 后再操作。", r.path)
+		return empty, r.notReady()
 	}
 	dir := filepath.Dir(r.path)
 	if r.known == nil {
@@ -226,14 +226,12 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 	if migrateFrom != 0 {
 		preserved, err = r.preserveMigration(migrateFrom)
 		if err != nil {
-			r.loaded = false
-			return empty, r.writeError(fmt.Errorf("无法留存迁移前原件 %s。请核对路径后重新读取。%w", preserved, err))
+			return empty, r.invalidateWrite(r.writeError(fmt.Errorf("无法留存迁移前原件 %s。请核对路径后重新读取。%w", preserved, err)))
 		}
 	}
 	if err := r.save(data); err != nil {
 		if preserved != "" {
-			r.loaded = false
-			err = fmt.Errorf("迁移前原件保留在 %s。请重新读取登记后再选择。%w", preserved, err)
+			err = r.invalidateWrite(fmt.Errorf("迁移前原件保留在 %s。请重新读取登记后再选择。%w", preserved, err))
 		}
 		return empty, err
 	}
@@ -278,6 +276,7 @@ func (r *Registry) Reset(confirmed bool) (preservedPath string, err error) {
 
 const (
 	ExternallyModified    Reason = "externallyModified"
+	CurrentUnverified     Reason = "currentUnverified"
 	WriteFailed           Reason = "writeFailed"
 	DurabilityUnconfirmed Reason = "durabilityUnconfirmed"
 )
@@ -291,8 +290,37 @@ type CommitError struct {
 func (e *CommitError) Error() string { return e.Err.Error() }
 func (e *CommitError) Unwrap() error { return e.Err }
 
+type errorDetail struct {
+	reason string
+	cause  error
+}
+
+func (e errorDetail) Error() string { return e.reason + e.cause.Error() }
+func (e errorDetail) Unwrap() error { return e.cause }
+
+func ErrorDetails(err error) (reason, rawErr string) {
+	var detail errorDetail
+	if errors.As(err, &detail) {
+		return detail.reason, detail.cause.Error()
+	}
+	var load *LoadError
+	if errors.As(err, &load) && load.Err != nil {
+		return load.Error(), load.Err.Error()
+	}
+	return err.Error(), ""
+}
+
+func CommitStateUnknown(err error) bool {
+	var commit *CommitError
+	return errors.As(err, &commit) && (commit.Reason == DurabilityUnconfirmed || commit.Reason == ExternallyModified || commit.Reason == CurrentUnverified)
+}
+
 func (r *Registry) writeError(err error) error {
-	return &CommitError{WriteFailed, fmt.Errorf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。%w", r.path, err)}
+	reason := fmt.Sprintf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。", r.path)
+	if errors.Is(err, os.ErrPermission) {
+		reason = "无法保存登记。请恢复配置目录写入权限后重试。"
+	}
+	return &CommitError{WriteFailed, errorDetail{reason, err}}
 }
 
 func (r *Registry) noChange() error {
@@ -306,7 +334,7 @@ func (r *Registry) checkCurrent() error {
 	if r.restricted != nil {
 		info, err := os.Lstat(r.path)
 		if err != nil {
-			return fmt.Errorf("无法核实原登记 %s。请检查文件位置和权限后重新读取。%w", r.path, err)
+			return &CommitError{CurrentUnverified, errorDetail{fmt.Sprintf("无法核实原登记 %s。请检查文件位置和权限后重新读取。", r.path), err}}
 		}
 		if !os.SameFile(info, r.restricted) {
 			return r.externallyModified()
@@ -314,12 +342,10 @@ func (r *Registry) checkCurrent() error {
 	}
 	current, _, err := r.read()
 	if err != nil {
-		r.loaded = false
-		return fmt.Errorf("无法核对登记 %s。请检查文件和链接后重新读取。%w", r.path, err)
+		return r.invalidateWrite(&CommitError{CurrentUnverified, errorDetail{fmt.Sprintf("无法核对登记 %s。请检查文件和链接后重新读取。", r.path), err}})
 	}
 	if (current == nil) != (r.known == nil) || !bytes.Equal(current, r.known) {
-		r.loaded = false
-		return r.externallyModified()
+		return r.invalidateWrite(r.externallyModified())
 	}
 	return nil
 }
@@ -357,8 +383,7 @@ func (r *Registry) save(data []byte) error {
 	replaced, err := r.replace(tmp, r.path)
 	if err != nil {
 		if replaced {
-			r.loaded = false
-			return &CommitError{DurabilityUnconfirmed, fmt.Errorf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。%w", r.path, err)}
+			return r.invalidateWrite(&CommitError{DurabilityUnconfirmed, errorDetail{fmt.Sprintf("已替换登记 %s，但无法确认保存完成。请重新读取后核对。", r.path), err}})
 		}
 		return r.writeError(err)
 	}

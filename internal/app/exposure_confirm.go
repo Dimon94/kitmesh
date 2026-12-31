@@ -133,7 +133,9 @@ type ExposureOutcomeReport struct {
 	Rechecked      bool
 	RecheckSummary []string
 	Err            error
+	UnlistedErr    error
 	withdrew       bool
+	project        bool
 }
 
 // MagpieManaged 判定个人目录是否来自 Magpie 旧库或受其关联记录管理。
@@ -637,7 +639,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		var report *ExposureOutcomeReport
 		var stale *ExposureConfirm
 		if prevErr != nil {
-			report = &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Err: prevErr}
+			report = &ExposureOutcomeReport{Origin: plan.Origin, Kind: plan.Kind, Err: prevErr, UnlistedErr: prevErr}
 		} else {
 			var nextChain []codexTransition
 			var nextPiChain []piTransition
@@ -657,7 +659,10 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		if report != nil && report.Exit != nil {
 			a.readExitResult(&plan, report, scan)
 		} else if report != nil && scan.Blocked != nil {
-			report.Err = errors.Join(report.Err, scan.Blocked)
+			report.addUnlistedLoadFailure(scan.Blocked)
+		}
+		if report != nil {
+			report.project = plan.Impact.Operation == p.ProjectLevel
 		}
 		usage := a.loadAfterExposure(plan.Impact.Operation, report, records, &scan)
 
@@ -813,6 +818,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 	if err != nil {
 		report.Err = err
 		for _, t := range plan.Impact.Targets {
+			r := a.claimSaveFailure(p.Readback{Target: t}, err)
 			report.Outcomes = append(report.Outcomes, ExposureTargetOutcome{
 				Target:        t,
 				Dir:           t.Original.Path,
@@ -820,6 +826,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 				Name:          cmp.Or(plan.SkillName, filepath.Base(string(t.Original.Path))),
 				Host:          t.Claim.Host,
 				Level:         t.Claim.Level,
+				Readback:      r,
 				Err:           err,
 				MigrationPath: plan.MigrationPath,
 				RegistryPath:  registryFilePath(a.locations),
@@ -853,6 +860,34 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 	}
 	report.Err = errors.Join(errs...)
 	return report, nil
+}
+
+func (r *ExposureOutcomeReport) addUnlistedLoadFailure(err error) {
+	reason, raw := registry.ErrorDetails(err)
+	same := func(other error) bool {
+		if other == nil {
+			return false
+		}
+		otherReason, otherRaw := registry.ErrorDetails(other)
+		return otherReason == reason && otherRaw == raw
+	}
+	if same(r.UnlistedErr) {
+		return
+	}
+	var load *registry.LoadError
+	errors.As(err, &load)
+	for _, outcome := range r.Outcomes {
+		if same(outcome.Err) {
+			return
+		}
+		for _, issue := range outcome.Readback.Issues {
+			if load != nil && issue.Path == load.Path && issue.Reason == reason && issue.RawErr == raw {
+				return
+			}
+		}
+	}
+	r.Err = errors.Join(r.Err, err)
+	r.UnlistedErr = errors.Join(r.UnlistedErr, err)
 }
 
 func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fresh Scan, baseline p.Records) (*ExposureOutcomeReport, *ExposureConfirm) {
@@ -1115,6 +1150,7 @@ func (a *App) executeProjectPlan(ctx context.Context, plan *ExposureConfirm, fre
 			appliedOutcomes[i].RegistryPath = regPath
 			appliedOutcomes[i].Unverified = true
 			appliedOutcomes[i].Err = err
+			appliedOutcomes[i].Readback = a.claimSaveFailure(appliedOutcomes[i].Readback, err)
 		}
 		report.Outcomes = appliedOutcomes
 		return report, nil, nil, nil
@@ -1141,7 +1177,9 @@ func (a *App) RecheckExposure() {
 	if m.ExposurePreview != nil {
 		project = m.ExposurePreview.Impact.Operation == p.ProjectLevel
 	} else if m.ExposureReport != nil {
-		project = slices.ContainsFunc(m.ExposureReport.Outcomes, func(o ExposureTargetOutcome) bool { return o.Workspace != "" })
+		project = m.ExposureReport.project || slices.ContainsFunc(m.ExposureReport.Outcomes, func(o ExposureTargetOutcome) bool { return o.Workspace != "" })
+	} else if m.Exposure != nil {
+		project = m.Exposure.Impact.Operation == p.ProjectLevel
 	}
 	async := project && a.post != nil
 	if async {
@@ -1185,6 +1223,12 @@ func (a *App) RecheckExposure() {
 			}
 			current.retainUpdates(scan, view)
 			current.Scan, current.CheckView = scan, view
+			publishCheck := func() {
+				a.publish(current)
+				if !project {
+					a.refreshRecheckedLoad(scan.Blocked != nil)
+				}
+			}
 			if current.ExposurePreview != nil {
 				prev := *current.ExposurePreview
 				prev.Stale, prev.StaleReason, prev.StaleReaders, prev.ID = false, "", nil, 0
@@ -1199,7 +1243,7 @@ func (a *App) RecheckExposure() {
 					current.ExposurePreview = a.reviewExit(prev.Origin, prev.Exit.ID, prev.Exit.Action, host, scan)
 				} else {
 					current.ExposurePreview = nil
-					a.publish(current)
+					publishCheck()
 					switch {
 					case prev.Kind == ExposureChangeConfirm && prev.Impact.Operation != p.ProjectLevel:
 						a.PreviewExposurePlan(prev.Origin, prev.Items)
@@ -1213,7 +1257,7 @@ func (a *App) RecheckExposure() {
 				}
 			}
 			current.ExposureReport = latest
-			a.publish(current)
+			publishCheck()
 		}
 		if async {
 			a.post(publish)
@@ -1232,7 +1276,7 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 	if o.Workspace != "" {
 		use, found := scan.ProjectUse(o.Workspace, o.Dir, o.Host)
 		if !found || use.Level == p.Unselected {
-			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Reason, "未找到该项目入口"))
+			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Detail(), "未找到该项目入口"))
 		}
 		if use.Level == o.Level && use.Expected() == o.Level {
 			return fmt.Sprintf("%s · %s 磁盘设置与本机记录均已为「%s」，无需重复执行。", o.Name, o.Host, o.Level)
@@ -1265,7 +1309,7 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 		return fmt.Sprintf("%s · %s 入口、索引与记录均已核实一致，无需重复执行。", o.Name, o.Host)
 	}
 	if len(rb.Issues) > 0 {
-		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, o.Host, rb.Issues[0].Path, rb.Issues[0].Reason)
+		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, o.Host, rb.Issues[0].Path, rb.Issues[0].Detail())
 	}
 	return fmt.Sprintf("%s · %s 入口或记录缺失/未核实（%s）；请按当前实际状态重新选择。", o.Name, o.Host, o.Target.Path)
 }
@@ -1309,7 +1353,7 @@ func targetHasSharedReader(t p.InstallTarget) bool {
 func readbackError(r p.Readback) error {
 	var failures []error
 	for _, issue := range r.Issues {
-		failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Reason))
+		failures = append(failures, fmt.Errorf("%s　%s", issue.Path, issue.Detail()))
 	}
 	if len(r.Issues) == 0 && !Installed(r) {
 		failures = append(failures, fmt.Errorf("%s 未能核实宿主入口。请重新扫描。", r.Target.Path))

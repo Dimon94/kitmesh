@@ -166,14 +166,14 @@ func TestBatchS6SealReviewP2SharedConfirmAndKnownBlockedCounting(t *testing.T) {
 					if rep == nil || len(rep.Outcomes) != 1 {
 						t.Fatalf("缺少批结果：%+v", rep)
 					}
-					full := claimSavedFailureDetail(rep.Outcomes[0])
+					reason := rep.Outcomes[0].Readback.Issues[0].Reason
 					after := strings.Join(v.Texts(), " ")
-					if got := strings.Count(after, full); got != 1 {
+					if got := strings.Count(after, reason); got != 1 {
 						t.Fatalf("批量结果栏开启时完整失败详情应只出现 1 次，实际=%d", got)
 					}
 					clickAll(t, v, "关闭")
 					afterClose := strings.Join(v.Texts(), " ")
-					if got := strings.Count(afterClose, full); got != 1 {
+					if got := strings.Count(afterClose, reason); got != 1 {
 						t.Fatalf("关闭批量结果栏后技能行应展示完整失败详情，实际=%d：%v", got, v.Texts())
 					}
 					return
@@ -249,8 +249,8 @@ func TestBatchS6SealReviewP2SharedConfirmAndKnownBlockedCounting(t *testing.T) {
 				}
 				var betaErr string
 				for _, o := range rep.Outcomes {
-					if o.Name == "beta" {
-						betaErr = strings.Join(outcomeErrorDetails(o), "；")
+					if o.Name == "beta" && len(o.Readback.Issues) > 0 {
+						betaErr = o.Readback.Issues[0].Reason
 					}
 				}
 				if betaErr == "" {
@@ -382,12 +382,12 @@ func TestBatchS6SealReviewP3RowShowsCompactFailureWhileBannerOpen(t *testing.T) 
 		if rep == nil || len(rep.Outcomes) != 1 || !rep.Outcomes[0].ClaimSaved {
 			t.Fatalf("应为 ClaimSaved 失败：%+v", rep)
 		}
-		full := claimSavedFailureDetail(rep.Outcomes[0])
+		reason := rep.Outcomes[0].Readback.Issues[0].Reason
 		joined := strings.Join(v.Texts(), " ")
-		if got := strings.Count(joined, full); got != 1 {
+		if got := strings.Count(joined, reason); got != 1 {
 			t.Fatalf("完整详情应只显示 1 次，实际=%d", got)
 		}
-		if !strings.Contains(joined, "beta · Antigravity 已登记、未生效") {
+		if !strings.Contains(joined, "已登记、未生效") || !strings.Contains(joined, "详情见上方结果栏") {
 			t.Fatalf("结果栏打开时失败技能行应保留简短状态「已登记、未生效」：%v", v.Texts())
 		}
 		recs, err := registry.New(l).Load()
@@ -400,7 +400,7 @@ func TestBatchS6SealReviewP3RowShowsCompactFailureWhileBannerOpen(t *testing.T) 
 			t.Fatalf("登记应已保存为按需：%+v", recs.Claims)
 		}
 		clickAll(t, v, "关闭")
-		if got := strings.Count(strings.Join(v.Texts(), " "), full); got != 1 {
+		if got := strings.Count(strings.Join(v.Texts(), " "), reason); got != 1 {
 			t.Fatalf("关闭结果栏后技能行应恢复完整详情，实际=%d：%v", got, v.Texts())
 		}
 	})
@@ -436,19 +436,19 @@ func TestBatchS6SealReviewP3RowShowsCompactFailureWhileBannerOpen(t *testing.T) 
 		if rep == nil || len(rep.Outcomes) != 1 || rep.Outcomes[0].ClaimSaved || rep.Outcomes[0].Err == nil {
 			t.Fatalf("应为非 ClaimSaved 失败：%+v", rep)
 		}
-		full := strings.Join(outcomeErrorDetails(rep.Outcomes[0]), "；")
+		reason := rep.Outcomes[0].Readback.Issues[0].Reason
 		joined := strings.Join(v.Texts(), " ")
-		if got := strings.Count(joined, full); got != 1 {
+		if got := strings.Count(joined, reason); got != 1 {
 			t.Fatalf("完整详情应只显示 1 次，实际=%d", got)
 		}
-		if !strings.Contains(joined, "beta · Codex 未完成") {
+		if !strings.Contains(joined, "未完成") || !strings.Contains(joined, "详情见上方结果栏") {
 			t.Fatalf("结果栏打开时其他失败技能行应保留简短状态「未完成」：%v", v.Texts())
 		}
 		if !bytes.Equal(mustRead(t, table), tableBefore) {
 			t.Fatal("撤回索引失败不应改写索引表")
 		}
 		clickAll(t, v, "关闭")
-		if got := strings.Count(strings.Join(v.Texts(), " "), full); got != 1 {
+		if got := strings.Count(strings.Join(v.Texts(), " "), reason); got != 1 {
 			t.Fatalf("关闭结果栏后技能行应恢复完整详情，实际=%d：%v", got, v.Texts())
 		}
 	})
@@ -537,7 +537,7 @@ func TestBatchS6SealReviewP3BannerCountsMatchConfirmedPlan(t *testing.T) {
 		}
 
 		shown := strings.Join(v.Texts(), " ")
-		for _, want := range []string{"1 个技能，1 处改动", "成功 0 处，失败 1 处", "另有 1 处需先处理，未改动", alphaEntryDir, table} {
+		for _, want := range []string{"1 个技能，1 处改动", "成功 0 处 · 失败 1 处", "另有 1 处需先处理，未改动", alphaEntryDir, table} {
 			if !strings.Contains(shown, want) {
 				t.Fatalf("部分预先阻断且其余有失败结果缺少 %q：%v", want, v.Texts())
 			}
@@ -966,7 +966,7 @@ func TestBatchS6TransitionNoOverlapAndPunctuation(t *testing.T) {
 				bannerLabel := "批量调整已完成：2 个技能，2 处改动 全部生效。"
 				if partial {
 					bannerRole = ui.RoleAlert
-					bannerLabel = "批量调整部分完成（2 个技能，2 处改动）：成功 1 处，失败 1 处。"
+					bannerLabel = "批量调整部分完成（2 个技能，2 处改动）"
 				}
 				banner, ok := v.AccessByRole(bannerRole, bannerLabel)
 				if !ok {

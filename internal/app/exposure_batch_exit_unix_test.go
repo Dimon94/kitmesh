@@ -367,7 +367,8 @@ func restrictStopAccess(t *testing.T, path string) func() {
 
 func assertStopAccessIssue(t *testing.T, issue *p.Issue, path string) {
 	t.Helper()
-	if issue == nil || issue.Path != path || !strings.Contains(issue.Reason, "permission denied") ||
+	if issue == nil || issue.Path != path || !strings.Contains(issue.RawErr, path) || !strings.Contains(issue.RawErr, "permission denied") ||
+		strings.Contains(issue.Reason, "permission denied") ||
 		!strings.Contains(issue.Reason, "恢复访问权限后重新选择") {
 		t.Errorf("访问错误未保留实际路径、原始错误和恢复方法：%+v", issue)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -31,7 +32,23 @@ func recoveryView(a *app.App) {
 					return
 				}
 				ui.Text("无法读取登记").Role(ui.RoleAlert).Style(s.FontSize(21), s.FontWeight(s.Bold))
-				readable(m.Blocked.Error())
+				blockedShownInUnlisted := false
+				if m.ExposureReport != nil && m.ExposureReport.UnlistedErr != nil {
+					unlisted := unlistedFailures(m.ExposureReport.UnlistedErr)
+					blockedItems := unlistedFailures(m.Blocked)
+					if len(blockedItems) > 0 {
+						blockedShownInUnlisted = true
+						for _, b := range blockedItems {
+							if !slices.Contains(unlisted, b) {
+								blockedShownInUnlisted = false
+								break
+							}
+						}
+					}
+				}
+				if !blockedShownInUnlisted {
+					readable(m.Blocked.Error())
+				}
 				ui.Text("项目范围、个人原件、来源映射、上次检查和接管设置暂时不可用。技能文件和宿主设置仍留在原处。")
 				if m.ResetError != nil {
 					ui.Text("重置未完成").Role(ui.RoleAlert).Style(s.FontWeight(s.Bold))
@@ -46,6 +63,10 @@ func recoveryView(a *app.App) {
 						ui.Text("未能确认写入空登记。请检查目录权限和磁盘空间，核对以下位置后重新扫描。")
 						readable(e.Path)
 					}
+				}
+				if rep := m.ExposureReport; rep != nil && rep.UnlistedErr != nil {
+					ui.Text("本次操作失败详情").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+					renderUnlistedErrors(rep.UnlistedErr, "copy-recovery-unlisted")
 				}
 				ui.Row().Style(line, s.Wrap(true), s.Justify(s.End)).Children(func() {
 					ui.Button("退出自行修复").Key("quit-recovery").OnClick(mygo.App.Quit)

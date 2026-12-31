@@ -28,6 +28,23 @@ type exposureRig struct {
 	linked    p.Original
 }
 
+func TestReconcileRegistryReadFailureReportsRegistryLocation(t *testing.T) {
+	r := newExposureRig(t)
+	impact, _ := r.apply(t, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	path := filepath.Join(r.x.Locations.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	testkit.Write(t, path, `{"schemaVersion":99}`)
+	_, err := r.reg.Load()
+	if err == nil {
+		t.Fatal("未来版本登记应拒绝读取")
+	}
+	reason, raw := registry.ErrorDetails(err)
+	got := r.projector.ReconcileContext(context.Background(), impact, r.records)
+	want := []p.Issue{{Path: path, Reason: reason, RawErr: raw}}
+	if len(got) != 1 || !got[0].RegistryUnknown || !slices.Equal(got[0].Issues, want) {
+		t.Fatalf("投影读回丢失登记位置或原始原因：%+v", got)
+	}
+}
+
 // newExposureRig 经首装入口把主工作树装给 Codex 与 Claude Code 的按需档位。
 func newExposureRig(t *testing.T) *exposureRig {
 	t.Helper()

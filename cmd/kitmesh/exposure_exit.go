@@ -14,11 +14,11 @@ import (
 )
 
 var exitStatusOrder = []app.ExitStatus{
+	app.ExitFailed,
+	app.ExitNotRun,
 	app.ExitRemoved,
 	app.ExitPreserved,
 	app.ExitMissing,
-	app.ExitFailed,
-	app.ExitNotRun,
 }
 
 func exitSkillName(m app.SkillReadModel, id p.SkillID, original p.CanonicalPath, fallback string) string {
@@ -112,18 +112,21 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 	}
 }
 
-func exitStageSummary(stage app.ExitStage) (string, string) {
+func exitStageSummary(stage app.ExitStage, registryUnknown bool) (string, string) {
 	switch stage {
 	case app.ExitWithdraw:
-		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "撤回入口时中断", "撤回受管入口或索引时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitCommit:
-		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		if registryUnknown {
+			return "登记状态未知", "撤回入口后保存记录的结果未确认。当前状态未知，请先重新检查实际目录，再决定下一步。"
+		}
+		return "记录尚未保存", "撤回入口后保存记录时中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitReadback:
-		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "读回核实未完成", "操作已执行但读回核实中断。当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	case app.ExitComplete:
 		return "已完成", ""
 	default:
-		return "状态待核实", "当前状态未完全确认，请先只读重查实际目录，再决定下一步。"
+		return "状态待核实", "当前状态未完全确认，请先重新检查实际目录，再决定下一步。"
 	}
 }
 
@@ -162,10 +165,10 @@ func exitCallout(title, body string, danger bool) {
 		border = tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
 	}
 	ui.Column().Style(
-		s.Padding(10, 12), s.Gap(4), s.Radius(8), s.BorderWidth(1),
+		s.Padding(6, 10), s.Gap(2), s.Radius(8), s.BorderWidth(1),
 		s.Background(bg), s.BorderColor(border), s.BreakAll(true),
 	).Children(func() {
-		t := ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(fg))
+		t := ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(fg))
 		if danger {
 			t.Role(ui.RoleAlert)
 		}
@@ -268,10 +271,22 @@ func exitStopScopeSummary(action app.ExitAction, hosts []p.Host, items []app.Exi
 	return summary
 }
 
+func exitItemPath(item app.ExitItem) string {
+	if item.FailedPath != "" {
+		return item.FailedPath
+	}
+	return item.Path
+}
+
+func exitItemDetail(item app.ExitItem) string {
+	return item.Reason + item.RawErr
+}
+
 func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	type dedupKey struct {
 		path   string
 		reason string
+		rawErr string
 	}
 	var failed []app.ExitItem
 	indexByKey := map[dedupKey]int{}
@@ -279,7 +294,7 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 		if item.Status != app.ExitFailed {
 			continue
 		}
-		k := dedupKey{item.Path, item.Reason}
+		k := dedupKey{exitItemPath(item), item.Reason, item.RawErr}
 		if idx, exists := indexByKey[k]; exists {
 			if failed[idx].Host == "" && item.Host != "" {
 				failed[idx] = item
@@ -292,8 +307,12 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	reasons := make([]string, 0, len(failed)+1)
 	covered := map[string]bool{}
 	for _, item := range failed {
+		path := exitItemPath(item)
+		itemDetail := exitItemDetail(item)
 		addStructuredIssueCovered(covered, item.Path, item.Reason)
-		detail := strings.Join(nonEmpty(exitItemTitle(item), item.Path, item.Reason), "：")
+		addStructuredIssueCovered(covered, item.Path, itemDetail)
+		addStructuredIssueCovered(covered, path, itemDetail)
+		detail := strings.Join(nonEmpty(exitItemTitle(item), path, itemDetail), "：")
 		if strings.TrimSpace(detail) != "" {
 			covered[detail] = true
 			reasons = append(reasons, detail)
@@ -516,9 +535,9 @@ func renderExitPreviewItems(items []app.ExitItem) {
 			ui.Row().Style(line, s.Padding(6, 8), s.Radius(6), s.Background(inset()), s.Wrap(true)).Children(func() {
 				ui.Text(exitPreviewStatusLabel(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), item.Path), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
-					if item.Reason != "" {
-						ui.Text(item.Reason).Style(muted, s.BreakAll(true))
+					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), exitItemPath(item)), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
+					if detail := exitItemDetail(item); detail != "" {
+						ui.Text(detail).Style(muted, s.BreakAll(true))
 					}
 				})
 			})
@@ -530,11 +549,16 @@ func showExitReportCard(rep *app.ExposureOutcomeReport) bool {
 	if rep == nil || rep.Exit == nil {
 		return false
 	}
-	return rep.Exit.Stage != app.ExitComplete || rep.Err != nil || rep.Rechecked
+	return rep.Exit.Stage != app.ExitComplete || rep.Err != nil || rep.UnlistedErr != nil || rep.Rechecked
 }
 
-func exitReportCard(a *app.App) {
-	dismissed := ui.NewSignal[*app.ExposureOutcomeReport](nil)
+func exitReportCard(a *app.App, window *windowState) {
+	var dismissed *ui.Signal[*app.ExposureOutcomeReport]
+	if window != nil && window.batch != nil {
+		dismissed = window.batch.dismissedExitReport
+	} else {
+		dismissed = ui.NewSignal[*app.ExposureOutcomeReport](nil)
+	}
 	ui.Show(func() bool {
 		rep := a.Model().ExposureReport
 		return showExitReportCard(rep) && dismissed.Get() != rep
@@ -556,7 +580,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 	m := ui.Untrack(a.Model)
 	name := exitSkillName(m, er.Disclosure.ID, er.Disclosure.Original, "")
 	interrupted := er.Stage != app.ExitComplete || rep.Err != nil
-	stageShort, stageDetail := exitStageSummary(er.Stage)
+	stageShort, stageDetail := exitStageSummary(er.Stage, er.RegistryUnknown)
 
 	redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
 	redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
@@ -582,7 +606,7 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		}
 	}
 
-	ui.Column().Style(card, s.Padding(14), s.Gap(8), s.BreakAll(true)).Children(func() {
+	ui.Column().Style(card, s.Padding(10, 12), s.Gap(6), s.BreakAll(true)).Children(func() {
 		actionTitle := exitActionTitle(er.Disclosure.Action, name, er.Disclosure.Hosts, er.Disclosure.RecordOnly)
 		if rep.Rechecked {
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
@@ -593,12 +617,12 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					if interrupted {
-						ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(redFg))
+						ui.Text("未完成："+actionTitle+" · "+stageShort).Role(ui.RoleAlert).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(redFg))
 						if stageDetail != "" {
-							ui.Text(stageDetail).Style(muted)
+							ui.Text(stageDetail).Style(muted, s.FontSize(12))
 						}
 					} else {
-						ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+						ui.Text("已完成："+actionTitle).Role(ui.RoleStatus).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 					}
 				})
 				if len(countParts) > 0 {
@@ -611,9 +635,8 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 				}
 			})
 		}
-		hairline()
 
-		ui.ScrollView().Style(s.MaxHeight(330), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Gap(6)).Children(func() {
 			if rep.Rechecked {
 				for _, lineText := range rep.RecheckSummary {
 					readable(lineText)
@@ -641,74 +664,88 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 					}
 				})
 			}
-			if rep.Err != nil {
-				readable(rep.Err.Error())
-			}
+			renderUnlistedErrors(rep.UnlistedErr, "copy-exit-unlisted")
 
-			if er.MayRecreate || er.RemovalAuthorizationMayPersist {
-				riskTitle, riskBody := "", ""
-				switch {
-				case er.MayRecreate && er.RemovalAuthorizationMayPersist:
-					riskTitle = "请注意两项风险：旧登记可能重建入口，旧移除授权仍可能生效"
-					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口；旧移除授权尚未结束，仍可能触发移除。"
-				case er.MayRecreate:
-					riskTitle = "请注意风险：旧登记可能重建入口"
-					riskBody = "保存中断导致旧登记仍保留原启用设置，下次扫描可能按旧登记重建入口。"
-				case er.RemovalAuthorizationMayPersist:
-					riskTitle = "请注意风险：旧移除授权仍可能生效"
-					riskBody = "旧移除授权尚未结束，仍可能触发移除。"
-				}
+			if er.MayRecreate || er.RemovalAuthorizationMayPersist || er.RegistryUnknown {
+				riskTitle, riskBody := exitRiskCopy(er.Stage, er.RegistryUnknown, er.MayRecreate, er.RemovalAuthorizationMayPersist)
 				exitCallout(riskTitle, riskBody, true)
 			}
 
 			if len(er.Items) > 0 {
-				ui.Text("各项实际结果（点击右侧「使用位置」查看对应 AI 的真实入口）").Style(s.FontSize(12), s.FontWeight(s.Semibold))
-				for _, st := range exitStatusOrder {
-					var groupItems []struct {
-						idx  int
-						item app.ExitItem
+				type indexedItem struct {
+					idx  int
+					item app.ExitItem
+				}
+				var failedItems, otherItems []indexedItem
+				otherCounts := map[app.ExitStatus]int{}
+				for i, item := range er.Items {
+					if item.Status == app.ExitFailed {
+						failedItems = append(failedItems, indexedItem{i, item})
+					} else {
+						otherItems = append(otherItems, indexedItem{i, item})
+						otherCounts[item.Status]++
 					}
-					for i, item := range er.Items {
-						if item.Status == st {
-							groupItems = append(groupItems, struct {
-								idx  int
-								item app.ExitItem
-							}{i, item})
-						}
-					}
-					if len(groupItems) == 0 {
-						continue
-					}
-					label := exitReportStatusLabel(st)
-					stFg, stBg, stBd := neutralFg, neutralBg, neutralBd
-					switch st {
-					case app.ExitRemoved:
-						stFg, stBg, stBd = okFg, okBg, okBd
-					case app.ExitPreserved, app.ExitNotRun:
-						stFg, stBg, stBd = amberFg, amberBg, amberBd
-					case app.ExitFailed:
-						stFg, stBg, stBd = redFg, redBg, redBd
-					}
-					ui.Column().Style(s.Gap(6)).Children(func() {
-						ui.Text(fmt.Sprintf("%s（%d）", label, len(groupItems))).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(stFg))
-						for _, entry := range groupItems {
+				}
+				if len(failedItems) > 0 {
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Text(fmt.Sprintf("%s（%d）", exitReportStatusLabel(app.ExitFailed), len(failedItems))).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(redFg))
+						for _, entry := range failedItems {
 							item := entry.item
-							ui.Row().Style(line, s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
-								exitBadge(label, stFg, stBg, stBd)
-								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-									ui.Row().Style(line, s.Gap(8), s.Wrap(true)).Children(func() {
-										ui.Text(exitItemTitle(item)).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-										if item.Path != "" {
-											ui.Text(item.Path).Style(muted, s.BreakAll(true)).Selectable()
+							key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
+							copyKey := fmt.Sprintf("copy-exit:%d:%s:%s", entry.idx, item.Host, item.Path)
+							var inspectFn func()
+							if item.Host != "" {
+								it := item
+								inspectFn = func() {
+									exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, it, name)
+								}
+							}
+							renderFailureCard(failureCardFromExitItem(item, copyKey, inspectFn))
+						}
+					})
+				}
+				if len(otherItems) > 0 {
+					var headingParts []string
+					for _, st := range exitStatusOrder {
+						if st == app.ExitFailed || otherCounts[st] == 0 {
+							continue
+						}
+						headingParts = append(headingParts, fmt.Sprintf("%s（%d）", exitReportStatusLabel(st), otherCounts[st]))
+					}
+					ui.Column().Style(s.Gap(3)).Children(func() {
+						ui.Text(strings.Join(headingParts, " · ")).Style(s.FontSize(11), s.FontWeight(s.Semibold), muted)
+						for _, st := range exitStatusOrder {
+							if st == app.ExitFailed || otherCounts[st] == 0 {
+								continue
+							}
+							label := exitReportStatusLabel(st)
+							stFg, stBg, stBd := neutralFg, neutralBg, neutralBd
+							switch st {
+							case app.ExitRemoved:
+								stFg, stBg, stBd = okFg, okBg, okBd
+							case app.ExitPreserved, app.ExitNotRun:
+								stFg, stBg, stBd = amberFg, amberBg, amberBd
+							}
+							for _, entry := range otherItems {
+								if entry.item.Status != st {
+									continue
+								}
+								item := entry.item
+								key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
+								ui.Row().Style(line, s.Padding(4, 8), s.Radius(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(inset())).Children(func() {
+									exitBadge(label, stFg, stBg, stBd)
+									ui.Text(exitItemTitle(item)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoShrink(true))
+									ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(1)).Children(func() {
+										if path := exitItemPath(item); path != "" {
+											ui.Text(path).Style(muted, s.FontSize(11), s.BreakAll(true)).Selectable()
+										}
+										if detail := exitItemDetail(item); detail != "" {
+											ui.Text(detail).Style(muted, s.FontSize(11), s.BreakAll(true)).Selectable()
 										}
 									})
-									if item.Reason != "" {
-										ui.Text(item.Reason).Style(muted, s.BreakAll(true)).Selectable()
-									}
+									exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
 								})
-								key := fmt.Sprintf("inspect-exit:%d:%s:%s:%s", entry.idx, item.Workspace, item.Host, item.Dir)
-								exitInspectButton(a, key, er.Disclosure.ID, er.Disclosure.Original, item, name)
-							})
+							}
 						}
 					})
 				}
@@ -716,10 +753,8 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 		})
 
 		hairline()
-		exitFactRow("保留内容", "原文件与上述标注为「保留」或「未执行」的入口均保持现状；上次确认已作废。", false, false)
-		exitFactRow("下一步", "处理上述异常后点「重新检查」核实磁盘与记录，之后按最新状态重新选择。", false, false)
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
-			ui.Text("只读检查，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
+			ui.Text("重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(amberFg), s.Grow(1))
 			if dismiss != nil {
 				ui.Button("关闭").Key("dismiss-exit-report").Style(s.Radius(7)).OnClick(dismiss)
 			}
@@ -730,6 +765,41 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 	})
 }
 
+func exitRiskCopy(stage app.ExitStage, registryUnknown, mayRecreate, removalAuth bool) (string, string) {
+	if registryUnknown {
+		title := "登记状态未知 · 请重新读取后核对"
+		body := "管理记录保存结果未知，请重新读取后核对；若旧登记仍在，后续执行更新或再次确认改档时可能重新生成入口。"
+		if removalAuth {
+			title = "请注意两项风险：登记状态未知，旧移除授权仍可能生效"
+			body += "旧移除授权尚未结束，仍可能触发移除。"
+		}
+		return title, body
+	}
+	recreateReason := func() string {
+		switch stage {
+		case app.ExitWithdraw:
+			return "撤回阶段中断，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		case app.ExitCommit:
+			return "保存记录时中断，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		default:
+			return "核对阶段发现异常，管理记录仍保留原启用设置；后续执行更新或再次确认改档时，可能按旧登记重新生成入口。"
+		}
+	}
+	switch {
+	case mayRecreate && removalAuth:
+		return "请注意两项风险：后续更新或再次改档可能重建入口，旧移除授权仍可能生效",
+			recreateReason() + "旧移除授权尚未结束，仍可能触发移除。"
+	case mayRecreate:
+		title := "旧登记尚未改写 · 后续更新或再次改档可能重建入口"
+		if stage == app.ExitCommit {
+			title = "保存中断 · 后续更新或再次改档可能重建入口"
+		}
+		return title, recreateReason()
+	default:
+		return "请注意风险：旧移除授权仍可能生效", "旧移除授权尚未结束，仍可能触发移除。"
+	}
+}
+
 func nonEmpty(parts ...string) []string {
 	var out []string
 	for _, part := range parts {
@@ -738,4 +808,278 @@ func nonEmpty(parts ...string) []string {
 		}
 	}
 	return out
+}
+
+type exitRegistryState int
+
+const (
+	exitRegUnsaved exitRegistryState = iota
+	exitRegSaved
+	exitRegUnknown
+)
+
+func exitRegistryStatus(er *app.ExitReport) exitRegistryState {
+	if er == nil {
+		return exitRegUnsaved
+	}
+	if er.RegistryUnknown {
+		return exitRegUnknown
+	}
+	if er.Stage == app.ExitReadback || er.Stage == app.ExitComplete {
+		return exitRegSaved
+	}
+	return exitRegUnsaved
+}
+
+type exitHostFacts struct {
+	inDisclosure   bool
+	failed         []app.ExitItem
+	hasNotRun      bool
+	hasRemoved     bool
+	hasMissing     bool
+	hasPreserved   bool
+	removedEntry   bool
+	removedIndex   bool
+	removedRule    bool
+	removedOther   []string
+	missingEntry   bool
+	missingIndex   bool
+	missingRule    bool
+	missingOther   []string
+	preservedEntry bool
+}
+
+func exitEntryFactText(hf *exitHostFacts) string {
+	var parts []string
+	switch {
+	case hf.removedEntry:
+		parts = append(parts, "专属入口已撤回")
+	case hf.missingEntry:
+		parts = append(parts, "入口原本已缺失")
+	case hf.preservedEntry:
+		parts = append(parts, "共享入口已保留")
+	}
+	var removedExtra []string
+	if hf.removedIndex {
+		removedExtra = append(removedExtra, "索引")
+	}
+	if hf.removedRule {
+		removedExtra = append(removedExtra, "个人指引")
+	}
+	removedExtra = append(removedExtra, hf.removedOther...)
+	if len(removedExtra) > 0 {
+		parts = append(parts, strings.Join(removedExtra, "、")+"已撤回")
+	}
+	if len(parts) == 0 {
+		var missingExtra []string
+		if hf.missingIndex {
+			missingExtra = append(missingExtra, "索引")
+		}
+		if hf.missingRule {
+			missingExtra = append(missingExtra, "个人指引")
+		}
+		missingExtra = append(missingExtra, hf.missingOther...)
+		if len(missingExtra) > 0 {
+			parts = append(parts, strings.Join(missingExtra, "、")+"原本已缺失")
+		} else if hf.hasPreserved {
+			parts = append(parts, "共享入口已保留")
+		}
+	}
+	if len(parts) == 0 {
+		return "入口未改动"
+	}
+	return strings.Join(parts, "，")
+}
+
+// exitRowOutcomes 仅按本次退出报告的事实，计算需清理旧结果的宿主范围与每个宿主的唯一行内结果。
+func exitRowOutcomes(report *app.ExposureOutcomeReport, name string) (clearHosts []p.Host, entries []targetOutcome) {
+	if report == nil || report.Exit == nil {
+		return nil, nil
+	}
+	er := report.Exit
+	d := er.Disclosure
+	regState := exitRegistryStatus(er)
+
+	sharedReadable := map[p.Host]bool{}
+	for _, o := range report.Outcomes {
+		if o.SharedReadable {
+			sharedReadable[o.Host] = true
+		}
+	}
+
+	var allHosts []p.Host
+	byHost := map[p.Host]*exitHostFacts{}
+	ensureHost := func(h p.Host) *exitHostFacts {
+		hf := byHost[h]
+		if hf == nil {
+			hf = &exitHostFacts{}
+			byHost[h] = hf
+			allHosts = append(allHosts, h)
+		}
+		return hf
+	}
+	for _, h := range d.Hosts {
+		if h != "" {
+			ensureHost(h).inDisclosure = true
+		}
+	}
+	var hostlessFailed []app.ExitItem
+	for _, item := range er.Items {
+		if item.Host == "" {
+			if item.Status == app.ExitFailed {
+				hostlessFailed = append(hostlessFailed, item)
+			}
+			continue
+		}
+		hf := ensureHost(item.Host)
+		switch item.Status {
+		case app.ExitFailed:
+			hf.failed = append(hf.failed, item)
+		case app.ExitNotRun:
+			hf.hasNotRun = true
+		case app.ExitRemoved:
+			hf.hasRemoved = true
+			switch item.Kind {
+			case app.ExitEntry:
+				hf.removedEntry = true
+			case app.ExitIndex:
+				hf.removedIndex = true
+			case app.ExitRule:
+				hf.removedRule = true
+			default:
+				if lbl := exitItemKindLabel(item.Kind); lbl != "" && !slices.Contains(hf.removedOther, lbl) {
+					hf.removedOther = append(hf.removedOther, lbl)
+				}
+			}
+		case app.ExitMissing:
+			hf.hasMissing = true
+			switch item.Kind {
+			case app.ExitEntry:
+				hf.missingEntry = true
+			case app.ExitIndex:
+				hf.missingIndex = true
+			case app.ExitRule:
+				hf.missingRule = true
+			default:
+				if lbl := exitItemKindLabel(item.Kind); lbl != "" && !slices.Contains(hf.missingOther, lbl) {
+					hf.missingOther = append(hf.missingOther, lbl)
+				}
+			}
+		case app.ExitPreserved:
+			hf.hasPreserved = true
+			if item.Kind == app.ExitEntry {
+				hf.preservedEntry = true
+			}
+		}
+	}
+
+	for _, h := range allHosts {
+		hf := byHost[h]
+		if !hf.inDisclosure && len(hf.failed) == 0 && !hf.hasNotRun && !hf.hasRemoved && !hf.hasMissing {
+			continue
+		}
+		clearHosts = append(clearHosts, h)
+		base := exposureTarget{
+			id:    d.ID,
+			dir:   d.Original,
+			host:  h,
+			level: p.Disabled,
+			name:  name,
+		}
+		prefix := name + " · " + hostNames([]p.Host{h})
+		fact := exitEntryFactText(hf)
+		switch {
+		case len(hf.failed) > 0:
+			failedCopy := slices.Clone(hf.failed)
+			errMsg := hf.failed[0].Reason
+			if errMsg == "" {
+				errMsg = hf.failed[0].RawErr
+			}
+			if errMsg == "" {
+				errMsg = "撤回失败"
+			}
+			entries = append(entries, targetOutcome{
+				exposureTarget:  base,
+				origin:          report.Origin,
+				err:             errMsg,
+				exitFailed:      &failedCopy,
+				registryUnknown: er.RegistryUnknown,
+			})
+		case hf.hasNotRun:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " 未执行。",
+			})
+		case regState == exitRegUnknown:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " " + fact + "，登记状态未知。",
+			})
+		case regState == exitRegUnsaved:
+			entries = append(entries, targetOutcome{
+				exposureTarget: base,
+				origin:         report.Origin,
+				exitSummary:    prefix + " " + fact + "，登记未保存，仍按原用法登记。",
+			})
+		case sharedReadable[h]:
+			if d.Action == app.ExitRelease {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "（共享入口仍可读）。",
+				})
+			} else {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					sharedReadable: true,
+				})
+			}
+		default:
+			if d.Action == app.ExitRelease {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "。",
+				})
+			} else if hf.hasRemoved || hf.hasMissing {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+				})
+			} else {
+				entries = append(entries, targetOutcome{
+					exposureTarget: base,
+					origin:         report.Origin,
+					exitSummary:    prefix + " " + fact + "。",
+				})
+			}
+		}
+	}
+
+	if len(hostlessFailed) > 0 {
+		failedCopy := slices.Clone(hostlessFailed)
+		errMsg := hostlessFailed[0].Reason
+		if errMsg == "" {
+			errMsg = hostlessFailed[0].RawErr
+		}
+		if errMsg == "" {
+			errMsg = "登记保存失败"
+		}
+		entries = append(entries, targetOutcome{
+			exposureTarget: exposureTarget{
+				id:    d.ID,
+				dir:   d.Original,
+				name:  name,
+				level: p.Disabled,
+			},
+			origin:          report.Origin,
+			err:             errMsg,
+			exitFailed:      &failedCopy,
+			registryUnknown: er.RegistryUnknown,
+		})
+	}
+	return clearHosts, entries
 }

@@ -704,7 +704,7 @@ def projects(phase, home, config, request, press, key, search, expect, capture):
             try:
                 press("save")
                 shown = expect("未能确认保存")
-                assert any(str(registry) in label and "目录权限" in label for label in shown)
+                assert any(str(registry.parent) in label and "配置目录写入权限" in label for label in shown)
                 assert registry.read_text() == external and "移除" not in shown
                 capture("project-denied")
             finally:

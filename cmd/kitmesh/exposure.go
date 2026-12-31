@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -34,7 +35,11 @@ type targetOutcome struct {
 	exposureTarget
 	origin            string
 	err               string
+	outcome           *app.ExposureTargetOutcome
+	exitFailed        *[]app.ExitItem
+	exitSummary       string
 	claimSaved        bool
+	registryUnknown   bool
 	compact           bool
 	releaseSummary    string
 	sharedReadable    bool
@@ -138,19 +143,24 @@ func appendUniqueErrorEntries(dst []string, err error, covered map[string]bool) 
 
 func outcomeErrorDetails(o app.ExposureTargetOutcome) []string {
 	var details []string
-	covered := map[string]bool{}
+	seen := map[failureKey]bool{}
 	add := func(text string) {
-		if strings.TrimSpace(text) == "" || covered[text] {
+		if strings.TrimSpace(text) == "" || slices.Contains(details, text) {
 			return
 		}
-		covered[text] = true
 		details = append(details, text)
 	}
 	for _, iss := range o.Readback.Issues {
-		add(strings.Join(nonEmpty(iss.Path, iss.Reason), "："))
-		addStructuredIssueCovered(covered, iss.Path, iss.Reason)
+		k := failureKey{path: iss.Path, reason: iss.Reason, rawErr: iss.RawErr}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		add(strings.Join(nonEmpty(iss.Path, iss.Detail()), "："))
 	}
-	details = appendUniqueErrorEntries(details, o.Err, covered)
+	for _, f := range extraOutcomeErrors(o) {
+		add(strings.Join(nonEmpty(f.path, f.reason+f.rawErr), "："))
+	}
 	if len(details) == 0 {
 		if o.Readback.Entry == p.VerificationFailed && o.Target.Path != "" {
 			add("入口位置：" + o.Target.Path)
@@ -334,14 +344,22 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		}
 		key := "inspect-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
 		if o.unverified && o.appliedProject && o.registryPending {
+			rep := a.Model().ExposureReport
 			prefix := "上次操作 · 状态待核实："
-			if rep := a.Model().ExposureReport; rep != nil && rep.Rechecked {
+			bannerActive := rep != nil && rep.Exit == nil && rep.Origin == o.origin && !rep.Rechecked
+			if rep != nil && rep.Rechecked {
 				prefix = "上次操作结果（已作废）："
 			}
 			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+" 本机设置已写入，个人记录未保存（未核实·不报成功）。").Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
-					if o.err != "" {
+					statusText := " 本机设置已写入，个人记录未保存（未核实·不报成功）。"
+					if o.registryUnknown {
+						statusText = " 本机设置已写入，个人记录状态未知，请重新读取后核对（未核实·不报成功）。"
+					}
+					ui.Text(prefix+o.name+" · "+hostNames([]p.Host{o.host})+statusText).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+					if bannerActive {
+						ui.Text("详情见上方横幅").Style(muted)
+					} else if o.err != "" {
 						ui.Text(o.err).Style(muted, s.BreakAll(true))
 					}
 				})
@@ -357,25 +375,70 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		}
 		if o.err != "" {
 			if o.compact {
-				status := o.name + " · " + hostNames([]p.Host{o.host})
-				if o.claimSaved {
-					status += " 已登记、未生效"
-				} else {
-					status += " 未完成"
+				redFg := tone(s.Hex("#b42318"), s.Hex("#ff8078"))
+				redBg := tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
+				redBd := tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
+				badge := "未完成"
+				switch {
+				case o.registryUnknown:
+					badge = "登记状态未知"
+				case o.claimSaved:
+					badge = "已登记、未生效"
 				}
-				ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-					ui.Text(status).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.Basis(0), s.BreakAll(true))
-					ui.Text("详情见上方批量结果栏").Style(muted)
+				ui.Row().Style(line, s.Padding(6, 9, 6, left), s.Gap(8)).Children(func() {
+					exitBadge(badge, redFg, redBg, redBd)
+					subject := o.name
+					if o.host != "" {
+						subject += " · " + hostNames([]p.Host{o.host})
+					} else if o.exitFailed != nil && len(*o.exitFailed) > 0 {
+						subject += " · " + exitItemTitle((*o.exitFailed)[0])
+					}
+					ui.Text(subject).Role(ui.RoleAlert).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0))
+					ui.Text("详情见上方结果栏").Style(muted)
 				})
 				continue
 			}
-			message := o.err
-			if o.workspace != "" {
-				message = "上次操作 · " + message
-			}
-			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
-				ui.Text(message).Role(ui.RoleAlert).Style(s.Grow(1), s.Basis(0), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+			inspectFn := func() {
 				inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+			}
+			copyKey := "copy-exposure:" + string(o.workspace) + ":" + string(o.host) + ":" + string(o.dir)
+			ui.Column().Style(s.Padding(6, 9, 6, left), s.Gap(6)).Children(func() {
+				if o.exitFailed != nil && len(*o.exitFailed) > 0 {
+					for idx, item := range *o.exitFailed {
+						it := item
+						itemCopyKey := fmt.Sprintf("%s:exit:%d", copyKey, idx)
+						var itemInspect func()
+						if it.Host != "" {
+							itemInspect = inspectFn
+						}
+						renderFailureCard(failureCardFromExitItem(it, itemCopyKey, itemInspect))
+					}
+					return
+				}
+				if o.outcome != nil {
+					renderFailureCard(failureCardFromOutcome(*o.outcome, copyKey, inspectFn))
+					return
+				}
+				subject := o.name + " · " + hostNames([]p.Host{o.host})
+				if o.workspace != "" {
+					subject = "上次操作 · " + subject
+				}
+				renderFailureCard(failureCardData{
+					statusLabel: "未完成",
+					subject:     subject,
+					reason:      o.err,
+					copyKey:     copyKey,
+					inspect:     inspectFn,
+				})
+			})
+			continue
+		}
+		if o.exitSummary != "" {
+			ui.Row().Style(line, s.Padding(6, 9, 6, left)).Children(func() {
+				ui.Text(o.exitSummary).Role(ui.RoleStatus).Style(s.FontSize(12), s.Grow(1), s.Basis(0), s.BreakAll(true))
+				if o.host != "" {
+					inspectResultButton(a, key, o.id, o.dir, o.workspace, o.host, o.name)
+				}
 			})
 			continue
 		}
@@ -774,12 +837,39 @@ func exposureDialog(a *app.App) editExposure {
 			e.outcomes.Set(next)
 			return
 		}
+		if report.Exit != nil {
+			d := report.Exit.Disclosure
+			name := exitSkillName(ui.Untrack(a.Model), d.ID, d.Original, "")
+			clearHosts, entries := exitRowOutcomes(report, name)
+			clearSet := make(map[p.Host]bool, len(clearHosts))
+			for _, h := range clearHosts {
+				clearSet[h] = true
+			}
+			next := slices.DeleteFunc(slices.Clone(e.outcomes.Peek()), func(old targetOutcome) bool {
+				if old.workspace != "" {
+					return false
+				}
+				sameSkill := old.id == d.ID || (d.Original != "" && old.dir == d.Original)
+				if !sameSkill {
+					return false
+				}
+				return old.host == "" || clearSet[old.host]
+			})
+			next = append(next, entries...)
+			e.outcomes.Set(next)
+			return
+		}
 		entries := make([]targetOutcome, 0, len(report.Outcomes))
 		for _, o := range report.Outcomes {
 			errMsg := ""
 			claimSavedErr := false
-			if o.Err != nil || len(o.Readback.Issues) > 0 {
-				if report.Exit == nil && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
+			registryUnknownErr := false
+			var outcomePtr *app.ExposureTargetOutcome
+			if o.Err != nil || len(o.Readback.Issues) > 0 || o.Readback.RegistryUnknown {
+				copied := o
+				outcomePtr = &copied
+				registryUnknownErr = o.Readback.RegistryUnknown
+				if report.Exit == nil && !registryUnknownErr && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 					claimSavedErr = true
 					errMsg = o.Name + " · " + hostNames([]p.Host{o.Host}) + "：" + claimSavedFailureDetail(o)
 				} else {
@@ -797,7 +887,9 @@ func exposureDialog(a *app.App) editExposure {
 				},
 				origin:            report.Origin,
 				err:               errMsg,
+				outcome:           outcomePtr,
 				claimSaved:        claimSavedErr,
+				registryUnknown:   registryUnknownErr,
 				sharedReadable:    o.SharedReadable,
 				ruleApplied:       o.RuleApplied,
 				unverified:        o.Unverified,

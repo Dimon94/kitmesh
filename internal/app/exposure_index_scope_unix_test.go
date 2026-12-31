@@ -280,7 +280,7 @@ func TestLoadExposureS25SameLevelIndexRepairKeepsHistoryUntilVerified(t *testing
 	if a.Model().Load != view || !bytes.Equal(oldHistory, readFile(t, historyPath)) {
 		t.Fatal("不完整的同档修复改动了原用法")
 	}
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	if !bytes.Equal(oldHistory, readFile(t, historyPath)) {
 		t.Fatal("重查把未核实的宿主用法写入历史")
 	}
@@ -290,7 +290,7 @@ func TestLoadExposureS25SameLevelIndexRepairKeepsHistoryUntilVerified(t *testing
 	if health.State != p.IndexHealthy || len(health.Issues) != 0 {
 		t.Fatalf("补齐指引失败：%+v", health)
 	}
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	rows := readUsageHistory(t, history)
 	if len(rows) != 2 || !rows[0].At.Equal(previous[0].At) || rows[0].Host != previous[0].Host ||
 		rows[0].IndexTokens != previous[0].IndexTokens || !slices.Equal(rows[0].Skills, previous[0].Skills) ||
@@ -298,4 +298,102 @@ func TestLoadExposureS25SameLevelIndexRepairKeepsHistoryUntilVerified(t *testing
 		rows[1].Skills[0].Level != p.Indexed {
 		t.Fatalf("恢复后的刷新应保留旧记录并追加核实的按需用法：%+v", rows)
 	}
+}
+
+func TestRecheckExposureRefreshesRecoveredPersonalUsage(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要可限制的文件权限")
+	}
+	t.Run("改档", func(t *testing.T) {
+		l, _, sk, orig, _ := indexModeFixture(t, p.StaticIndex, p.Antigravity, p.ManualOnly)
+		a := app.Open(l)
+		h := loadreport.NewHistory(l)
+		historyPath := usageHistoryPath(l)
+		old := readFile(t, historyPath)
+		rule := filepath.Join(l.Home, ".gemini", "GEMINI.md")
+		testkit.Write(t, rule, "个人指引\n")
+		item := batch2Selection(t, a, sk.ID, orig.Path, p.Antigravity, p.Indexed)
+		plan := planScopedIndex(t, a, []p.Selection{item}, 1)
+		chmodPath(t, rule, 0444)
+		t.Cleanup(func() { chmodPath(t, rule, 0644) })
+		if err := a.ConfirmExposurePlan(plan.ID); err == nil || !strings.Contains(err.Error(), rule) {
+			t.Fatalf("未到达指引发布失败：%v", err)
+		}
+		exposureClaim(t, a, item, p.Indexed)
+		if !bytes.Equal(old, readFile(t, historyPath)) {
+			t.Fatal("未完整生效的档位进入了历史")
+		}
+		chmodPath(t, rule, 0644)
+		if got := projection.New(l, "").SyncIndex(p.Antigravity, a.Model().Records); got.State != p.IndexHealthy || len(got.Issues) != 0 {
+			t.Fatalf("补齐指引失败：%+v", got)
+		}
+		a.RecheckExposure()
+		rows := readUsageHistory(t, h)
+		if !a.Model().ExposureReport.Rechecked || len(rows) != 2 || len(rows[1].Skills) != 1 ||
+			rows[1].Skills[0].Level != p.Indexed || rows[1].IndexTokens == 0 {
+			t.Fatalf("重查没有追加已核实的按需用法：%+v", rows)
+		}
+		after := readFile(t, historyPath)
+		a.RecheckExposure()
+		if !bytes.Equal(after, readFile(t, historyPath)) {
+			t.Fatal("重复重查写入了重复用法")
+		}
+	})
+	t.Run("停用", func(t *testing.T) {
+		l, _, sk, _, _ := indexModeFixture(t, p.StaticIndex, p.Codex, p.Indexed)
+		posted := make(chan func(), 8)
+		a := app.OpenWithPost(l, func(f func()) { posted <- f })
+		defer a.TerminateInFlight()
+		publish := func() {
+			t.Helper()
+			select {
+			case f := <-posted:
+				f()
+			case <-time.After(5 * time.Second):
+				t.Fatal("未收到后台结果")
+			}
+		}
+		publish()
+		historyPath := usageHistoryPath(l)
+		old := readFile(t, historyPath)
+		plan := a.PreviewExit("one", sk.ID, app.ExitStopHost, p.Codex)
+		if plan.ID == 0 || plan.Err != nil || len(plan.Impact.Targets) != 1 {
+			t.Fatalf("停用预览失败：%+v", plan)
+		}
+		entry := plan.Impact.Targets[0].Path
+		chmodPath(t, entry, 0500)
+		t.Cleanup(func() { chmodPath(t, entry, 0755) })
+		if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+			t.Fatal(err)
+		}
+		publish()
+		if report := a.Model().ExposureReport; report == nil || report.Err == nil || !strings.Contains(report.Err.Error(), entry) {
+			t.Fatalf("未到达入口撤回失败：%+v", report)
+		}
+		if !bytes.Equal(old, readFile(t, historyPath)) {
+			t.Fatal("不完整的撤回改动了历史")
+		}
+		chmodPath(t, entry, 0755)
+		if got := projection.New(l, "").SyncIndex(p.Codex, a.Model().Records); got.State != p.IndexHealthy || len(got.Issues) != 0 {
+			t.Fatalf("恢复原索引失败：%+v", got)
+		}
+		testkit.Write(t, filepath.Join(l.Home, ".codex", "sessions", "recovered.jsonl"),
+			fmt.Sprintf("{\"type\":\"session_meta\",\"timestamp\":%q}\n", time.Now().UTC().Format(time.RFC3339Nano)))
+		prior := a.Model().Load
+		a.RecheckExposure()
+		if !a.Model().ExposureReport.Rechecked || a.Model().Load != prior {
+			t.Fatal("重新检查结果应先于后台会话统计发布")
+		}
+		publish()
+		report := openedLoad(t, a)
+		if !a.Model().ExposureReport.Rechecked || len(report.Hosts) != 1 || report.Hosts[0].Startups != (p.Count{Known: true, Value: 1}) ||
+			!bytes.Equal(old, readFile(t, historyPath)) {
+			t.Fatalf("重查没有按恢复的旧档刷新统计并保留历史：%+v", report)
+		}
+		a.RecheckExposure()
+		publish()
+		if !bytes.Equal(old, readFile(t, historyPath)) {
+			t.Fatal("重复重查追加了用法")
+		}
+	})
 }

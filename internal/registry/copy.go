@@ -164,8 +164,7 @@ func (r *Registry) commitCopy(doc document, support string, c copyChange) (p.Rec
 
 	old := p.CanonicalPath(filepath.Join(filepath.Dir(string(dir)), ".kitmesh-original-"+rand.Text()))
 	unknown := func(cause error) error {
-		r.loaded = false
-		return &CommitError{DurabilityUnconfirmed, fmt.Errorf("无法确认 %s 的更新结果。请人工核对原件留存位置 %s、更新目录 %s 和登记 %s 后重新读取。%w", dir, old, stage, r.path, cause)}
+		return r.invalidateWrite(&CommitError{DurabilityUnconfirmed, fmt.Errorf("无法确认 %s 的更新结果。请人工核对原件留存位置 %s、更新目录 %s 和登记 %s 后重新读取。%w", dir, old, stage, r.path, cause)})
 	}
 	move := func(from, to p.CanonicalPath) error {
 		if err := r.move(string(from), string(to)); err != nil {

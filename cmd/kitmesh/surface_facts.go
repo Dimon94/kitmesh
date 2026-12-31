@@ -43,14 +43,14 @@ func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath, fo
 		}
 		if b := d.Host.Readback; b != nil {
 			for _, issue := range b.Issues {
-				ui.Text(issue.Reason).Selectable()
+				ui.Text(issue.Detail()).Selectable()
 				surfacePath(issue.Path)
 			}
 			state := map[p.Verification]string{p.Verified: "已核实", p.NotApplicable: "不适用", p.VerificationFailed: "未通过", p.Unchecked: "未知"}
 			ui.Text("入口 " + state[b.Entry] + "　索引 " + state[b.Index] + "　规则 " + state[b.Rule]).Selectable()
 		} else if u := d.Host.ProjectUse; u != nil {
 			if u.Gap.Path != "" {
-				ui.Text(u.Gap.Reason).Selectable()
+				ui.Text(u.Gap.Detail()).Selectable()
 				surfacePath(u.Gap.Path)
 			}
 		} else if v.Report.Scope.Workspace == "" {
@@ -185,7 +185,7 @@ func residueFacts(h projection.HostResidue) {
 		surfacePath(row.Path)
 	}
 	for _, gap := range h.Gaps {
-		ui.Text("检查缺口 · " + gap.Reason).Selectable()
+		ui.Text("检查缺口 · " + gap.Detail()).Selectable()
 		surfacePath(gap.Path)
 	}
 	if h.Entry == "" && h.Rule == "" && len(h.Rows) == 0 && len(h.Gaps) == 0 {
@@ -327,7 +327,7 @@ func surfaceRequest(a *app.App, v *app.Inspection, form *ui.Signal[string]) {
 		})
 	})
 	if r != nil && r.Issue != nil {
-		ui.Text("未知 · " + r.Issue.Reason).Role(ui.RoleAlert)
+		ui.Text("未知 · " + r.Issue.Detail()).Role(ui.RoleAlert)
 	}
 	ui.Row().Style(line, s.Gap(7)).Children(func() {
 		ui.Text("运行形态")

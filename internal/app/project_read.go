@@ -77,7 +77,7 @@ func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) error {
 				if key.Host == p.Pi {
 					host = "Pi"
 				}
-				return fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Reason, err)
+				return fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Detail(), err)
 			}
 			return err
 		}

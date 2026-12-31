@@ -17,7 +17,7 @@ func projectNotices(scan discovery.ProjectScan) {
 	if len(scan.Issues) > 0 {
 		ui.Text("项目读取不完整。请检查以下位置，修复后重新扫描。").Role(ui.RoleAlert)
 		for _, issue := range scan.Issues {
-			ui.Text(issue.Path+"　"+issue.Reason).Style(muted, s.BreakAll(true)).Selectable()
+			ui.Text(issue.Path+"　"+issue.Detail()).Style(muted, s.BreakAll(true)).Selectable()
 		}
 	}
 	var skipped []p.Issue
@@ -34,7 +34,7 @@ func projectNotices(scan discovery.ProjectScan) {
 		})
 		inlineExpansion(open, func() {
 			for _, issue := range skipped {
-				ui.Text(issue.Path+"　"+issue.Reason).Style(muted, s.BreakAll(true)).Selectable()
+				ui.Text(issue.Path+"　"+issue.Detail()).Style(muted, s.BreakAll(true)).Selectable()
 			}
 		})
 	}

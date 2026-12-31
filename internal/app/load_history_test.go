@@ -54,7 +54,7 @@ func TestLoadHistoryCorruptionS28(t *testing.T) {
 			}
 			path := filepath.Join(x.Locations.ConfigDir, "com.dimon.kitmesh", "load-history.json")
 			testkit.Write(t, path, bad)
-			a.RefreshLoadReport()
+			a.RecheckExposure()
 			m := a.Model()
 			if m.Load == nil || m.Load.Err == nil {
 				t.Fatal("损坏历史未报错")

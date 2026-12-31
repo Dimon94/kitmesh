@@ -56,13 +56,15 @@ const (
 
 // ExitItem 每个读者各占一项。宿主为空的项属于原件或登记。
 type ExitItem struct {
-	Status    ExitStatus
-	Kind      ExitItemKind
-	Path      string
-	Reason    string
-	Host      p.Host
-	Workspace p.CanonicalPath
-	Dir       p.CanonicalPath
+	Status     ExitStatus
+	Kind       ExitItemKind
+	Path       string
+	FailedPath string
+	Reason     string
+	RawErr     string
+	Host       p.Host
+	Workspace  p.CanonicalPath
+	Dir        p.CanonicalPath
 }
 
 type ExitDisclosure struct {
@@ -77,6 +79,7 @@ type ExitDisclosure struct {
 type ExitReport struct {
 	Disclosure                     ExitDisclosure
 	Stage                          ExitStage
+	RegistryUnknown                bool
 	Items                          []ExitItem
 	MayRecreate                    bool
 	RemovalAuthorizationMayPersist bool
@@ -162,6 +165,7 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 			}
 			for _, issue := range residue.Gaps {
 				fail(exitIssueKind(issue.Path), residue.Host, issue.Path, issue.Reason)
+				d.Items[len(d.Items)-1].RawErr = issue.RawErr
 			}
 		}
 		d.RecordOnly = len(d.Items) == 0
@@ -188,6 +192,7 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 		for _, skip := range plan.Impact.Skipped {
 			if skip.Reason != "" {
 				fail(exitIssueKind(skip.Path), skip.Host, skip.Path, skip.Reason)
+				d.Items[len(d.Items)-1].RawErr = skip.RawErr
 			} else {
 				d.Items = append(d.Items, ExitItem{Kind: ExitEntry, Host: skip.Host, Path: skip.Path, Dir: d.Original, Status: ExitMissing})
 			}
@@ -208,6 +213,7 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 				d.Items = append(d.Items, item)
 			case t.Work.RuleIssue != nil:
 				item.Path, item.Kind, item.Status, item.Reason = t.RulePath, ExitRule, ExitPreserved, t.Work.RuleIssue.Reason
+				item.RawErr = t.Work.RuleIssue.RawErr
 				d.Items = append(d.Items, item)
 			}
 		}
@@ -239,7 +245,7 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 	})
 	for _, item := range d.Items {
 		if item.Status == ExitFailed {
-			plan.Err = errors.Join(plan.Err, fmt.Errorf("%s：%s", item.Path, item.Reason))
+			plan.Err = errors.Join(plan.Err, fmt.Errorf("%s：%s", item.Path, item.Reason+item.RawErr))
 		}
 	}
 	status := ExitPreserved

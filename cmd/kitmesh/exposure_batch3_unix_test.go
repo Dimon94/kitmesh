@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
@@ -548,12 +550,12 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 			}
 			for _, want := range []string{
 				wantStage,
-				"请注意两项风险：旧登记可能重建入口，旧移除授权仍可能生效",
+				"请注意两项风险：后续更新或再次改档可能重建入口，旧移除授权仍可能生效",
 				"已撤回（",
 				"保留（",
 				"缺失（",
 				"失败（",
-				"只读检查，不会自动重复执行上次操作",
+				"重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作",
 			} {
 				if !has(want) {
 					t.Fatalf("阶段 %s 缺少 %q：%v", phase, want, v.Texts())
@@ -569,7 +571,11 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 			}
 
 			// 点击重新检查：只读核对，不改登记，旧凭据不可重放。
-			clickAll(t, v, "重新检查")
+			if err := v.Focus("重新检查"); err != nil {
+				t.Fatalf("重查按钮无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
 			if !has("重新检查完成 · 请按当前实际状态重新选择") || !has("上次确认已作废 · 不自动重跑") {
 				t.Fatalf("重查后未提示作废与重选：%v", v.Texts())
 			}
@@ -584,7 +590,17 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 			}
 
 			// 用户重新选择恢复：关闭结果卡 -> 重新触发全部停用 -> 确认完成。
-			clickAll(t, v, "关闭", "更多 alpha", "全部停用", "确认停用")
+			if err := v.Focus("关闭"); err != nil {
+				t.Fatalf("关闭按钮无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
+			if err := v.Focus("更多 alpha"); err != nil {
+				t.Fatalf("更多 alpha 无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
+			clickAll(t, v, "全部停用", "确认停用")
 			if rep := a.Model().ExposureReport; rep == nil || rep.Exit == nil || rep.Exit.Stage != app.ExitComplete {
 				t.Fatalf("用户重新选择后未恢复完成：%+v", rep)
 			}
@@ -647,13 +663,17 @@ exec %q "$@"
 		if rep := a.Model().ExposureReport; rep == nil || rep.Exit == nil || rep.Exit.Stage != app.ExitReadback {
 			t.Fatalf("应停在 ExitReadback 阶段：%+v", rep)
 		}
-		for _, want := range []string{"读回核实未完成", "已撤回（", "失败（", "只读检查，不会自动重复执行上次操作"} {
+		for _, want := range []string{"读回核实未完成", "已撤回（", "失败（", "重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作"} {
 			if !has(want) {
 				t.Fatalf("读回中断缺少 %q：%v", want, v.Texts())
 			}
 		}
 		afterReg, _ := os.ReadFile(regPath)
-		clickAll(t, v, "重新检查")
+		if err := v.Focus("重新检查"); err != nil {
+			t.Fatalf("读回中断重查按钮无法聚焦：%v", err)
+		}
+		v.Key(0, ui.KeyEnter)
+		v.Frame()
 		if !has("重新检查完成 · 请按当前实际状态重新选择") || !has(piPath) {
 			t.Fatalf("读回中断重查未展示实际残留位置：%v", v.Texts())
 		}
@@ -901,14 +921,14 @@ func TestBatch3S9ExitReportFiveCategoriesRisksAndReadOnlyRecheck(t *testing.T) {
 			joined := strings.Join(v.Texts(), " ")
 			for _, want := range []string{
 				tc.want,
-				"已撤回 1 · 保留 1 · 缺失 1 · 失败 1 · 未执行 1",
-				"请注意两项风险：旧登记可能重建入口，旧移除授权仍可能生效",
+				"失败 1 · 未执行 1 · 已撤回 1 · 保留 1 · 缺失 1",
+				"请注意两项风险：后续更新或再次改档可能重建入口，旧移除授权仍可能生效",
 				"已撤回（1）",
 				"保留（1）",
 				"缺失（1）",
 				"失败（1）",
 				"未执行（1）",
-				"只读检查，不会自动重复执行上次操作",
+				"重新检查不改技能、登记和索引，会更新用量统计，不会自动重复执行上次操作",
 			} {
 				if !strings.Contains(joined, want) {
 					t.Fatalf("阶段 %s 缺少 %q：%v", tc.stage, want, v.Texts())
@@ -922,10 +942,73 @@ func TestBatch3S9ExitReportFiveCategoriesRisksAndReadOnlyRecheck(t *testing.T) {
 					t.Fatalf("中断结果不得提供重放按钮 %q", replay)
 				}
 			}
-			clickAll(t, v, "重新检查")
-			assertSameDigests(t, "重查只读零写入", before, treeDigests(t, l.Home, l.ConfigDir))
+			if err := v.Focus("重新检查"); err != nil {
+				t.Fatalf("重新检查无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
+			historyPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+			after := treeDigests(t, l.Home, l.ConfigDir)
+			if _, ok := after[historyPath]; !ok {
+				t.Fatalf("重新检查应更新用法历史 %s", historyPath)
+			}
+			delete(after, historyPath)
+			beforeWithoutHistory := maps.Clone(before)
+			delete(beforeWithoutHistory, historyPath)
+			assertSameDigests(t, "重新检查不改技能、登记、索引、规则与原件", beforeWithoutHistory, after)
+
+			snaps, err := loadreport.NewHistory(l).Load()
+			if err != nil {
+				t.Fatalf("读取用法历史失败：%v", err)
+			}
+			gotHosts := map[p.Host]p.ExposureLevel{}
+			for _, snap := range snaps {
+				for _, sk := range snap.Skills {
+					if sk.Name == "alpha" {
+						gotHosts[snap.Host] = sk.Level
+					}
+				}
+			}
+			if gotHosts[p.Codex] != p.Indexed || gotHosts[p.Pi] != p.Indexed {
+				t.Fatalf("用法历史与磁盘实际用法不符：got=%v snaps=%+v", gotHosts, snaps)
+			}
+			historyAfterFirst, err := os.ReadFile(historyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := v.Focus("重新检查"); err != nil {
+				t.Fatalf("第二次重新检查无法聚焦：%v", err)
+			}
+			v.Key(0, ui.KeyEnter)
+			v.Frame()
+			historyAfterSecond, err := os.ReadFile(historyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(historyAfterFirst, historyAfterSecond) {
+				t.Fatalf("再次重新检查不应新增用法历史记录：first=%s second=%s", historyAfterFirst, historyAfterSecond)
+			}
 		})
 	}
+
+	t.Run("实物无法核实时重新检查不写入新用法历史", func(t *testing.T) {
+		l2 := testkit.New(t)
+		testkit.SourceHosts(t, l2, "codex")
+		a2 := installAlpha(t, l2, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+		historyPath := filepath.Join(l2.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+		_ = os.Remove(historyPath)
+		codexSkillsDir := filepath.Join(l2.Home, ".codex", "skills")
+		if err := os.Chmod(codexSkillsDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(codexSkillsDir, 0o755) })
+		before2 := treeDigests(t, l2.ConfigDir)
+		a2.RecheckExposure()
+		if _, err := os.Stat(historyPath); !os.IsNotExist(err) {
+			t.Fatalf("实物无法核实时重新检查不应写入新用法历史：%v", err)
+		}
+		assertSameDigests(t, "实物无法核实时配置目录零写入", before2, treeDigests(t, l2.ConfigDir))
+	})
 
 	t.Run("重查后标明上次确认已作废且需重新选择", func(t *testing.T) {
 		rep := &app.ExposureOutcomeReport{

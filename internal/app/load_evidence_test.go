@@ -81,7 +81,7 @@ func TestLoadEvidenceS23(t *testing.T) {
 	}
 	a.SelectScope(app.Projects)
 	a.Search("sample")
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	if m := a.Model(); m.Query != "sample" || m.Scope != app.Projects || !reflect.DeepEqual(openedLoad(t, a), r) {
 		t.Fatal("刷新改变搜索、范围或报表", m.Query, m.Scope, m.Load)
 	}
@@ -148,7 +148,7 @@ func TestLoadEvidenceS27(t *testing.T) {
 		}
 		a.CancelPreview()
 	}
-	a.RefreshLoadReport()
+	a.RecheckExposure()
 	a.InspectSurface(p.SurfaceScope{Host: p.Antigravity})
 	r := openedLoad(t, a)
 	if !r.HasData() || len(r.Hosts) != 1 || r.Hosts[0].Host != p.Antigravity || r.Hosts[0].Startups.Known || r.Hosts[0].Baseline != 1000 || r.Hosts[0].Actual != 400 || r.Hosts[0].Saved() != 600 || r.Saved != 0 || r.Baseline != 0 || r.Ratio() != 0 || len(r.Days) != 30 {

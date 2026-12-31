@@ -22,6 +22,7 @@ type Registry struct {
 	mu              sync.Mutex
 	home, path      string
 	loaded          bool
+	writeBlocked    error
 	known           []byte
 	observations    map[personal.CanonicalPath]personal.Observation
 	restricted      os.FileInfo
@@ -68,6 +69,7 @@ func (r *Registry) Load() (personal.Records, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.loaded, r.known, r.restricted, r.observations = false, nil, nil, nil
+	r.writeBlocked = nil
 	data, info, err := r.read()
 	if err != nil {
 		return personal.Records{}, &LoadError{r.path, Unreadable, err}
@@ -106,9 +108,21 @@ func (r *Registry) VerifyCurrent() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.loaded {
-		return fmt.Errorf("登记尚未就绪。请重新读取 %s 后再操作。", r.path)
+		return r.notReady()
 	}
 	return r.checkCurrent()
+}
+
+func (r *Registry) notReady() error {
+	if r.writeBlocked != nil {
+		return r.writeBlocked
+	}
+	return fmt.Errorf("登记尚未就绪。请重新读取 %s 后再操作。", r.path)
+}
+
+func (r *Registry) invalidateWrite(err error) error {
+	r.loaded, r.writeBlocked = false, err
+	return err
 }
 
 // Observation 返回本次读取以来确认过的槽。后续拒写只撤销写入依据，不撤销已提交项。

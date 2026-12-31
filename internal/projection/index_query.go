@@ -68,7 +68,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	disk, err := readIndexFiles(t)
 	if err != nil {
 		problem := issue(t.IndexPath, err)
-		return indexQueryResult(p.Unchecked, problem.Path, problem.Reason, repairIndexQuery)
+		return indexQueryResult(p.Unchecked, problem.Path, problem.Detail(), repairIndexQuery)
 	}
 	if !disk.exists {
 		return indexQueryResult(p.Unchecked, t.IndexPath, "已登记按需技能，但索引目录缺失。", repairIndexQuery)
@@ -88,7 +88,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	}
 	missing, err := (artifact{path: link, link: s.search}).missing()
 	if err != nil {
-		return indexQueryResult(p.Unchecked, link, issue(link, err).Reason, repairIndexQuery)
+		return indexQueryResult(p.Unchecked, link, issue(link, err).Detail(), repairIndexQuery)
 	}
 	if missing {
 		return indexQueryResult(p.Unchecked, link, "索引缺少查询链接。", repairIndexQuery)
@@ -101,7 +101,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 			err = verifyRecordedRow(row.Path, m, records)
 		}
 		if err != nil {
-			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Reason, repairIndexQuery)
+			return indexQueryResult(p.Unchecked, row.Path, issue(row.Path, err).Detail(), repairIndexQuery)
 		}
 		// 查询裁掉边缘空白及零宽空格，再做大小写折叠。折叠不会删掉这些字符。
 		// 排除会被裁剪或不能传入进程的名称后，最小路径在完全匹配组排第一。
@@ -146,7 +146,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		}
 		if err != nil {
 			problem := issue(path, err)
-			return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason,
+			return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Detail(),
 				"请恢复原件或受管入口后重新核对。")
 		}
 	}
@@ -160,7 +160,7 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 		if problem.Path == link {
 			next = repairIndexQuery
 		}
-		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Reason, next)
+		return indexQueryResult(p.IndexQueryMismatch, problem.Path, problem.Detail(), next)
 	}
 	return p.IndexQueryResult{Outcome: p.Verified}
 }

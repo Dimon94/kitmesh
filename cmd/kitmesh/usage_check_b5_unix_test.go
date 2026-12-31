@@ -48,7 +48,7 @@ func TestUsageB5BatchLoading(t *testing.T) {
 }
 
 func TestUsageB5Feedback(t *testing.T) {
-	for _, scenario := range []string{"改档和全停", "解除管理", "重新接管", "目录受限", "父目录受限", "使用检查"} {
+	for _, scenario := range []string{"改档和全停", "解除管理", "重新接管", "目录受限", "父目录受限", "链接目标上级受限", "使用检查"} {
 		t.Run(scenario, func(t *testing.T) {
 			l := testkit.New(t)
 			t.Setenv("HOME", l.Home)
@@ -112,11 +112,24 @@ func TestUsageB5Feedback(t *testing.T) {
 				if len(a.Model().Records.Managed) != 1 || v.HasText("已解除 alpha") || v.HasText("现在没有由 KitMesh 管理的技能") {
 					t.Fatal(v.Texts())
 				}
-			case "目录受限", "父目录受限":
+			case "目录受限", "父目录受限", "链接目标上级受限":
 				dir := filepath.Join(l.Home, ".codex", "skills")
 				locked := dir
-				if scenario == "父目录受限" {
+				switch scenario {
+				case "父目录受限":
 					locked = filepath.Dir(dir)
+				case "链接目标上级受限":
+					locked = filepath.Join(l.Home, "private")
+					target := filepath.Join(locked, "inner")
+					if err := os.Mkdir(locked, 0755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(dir, target); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, dir); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := os.Chmod(locked, 0); err != nil {
 					t.Fatal(err)
@@ -129,7 +142,7 @@ func TestUsageB5Feedback(t *testing.T) {
 				if strings.Count(strings.Join(v.Texts(), " "), detail) != 1 {
 					t.Errorf("受限目录应只列一次：%v", v.Texts())
 				}
-				require(title, detail, "恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。")
+				require(title, detail, "无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。", "恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。")
 				if err := os.Chmod(locked, 0755); err != nil {
 					t.Fatal(err)
 				}
@@ -361,5 +374,31 @@ func TestUsageB5Queue(t *testing.T) {
 				t.Fatal(err, text)
 			}
 		})
+	}
+}
+
+func TestUsageB5RestrictedWithBrokenHistory(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "codex")
+	installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	root := filepath.Join(l.Home, ".codex", "skills")
+	if err := os.Chmod(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0755)
+	testkit.Write(t, filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json"), "bad")
+	a := app.Open(l)
+	v := exposureView(a)
+	defer v.Close()
+	m := a.Model()
+	if m.Load.Err == nil || len(m.Issues) != 1 || !v.HasText("用法统计未能更新。"+m.Load.Err.Error()) || v.HasText("沿用上次用法记录") {
+		t.Fatal(v.Texts())
+	}
+	if !v.HasExactText("个人技能目录读取受限") || !v.HasExactText(root+"　"+m.Issues[0].Detail()) || !v.HasText("恢复该目录及其上级目录的读取权限后") {
+		t.Fatal(v.Texts())
+	}
+	if button, ok := v.AccessNamed("重新检查"); !ok || button.Disabled {
+		t.Fatal(v.Texts())
 	}
 }

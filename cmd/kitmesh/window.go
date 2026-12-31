@@ -429,6 +429,19 @@ type releaseNotice struct {
 	id    p.SkillID
 }
 
+// 扫描只保留错误文本，按系统操作、根路径和权限错误识别。
+func rootPermissionDenied(issue p.Issue) bool {
+	for _, op := range []string{"open", "lstat", "stat"} {
+		for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
+			denied := os.PathError{Op: op, Path: issue.Path, Err: errno}
+			if strings.HasSuffix(issue.Reason, denied.Error()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func restrictedRoots(m app.SkillReadModel) []p.Issue {
 	if m.ActiveScope() != app.Personal || !m.Loaded || m.Blocked != nil || m.Outcome == p.Complete {
 		return nil
@@ -438,15 +451,8 @@ func restrictedRoots(m app.SkillReadModel) []p.Issue {
 		if !slices.ContainsFunc(m.Roots, func(r p.RootReport) bool { return !r.Missing && r.Path == issue.Path }) {
 			continue
 		}
-		// 扫描只保留错误文本。仅识别检查或打开该根目录时系统返回的权限错误。
-		for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
-			denied := os.PathError{Op: "open", Path: issue.Path, Err: errno}
-			openDenied := strings.HasSuffix(issue.Reason, denied.Error())
-			denied.Op = "lstat"
-			if openDenied || issue.Reason == denied.Error() {
-				issues = append(issues, issue)
-				break
-			}
+		if rootPermissionDenied(issue) {
+			issues = append(issues, issue)
 		}
 	}
 	return issues
@@ -482,7 +488,9 @@ func usageNotices(a *app.App, edit editExposure) {
 					for _, issue := range issues {
 						ui.Text(issue.Path + "　" + issue.Detail()).Style(s.BreakAll(true)).Selectable()
 					}
-					ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
+					if !usageFailed(m) {
+						ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
+					}
 					ui.Text("恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
 				})
 				pill("重新检查", true).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)

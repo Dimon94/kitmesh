@@ -187,12 +187,12 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			icon = "!"
 		}
 	case readmodel.SurfaceMissing:
-		if scope.Workspace != "" {
+		if scope.Workspace != "" && listed {
 			hint = "在" + area + "未找到该宿主的入口，请核对项目路径。"
 		}
 	}
-	// 宿主受限时原因直接列在摘要下方。没有入口按受限写，已有入口保留找到的事实。
-	if d.Blocked != nil {
+	// 宿主受限时原因直接列在摘要下方，提示先处理它再重查。没有入口按受限写，已有入口保留找到的事实。
+	if b := d.Blocked; b != nil {
 		switch d.Status {
 		case readmodel.SurfaceMissing:
 			headline = host + " 受限，暂时无法使用"
@@ -200,13 +200,22 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			status = "受限（当前范围无入口）"
 			icon = "!"
 		case readmodel.SurfacePresent:
+			hint = "请先按下方提示处理，再点「重查」。"
+			if d.Command == "" {
+				hint = "技能名称未核实。" + hint
+			}
 			status = "已找到入口，" + host + " 受限"
 		case readmodel.SurfaceUnverified:
+			hint = "请先按下方提示处理，再点「重查」。"
+			if slices.ContainsFunc(d.Gaps, func(path string) bool { return path != b.Path }) {
+				hint = "请先按下方提示处理受限原因，再检查未核实的路径，然后点「重查」。"
+			}
 			status += "，" + host + " 受限"
 			if slices.ContainsFunc(d.Entries, func(e p.Installation) bool { return slices.Contains(e.Hosts, scope.Host) }) {
 				status = "已找到入口（部分路径未核实），" + host + " 受限"
 			}
-		default:
+		case readmodel.SurfaceConflict:
+			hint = "请先按下方提示处理受限原因，再在技术详情中核对实际读取位置。"
 			status += "，" + host + " 受限"
 		}
 	}

@@ -134,6 +134,10 @@ func TestSurfaceHostReasonDefaultViewS2(t *testing.T) {
 					if !strings.Contains(panel, "受限") {
 						t.Error("Codex 状态未写受限", panel)
 					}
+					// 受限路径已并入原因卡片，下方没有入口卡片，提示不能再让用户检查下方入口。
+					if strings.Contains(panel, "检查下方入口") || !strings.Contains(panel, "请先按下方提示处理，再点「重查」。") {
+						t.Errorf("Codex 提示应与画面一致\n%s", panel)
+					}
 				} else if strings.Contains(panel, "无法写入") {
 					t.Error("Codex 正常时不应显示受限", panel)
 				}
@@ -268,8 +272,11 @@ func TestSurfaceBlockedCombinationsDefaultViewS2(t *testing.T) {
 			t.Fatalf("样本应同时受限和同名 %+v %d", v.Detail.Blocked, len(v.Detail.Conflicts))
 		}
 		panel := w.panel()
-		if !strings.Contains(panel, "检测到同名入口") || !strings.Contains(panel, noClaudeApp) {
+		if !strings.Contains(panel, "检测到同名入口") || !strings.Contains(panel, noClaudeApp) || w.count("待核对（同名入口），Claude Code 受限") != 1 {
 			t.Errorf("受限与同名应同时显示\n%s", panel)
+		}
+		if !strings.Contains(panel, "请先按下方提示处理受限原因，再在技术详情中核对实际读取位置。") {
+			t.Errorf("同名受限应先处理受限原因再核对位置\n%s", panel)
 		}
 		if w.count("复制路径") != 0 || strings.Contains(panel, filepath.Join(l.Home, ".claude")) {
 			t.Errorf("项目范围不应出现空路径行或个人路径\n%s", panel)
@@ -281,4 +288,88 @@ func TestSurfaceBlockedCombinationsDefaultViewS2(t *testing.T) {
 			t.Errorf("检查依据不应渲染空路径\n%s", strings.Join(texts, "\n"))
 		}
 	})
+	t.Run("项目已有入口", func(t *testing.T) {
+		w, _, _ := openAtlas(t, ".claude/skills/release")
+		w.pick(p.Claude)
+		panel := w.panel()
+		if w.count("在 Claude Code 中找到入口") != 1 || w.count("已找到入口，Claude Code 受限") != 1 || !strings.Contains(panel, noClaudeApp) {
+			t.Errorf("项目已有入口时应保留找到入口并写受限\n%s", panel)
+		}
+		if strings.Contains(panel, "新开会话核对") || !strings.Contains(panel, "请先按下方提示处理，再点「重查」。") {
+			t.Errorf("已有入口受限时应先处理下方原因再重查\n%s", panel)
+		}
+	})
+	t.Run("无入口未核实", func(t *testing.T) {
+		l := testkit.New(t)
+		testkit.SourceHosts(t, l, "codex")
+		dir := filepath.Join(l.Home, ".codex/skills/sample")
+		file := filepath.Join(dir, "data.txt")
+		testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: sample\ndescription: 示例\n---\n")
+		testkit.Write(t, file, "正文")
+		if err := os.Chmod(file, 0); err != nil {
+			t.Fatal(err)
+		}
+		claude := filepath.Join(l.Home, ".claude/skills")
+		if err := os.MkdirAll(claude, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		a := app.Open(l)
+		w := openSurfaceWindow(t, a, l)
+		w.open("sample")
+		w.pick(p.Claude)
+		panel := w.panel()
+		if w.count("未知（部分路径未核实），Claude Code 受限") != 1 || w.count(claude) != 1 || w.count(file) != 1 {
+			t.Errorf("无入口未核实时应写受限并分列两类问题\n%s", panel)
+		}
+		if !strings.Contains(panel, "请先按下方提示处理受限原因，再检查未核实的路径，然后点「重查」。") {
+			t.Errorf("提示应同时点到受限原因和未核实路径\n%s", panel)
+		}
+	})
+	// 项目范围：程序已装但主列表未重新扫描时，提示先重新扫描；扫描后恢复项目原文案。个人目录只读不限制项目。
+	t.Run("项目未扫描到的AI", func(t *testing.T) {
+		w, l, a := openAtlas(t, ".codex/skills/release")
+		testkit.SourceHosts(t, l, "codex", "claude")
+		claude := filepath.Join(l.Home, ".claude/skills")
+		if err := os.MkdirAll(claude, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		readOnlyDir(t, claude)
+		w.pick(p.Claude)
+		w.click("重查")
+		panel := w.panel()
+		if a.Model().Inspection.Detail.Blocked != nil || strings.Contains(panel, "受限") {
+			t.Errorf("项目范围不应把已安装的 AI 写成受限\n%s", panel)
+		}
+		if !strings.Contains(panel, rescanFirst) || strings.Contains(panel, "核对项目路径") {
+			t.Errorf("主列表未列出时应先提示重新扫描\n%s", panel)
+		}
+		w.click("关闭")
+		rescanFromMenu(w.view)
+		w.view.Advance(time.Second)
+		w.open("release")
+		w.pick(p.Claude)
+		if panel = w.panel(); !strings.Contains(panel, "核对项目路径") || strings.Contains(panel, rescanFirst) || strings.Contains(panel, "受限") {
+			t.Errorf("主列表已有该 AI 时应保留项目原文案\n%s", panel)
+		}
+	})
+}
+
+// openAtlas 建只装 Codex 程序的项目 Atlas，在给定相对目录放一个 release 技能，按项目范围打开使用检查。
+func openAtlas(t *testing.T, dir string) (surfaceWindow, p.Locations, *app.App) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	atlas := filepath.Join(l.Home, "Atlas")
+	testkit.Write(t, filepath.Join(atlas, dir, "SKILL.md"), "---\nname: release\ndescription: 示例\n---\n")
+	a := app.Open(l)
+	if err := a.AddProject(atlas); err != nil {
+		t.Fatal(err)
+	}
+	a.SelectScope(app.Projects)
+	state := newWindowState(a)
+	state.scope.Set(windowScope{Kind: app.Projects, Project: p.CanonicalPath(atlas)})
+	view := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+	t.Cleanup(view.Close)
+	w := surfaceWindow{t, a, view}
+	w.click("展开 release", "更多 release", "使用位置")
+	return w, l, a
 }

@@ -32,6 +32,18 @@ type ExposureReview struct {
 
 // PreviewExposure 接受已接管的个人原件，或同一工作区内按规范目录和宿主选择的项目入口。
 func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
+	review, err := a.previewExposure(items)
+	if err != nil || review.Operation != p.ProjectLevel {
+		return review, err
+	}
+	review.codexConfig, review.codexAfterSeq, err = a.readProjectCodexConfig(review.Targets)
+	if err != nil {
+		return ExposureReview{}, err
+	}
+	return review, nil
+}
+
+func (a *App) previewExposure(items []p.Selection) (ExposureReview, error) {
 	m := a.model.Peek()
 	if len(items) > 0 && items[0].Location.Workspace != "" {
 		workspace := items[0].Location.Workspace
@@ -45,17 +57,6 @@ func (a *App) PreviewExposure(items []p.Selection) (ExposureReview, error) {
 				return ExposureReview{}, fmt.Errorf("%s 无法在 %s 中设置此项目档位。%s请重新扫描后再选择。", loc.Dir, item.Host, support.Limit)
 			}
 			review.Targets = append(review.Targets, p.InstallTarget{Path: string(loc.Dir), Claim: p.Claim{Host: item.Host, Level: item.Level}})
-		}
-		if slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
-			a.codexReplaceMu.Lock()
-			afterSeq := a.codexWriteSeq.Load()
-			snap, err := a.projector().ReadCodexConfig()
-			a.codexReplaceMu.Unlock()
-			if err != nil {
-				return ExposureReview{}, err
-			}
-			review.codexConfig = &snap
-			review.codexAfterSeq = afterSeq
 		}
 		if v := m.Records.SchemaVersion; v == 1 || v == 2 {
 			review.MigrationPath = a.registry.MigrationPath(v)

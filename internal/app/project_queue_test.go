@@ -8,8 +8,109 @@ import (
 	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func awaitProjectPost(t *testing.T, posted <-chan func()) func() {
+	t.Helper()
+	select {
+	case publish := <-posted:
+		return publish
+	case <-time.After(5 * time.Second):
+		t.Fatal("未收到项目后台结果")
+		return nil
+	}
+}
+
+func TestProjectPreviewPostsCurrentSelection(t *testing.T) {
+	for _, host := range []p.Host{p.Pi, p.Codex} {
+		t.Run(string(host), func(t *testing.T) {
+			l := testkit.New(t)
+			testkit.SourceHosts(t, l, string(host))
+			root := filepath.Join(l.Home, "Atlas")
+			dir := filepath.Join(root, ".agents/skills/beta")
+			testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: beta\ndescription: 项目样本\n---\n")
+			a := Open(l)
+			if err := a.AddProject(root); err != nil {
+				t.Fatal(err)
+			}
+			posted := make(chan func(), 4)
+			a.post = func(publish func()) { posted <- publish }
+			defer a.TerminateInFlight()
+			scope := p.SurfaceScope{Workspace: p.CanonicalPath(root), Host: host}
+			target := projection.ProjectTarget{SurfaceScope: scope, Dir: p.CanonicalPath(dir)}
+			sel := p.Selection{Location: p.Location{Workspace: scope.Workspace, Dir: target.Dir}, Host: host, Level: p.Disabled}
+			preview := func() *ExposureConfirm { return a.PreviewExposurePlan("beta", []p.Selection{sel}) }
+
+			lock := &a.codexReplaceMu
+			if host == p.Pi {
+				lock = &a.piReplaceMu
+			}
+			lock.Lock()
+			unlock := sync.OnceFunc(lock.Unlock)
+			defer unlock()
+			opened := make(chan *ExposureConfirm, 1)
+			go func() { opened <- preview() }()
+			var loading *ExposureConfirm
+			select {
+			case loading = <-opened:
+			case <-time.After(5 * time.Second):
+				t.Fatal("项目配置读取阻塞预览入口")
+			}
+			if !loading.Reading || loading.ID != 0 || len(loading.ProjectUses) != 0 || a.Model().ExposurePreview != loading {
+				t.Fatalf("后台读取期间应显示待处理预览：%+v", loading)
+			}
+			if err := a.ConfirmExposurePlan(loading.ID); err != nil || len(a.Model().PendingExposure) != 0 || a.Model().ExposurePreview != loading {
+				t.Fatalf("后台读取期间不能确认：%v", err)
+			}
+			unlock()
+			publish := awaitProjectPost(t, posted)
+			if a.Model().ExposurePreview != loading {
+				t.Fatal("后台结果必须由事件循环发布")
+			}
+			publish()
+			ready := a.Model().ExposurePreview
+			if ready == nil || ready.Reading || ready.ID == 0 || ready.ProjectUses[target].Level != p.Direct {
+				t.Fatalf("发布后应可确认并显示实际档位：%+v", ready)
+			}
+
+			t.Run("Cancel", func(t *testing.T) {
+				preview()
+				late := awaitProjectPost(t, posted)
+				a.CancelPreview()
+				late()
+				if got := a.Model().ExposurePreview; got != nil {
+					t.Fatalf("已取消的预览被迟到结果恢复：%+v", got)
+				}
+			})
+			t.Run("Reselect", func(t *testing.T) {
+				preview()
+				late := awaitProjectPost(t, posted)
+				sel.Level = p.Direct
+				replacement := preview()
+				late()
+				if got := a.Model().ExposurePreview; got != replacement || !got.Reading {
+					t.Fatalf("迟到结果覆盖了同一行的新选择：%+v", got)
+				}
+				awaitProjectPost(t, posted)()
+				if got := a.Model().ExposurePreview; got.Reading || got.ID == 0 || got.Items[0].Level != p.Direct {
+					t.Fatalf("新选择没有进入可确认状态：%+v", got)
+				}
+			})
+			t.Run("Rescan", func(t *testing.T) {
+				preview()
+				late := awaitProjectPost(t, posted)
+				a.Rescan()
+				awaitProjectPost(t, posted)()
+				late()
+				if m := a.Model(); m.Loading || m.ExposurePreview != nil {
+					t.Fatalf("扫描完成后迟到结果恢复了旧预览：%+v", m.ExposurePreview)
+				}
+			})
+		})
+	}
+}
 
 func TestProjectQueueCarriesVerifiedConfigWithoutRegistryWrite(t *testing.T) {
 	l := testkit.New(t)
@@ -31,9 +132,11 @@ func TestProjectQueueCarriesVerifiedConfigWithoutRegistryWrite(t *testing.T) {
 	a.post = func(publish func()) { posted <- publish }
 	confirm := func(dir string, level p.ExposureLevel) {
 		t.Helper()
-		c := a.PreviewExposurePlan(filepath.Base(dir), []p.Selection{{
+		a.PreviewExposurePlan(filepath.Base(dir), []p.Selection{{
 			Location: p.Location{Workspace: workspace, Dir: p.CanonicalPath(dir)}, Host: p.Codex, Level: level,
 		}})
+		awaitProjectPost(t, posted)()
+		c := a.Model().ExposurePreview
 		if c.ID == 0 {
 			t.Fatal(c.Err)
 		}
@@ -49,12 +152,7 @@ func TestProjectQueueCarriesVerifiedConfigWithoutRegistryWrite(t *testing.T) {
 	release()
 
 	for _, want := range []string{"alpha", "beta"} {
-		select {
-		case publish := <-posted:
-			publish()
-		case <-time.After(5 * time.Second):
-			t.Fatal("队列未到达发布点")
-		}
+		awaitProjectPost(t, posted)()
 		report := a.Model().ExposureReport
 		if report == nil || report.Origin != want || report.Err != nil {
 			t.Errorf("%s 应成功并承接已核实的配置：%+v", want, report)

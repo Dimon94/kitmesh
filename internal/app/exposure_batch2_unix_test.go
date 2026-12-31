@@ -812,7 +812,9 @@ func TestBatch2ReviewOwnershipRecheckQueueAndExit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r1 := a.PreviewExposurePlan("alpha", items[:1])
+		a.PreviewExposurePlan("alpha", items[:1])
+		(<-posted)()
+		r1 := a.Model().ExposurePreview
 		if err := a.ConfirmExposurePlan(r1.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +827,9 @@ func TestBatch2ReviewOwnershipRecheckQueueAndExit(t *testing.T) {
 		publish1 := <-posted
 
 		// 2. 在 alpha 尚未 publish 时并发排队 beta，复用队列与 codexChain。
-		r2 := a.PreviewExposurePlan("beta", items[1:])
+		a.PreviewExposurePlan("beta", items[1:])
+		(<-posted)()
+		r2 := a.Model().ExposurePreview
 		if err := a.ConfirmExposurePlan(r2.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -1218,12 +1222,16 @@ func TestBatch2PiDriftAndProjectionRecheck(t *testing.T) {
 		defer a.TerminateInFlight()
 		(<-posted)()
 
-		r1 := a.PreviewExposurePlan("alpha@pi", items[:1])
+		a.PreviewExposurePlan("alpha@pi", items[:1])
+		(<-posted)()
+		r1 := a.Model().ExposurePreview
 		if err := a.ConfirmExposurePlan(r1.ID); err != nil {
 			t.Fatal(err)
 		}
 		pub1 := <-posted
-		r2 := a.PreviewExposurePlan("beta@pi", items[1:])
+		a.PreviewExposurePlan("beta@pi", items[1:])
+		(<-posted)()
+		r2 := a.Model().ExposurePreview
 		if err := a.ConfirmExposurePlan(r2.ID); err != nil {
 			t.Fatal(err)
 		}

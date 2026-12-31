@@ -60,6 +60,42 @@ func (a *App) readProjectUses(scan Scan, scope p.SurfaceScope, selected map[proj
 	return &uses
 }
 
+func (a *App) readProjectCodexConfig(targets []p.InstallTarget) (*projection.CodexConfigSnapshot, uint64, error) {
+	if !slices.ContainsFunc(targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Codex }) {
+		return nil, 0, nil
+	}
+	a.codexReplaceMu.Lock()
+	defer a.codexReplaceMu.Unlock()
+	seq := a.codexWriteSeq.Load()
+	snap, err := a.projector().ReadCodexConfig()
+	if err != nil {
+		return nil, 0, err
+	}
+	return &snap, seq, nil
+}
+
+func (a *App) readProjectExposurePreview(scan Scan, plan *ExposureConfirm) {
+	selected := make(readmodel.ProjectUses, len(plan.Impact.Targets))
+	for _, target := range plan.Impact.Targets {
+		selected[projectUseTarget(plan.Impact.Scope.Workspace, target)] = readmodel.ProjectUse{}
+	}
+	plan.ProjectUses = *a.readProjectUses(scan, plan.Impact.Scope, selected)
+
+	plan.codexConfig, plan.codexAfterSeq, plan.Err = a.readProjectCodexConfig(plan.Impact.Targets)
+	if plan.Err != nil || !slices.ContainsFunc(plan.Impact.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Pi }) {
+		return
+	}
+	a.piReplaceMu.Lock()
+	defer a.piReplaceMu.Unlock()
+	plan.piAfterSeq = a.piWriteSeq.Load()
+	snap, err := a.projector().ReadPiConfig()
+	if err != nil {
+		plan.Err = err
+		return
+	}
+	plan.piConfig = &snap
+}
+
 func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm) error {
 	for _, t := range plan.Impact.Targets {
 		if !slices.Contains(fresh.InstalledHosts, t.Claim.Host) {

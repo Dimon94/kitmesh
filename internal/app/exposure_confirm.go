@@ -57,8 +57,9 @@ type SharedReaderImpact struct {
 	Removed   []p.Host
 }
 
-// ExposureConfirm 冻结一次改档或单项接管确认的全部事实与一次性凭据。
-// 取消、读者或内容变化、确认完成后旧凭据失效，不会自动重试。
+// ExposureConfirm 冻结一次改档或单项接管确认的事实与一次性凭据。
+// Reading 为真时，项目事实尚未发布，ID 为零。读取发布后才可能取得可用凭据。
+// 取消、读者或内容变化、确认完成后旧凭据失效。
 type ExposureConfirm struct {
 	ID                PreviewID
 	Kind              ExposureConfirmKind
@@ -88,6 +89,7 @@ type ExposureConfirm struct {
 	Stale             bool
 	StaleReason       string
 	StaleReaders      []SharedReaderImpact
+	Reading           bool
 	Saving            bool
 	Err               error
 
@@ -274,26 +276,14 @@ func collectExitGuidance(impact p.Impact) []p.InstallTarget {
 	return targets
 }
 
-// PreviewExposurePlan 构建已接管个人技能或项目技能的一次性确认计划，并写入模型。
+// PreviewExposurePlan 构建一次性确认计划。桌面项目预览先发布 Reading，
+// 后台读取所选项目实际配置并替换当前预览。无事件循环时同步返回结果。
 func (a *App) PreviewExposurePlan(origin string, items []p.Selection) *ExposureConfirm {
 	if len(items) == 1 && items[0].Location.Workspace == "" && items[0].Level == p.Disabled {
 		return a.previewHostExit(origin, items[0])
 	}
 	m := a.model.Peek()
-	review, err := a.PreviewExposure(items)
-	var piSnap *projection.PiConfigSnapshot
-	var piAfterSeq uint64
-	if err == nil && review.Operation == p.ProjectLevel && slices.ContainsFunc(review.Targets, func(t p.InstallTarget) bool { return t.Claim.Host == p.Pi }) {
-		a.piReplaceMu.Lock()
-		piAfterSeq = a.piWriteSeq.Load()
-		snap, piErr := a.projector().ReadPiConfig()
-		a.piReplaceMu.Unlock()
-		if piErr != nil {
-			err = piErr
-		} else {
-			piSnap = &snap
-		}
-	}
+	review, err := a.previewExposure(items)
 	if v := m.Records.SchemaVersion; err == nil && len(review.Targets) > 0 && review.MigrationPath == "" && (v == 1 || v == 2) {
 		review.MigrationPath = a.registry.MigrationPath(v)
 	}
@@ -311,30 +301,44 @@ func (a *App) PreviewExposurePlan(origin string, items []p.Selection) *ExposureC
 		ExitGuidance:      collectExitGuidance(review.Impact),
 		Err:               err,
 		exits:             review.exits,
-		codexConfig:       review.codexConfig,
-		codexAfterSeq:     review.codexAfterSeq,
-		piConfig:          piSnap,
-		piAfterSeq:        piAfterSeq,
 		records:           m.Records,
-	}
-	if review.Operation == p.ProjectLevel {
-		confirm.ProjectUses = make(readmodel.ProjectUses, len(review.Targets))
-		for _, t := range review.Targets {
-			key := projectUseTarget(review.Scope.Workspace, t)
-			use, _ := m.ProjectUse(key.Workspace, key.Dir, key.Host)
-			confirm.ProjectUses[key] = use
-		}
 	}
 	if len(items) > 0 {
 		confirm.RowID = items[0].Location.RowID
 		confirm.SkillName = skillNameForLocation(m.Catalog, items[0].ID, items[0].Location.Dir, items[0].Location.Workspace)
 	}
-	if err == nil && len(review.Targets) > 0 {
-		a.nextPreview++
-		confirm.ID = a.nextPreview
+	publish := func(current SkillReadModel, ready *ExposureConfirm) {
+		if ready.Err == nil && len(ready.Impact.Targets) > 0 {
+			a.nextPreview++
+			ready.ID = a.nextPreview
+		}
+		current.ExposurePreview = ready
+		a.model.Set(current)
 	}
+	if err != nil || review.Operation != p.ProjectLevel {
+		publish(m, confirm)
+		return confirm
+	}
+	if a.post == nil {
+		a.readProjectExposurePreview(m.Scan, confirm)
+		publish(m, confirm)
+		return confirm
+	}
+
+	confirm.Reading = true
 	m.ExposurePreview = confirm
 	a.model.Set(m)
+	go func() {
+		ready := *confirm
+		ready.Reading = false
+		a.readProjectExposurePreview(m.Scan, &ready)
+		a.post(func() {
+			current := a.model.Peek()
+			if !a.exiting && current.ExposurePreview == confirm {
+				publish(current, &ready)
+			}
+		})
+	}()
 	return confirm
 }
 

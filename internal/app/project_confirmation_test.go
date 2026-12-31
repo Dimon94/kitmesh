@@ -14,6 +14,107 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func TestProjectPreviewReadsCurrentConfig(t *testing.T) {
+	for _, tc := range []struct {
+		host     p.Host
+		config   string
+		broken   string
+		repaired string
+	}{
+		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "{", "{}\n"},
+		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n"},
+	} {
+		t.Run(string(tc.host), func(t *testing.T) {
+			for _, scenario := range []string{"Repaired", "Drift", "Unknown", "Unreadable"} {
+				t.Run(scenario, func(t *testing.T) {
+					l := testkit.New(t)
+					testkit.SourceHosts(t, l, string(tc.host))
+					root := filepath.Join(l.Home, "Atlas")
+					dir := filepath.Join(root, ".agents/skills/beta")
+					config := filepath.Join(l.Home, filepath.FromSlash(tc.config))
+					testkit.Write(t, filepath.Join(dir, "SKILL.md"), skill("beta"))
+					initial := tc.repaired
+					if scenario == "Repaired" {
+						initial = tc.broken
+					}
+					testkit.Write(t, config, initial)
+					a := app.Open(l)
+					if err := a.AddProject(root); err != nil {
+						t.Fatal(err)
+					}
+					scope := p.SurfaceScope{Workspace: p.CanonicalPath(root), Host: tc.host}
+					target := projection.ProjectTarget{SurfaceScope: scope, Dir: p.CanonicalPath(dir)}
+					sel := p.Selection{Location: p.Location{Workspace: scope.Workspace, Dir: target.Dir}, Host: tc.host, Level: p.Disabled}
+					cached, ok := a.Model().ProjectUse(scope.Workspace, target.Dir, tc.host)
+					wantInitial := p.Direct
+					if scenario == "Repaired" {
+						wantInitial = p.Unselected
+					}
+					if !ok || cached.Level != wantInitial {
+						t.Fatalf("扫描基线有误：%+v", cached)
+					}
+					switch scenario {
+					case "Repaired":
+						testkit.Write(t, config, tc.repaired)
+					case "Unknown":
+						testkit.Write(t, config, tc.broken)
+					case "Unreadable":
+						if err := os.Remove(config); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Mkdir(config, 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+
+					plan := a.PreviewExposurePlan("beta", []p.Selection{sel})
+					actual, present := plan.ProjectUses[target]
+					if scenario == "Unknown" || scenario == "Unreadable" {
+						reason := "项目配置不可解析"
+						if scenario == "Unreadable" {
+							reason = "无法读取项目配置"
+							if plan.ID != 0 || plan.Err == nil || !strings.Contains(plan.Err.Error(), "不是普通文件") {
+								t.Errorf("读盘失败应说明文件类型并禁用确认：ID=%d，错误=%v", plan.ID, plan.Err)
+							}
+						}
+						if !present || actual.Level != p.Unselected || actual.Gap.Path != config || actual.Gap.Reason != reason {
+							t.Fatalf("实际配置应为未知并说明 %s：%+v", reason, actual)
+						}
+						return
+					}
+					if !present || actual.Level != p.Direct || actual.Gap.Reason != "" {
+						t.Errorf("第一次预览应读取当前常驻档位：%+v", actual)
+					}
+					if plan.ID == 0 || plan.Err != nil {
+						t.Fatalf("预览无法确认：%+v", plan)
+					}
+					if scenario == "Drift" {
+						testkit.Write(t, config, tc.broken)
+						before := disk(t, l)
+						if err := a.ConfirmExposurePlan(plan.ID); err == nil || !strings.Contains(err.Error(), "上次确认已失效") {
+							t.Fatalf("配置外改后确认应拒绝：%v", err)
+						}
+						if after := disk(t, l); !reflect.DeepEqual(before, after) {
+							t.Fatal("拒写后登记、项目配置或其他文件发生变化")
+						}
+						return
+					}
+					if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+						t.Fatalf("第一次确认应成功：%v", err)
+					}
+					m := a.Model()
+					report := m.ExposureReport
+					use, ok := m.ProjectUse(scope.Workspace, target.Dir, tc.host)
+					if report == nil || report.Err != nil || len(report.Outcomes) != 1 || !report.Outcomes[0].AppliedProject ||
+						!ok || use.Level != p.Disabled || use.Registered != p.Disabled {
+						t.Fatalf("首次确认应核实配置与登记已停用：%+v，回执 %+v", use, report)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestProjectConfirmationWithUnchangedRegistry(t *testing.T) {
 	for _, tc := range []struct {
 		name string

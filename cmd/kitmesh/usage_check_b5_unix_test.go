@@ -734,3 +734,66 @@ func TestUsageB5ExitSaving(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageB5ReleaseNote(t *testing.T) {
+	const note = "仍能直接读取原文件的 AI 会继续使用它，下方列表显示的是实际情况。"
+	const last = "这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。"
+	for _, scenario := range []string{"最后一个", "非最后一个", "统计失败", "仅移除记录"} {
+		t.Run(scenario, func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex")
+			levels := map[p.Host]p.ExposureLevel{p.Codex: p.Direct}
+			a := installAlpha(t, l, levels)
+			if scenario == "非最后一个" {
+				a = installSingleSkill(t, l, filepath.Join(l.Home, "beta"), "beta", levels)
+			}
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
+			defer v.Close()
+			only := scenario == "仅移除记录"
+			if only {
+				clickAll(t, v, "更多 alpha", "全部停用", "确认停用")
+				if err := os.Rename(filepath.Join(l.Home, "alpha"), filepath.Join(l.Home, "moved")); err != nil {
+					t.Fatal(err)
+				}
+				a.Rescan()
+				v.Advance(time.Second)
+				clickAll(t, v, "解除管理", "确认仅移除记录")
+			} else {
+				if scenario == "统计失败" {
+					testkit.Write(t, filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json"), "bad")
+				}
+				clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+			}
+			title := "已解除 alpha 的管理 · 原文件已保留在 " + filepath.Join(l.Home, "alpha")
+			if only {
+				title = "alpha 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
+			}
+			detail := note
+			if scenario != "非最后一个" {
+				detail = last + note
+			}
+			if only {
+				detail = last
+			}
+			if !v.HasExactText(title) || !v.HasExactText(detail) || v.HasText(last) != (scenario != "非最后一个") || v.HasText("用法统计未能更新") != (scenario == "统计失败") || v.HasText(note) == only {
+				t.Fatal(v.Texts())
+			}
+			labels := []string{title, detail, "知道了"}
+			if scenario != "非最后一个" && scenario != "统计失败" {
+				labels = append(labels, "之前的启动和近 30 天历史仍按当时用法计算，不会被清除。")
+			}
+			for _, label := range labels {
+				r, ok := v.Find(label)
+				if !ok || r.X < 0 || r.Y < 52 || r.W <= 0 || r.H <= 0 || r.X+r.W > 860 || r.Y+r.H > 594 {
+					t.Errorf("%s 超出首屏 %+v", label, r)
+				}
+			}
+			clickAll(t, v, "知道了")
+			if v.HasText(title) || v.HasText(note) {
+				t.Fatal(v.Texts())
+			}
+		})
+	}
+}

@@ -425,8 +425,9 @@ func library(a *app.App, state *windowState, edit editExposure) {
 }
 
 type releaseNotice struct {
-	title string
-	id    p.SkillID
+	recordOnly bool
+	title      string
+	id         p.SkillID
 }
 
 // 扫描只保留错误文本，按系统操作、根路径和权限错误识别。
@@ -471,11 +472,19 @@ func usageNotices(a *app.App, edit editExposure) {
 			ui.Row().Style(card, line, s.Padding(12, 14), s.Background(tone(s.Hex("#ecfdf3"), s.Hex("#152c21"))), s.BorderColor(tone(s.Hex("#9ce0bc"), s.Hex("#24573e")))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
 					ui.Text(notice.title).Role(ui.RoleStatus).Style(s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))), s.FontWeight(s.Semibold), s.BreakAll(true)).Selectable()
-					if len(m.Records.Managed) == 0 {
-						ui.Text("这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。")
-						if !usageFailed(m) {
-							ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
-						}
+					last := len(m.Records.Managed) == 0
+					var detail string
+					if last {
+						detail = "这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。"
+					}
+					if !notice.recordOnly {
+						detail += "仍能直接读取原文件的 AI 会继续使用它，下方列表显示的是实际情况。"
+					}
+					if detail != "" {
+						ui.Text(detail)
+					}
+					if last && !usageFailed(m) {
+						ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
 					}
 				})
 				pill("知道了", false).OnClick(func() { edit.release.Set(releaseNotice{}) })

@@ -150,6 +150,11 @@ func application(bundle string) bool {
 		executable(filepath.Join(contents, "MacOS", name))
 }
 
+const (
+	RootUnreadable   = "无法读取此位置。请恢复目录的访问权限后重新检测。"
+	RootNotDirectory = "此位置需要实际目录。请移走占位或恢复目录后重新检测。"
+)
+
 // 专属路径不能借链接改指共享入口。缺少目录时只检查创建第一层所需的权限。
 func rootIssue(home, root string) p.Issue {
 	relative, err := filepath.Rel(home, root)
@@ -164,10 +169,10 @@ func rootIssue(home, root string) p.Issue {
 			break
 		}
 		if err != nil {
-			return p.Issue{Path: next, Reason: "无法读取此位置。请恢复目录的访问权限后重新检测。"}
+			return p.Issue{Path: next, Reason: RootUnreadable}
 		}
 		if !info.IsDir() {
-			return p.Issue{Path: next, Reason: "此位置需要实际目录。请移走占位或恢复目录后重新检测。"}
+			return p.Issue{Path: next, Reason: RootNotDirectory}
 		}
 		dir = next
 	}

@@ -45,6 +45,17 @@ var projectFolders = map[string][]p.Host{
 	"_agent":  {p.Antigravity},
 }
 
+// ProjectRoots 列出宿主在项目内读取的全部技能根。
+func ProjectRoots(workspace p.CanonicalPath, host p.Host) []string {
+	var roots []string
+	for _, folder := range slices.Sorted(maps.Keys(projectFolders)) {
+		if slices.Contains(projectFolders[folder], host) {
+			roots = append(roots, filepath.Join(string(workspace), folder, "skills"))
+		}
+	}
+	return roots
+}
+
 // ScanProjects 只从本轮宿主记录和已加载的手动根发现项目。先保留全部实际入口，再选展示代表。
 func ScanProjects(home string, manual []p.RegisteredRoot) ProjectScan {
 	return ScanProjectsContext(context.Background(), home, manual)

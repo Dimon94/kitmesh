@@ -71,6 +71,29 @@ func (a *App) InspectSurface(scope p.SurfaceScope) {
 	a.InspectSkill(p.Row{}, scope)
 }
 
+// entryPlaces 列出所选宿主在本范围读取的技能根，以及本技能在其中的入口名。
+func entryPlaces(row p.Row, scope p.SurfaceScope, routes []p.Profile, m Scan) readmodel.EntryPlaces {
+	places := readmodel.EntryPlaces{Name: filepath.Base(string(row.Dir)), Issues: m.Issues}
+	if i := slices.IndexFunc(m.Catalog.Skills, func(s p.Skill) bool { return s.Dir == row.Dir }); i >= 0 {
+		s := m.Catalog.Skills[i]
+		places.Name = entryName(s.Dir, s.ID, len(s.Checkouts) > 0, m.Records)
+	}
+	if scope.Workspace != "" {
+		places.Roots = discovery.ProjectRoots(scope.Workspace, scope.Host)
+		places.Issues = m.Projects.Issues
+		return places
+	}
+	for _, route := range routes {
+		if route.Host == scope.Host {
+			places.Roots = append(places.Roots, route.Root)
+			for _, shared := range route.SharedRoots {
+				places.Roots = append(places.Roots, shared.Path)
+			}
+		}
+	}
+	return places
+}
+
 // InspectSkill 在独立的只读扫描中定位原行。等待期间不发布上一次的路径或证据。
 func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 	current := a.model.Peek()
@@ -92,7 +115,7 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			listed := func(h p.Host) bool { return h == route.Host }
 			if !slices.ContainsFunc(writable, func(w p.Profile) bool { return listed(w.Host) }) &&
 				!slices.ContainsFunc(blocked, func(b p.BlockedHost) bool { return listed(b.Host) }) {
-				blocked = append(blocked, p.BlockedHost{Host: route.Host, Issue: p.Issue{Path: route.Root, Reason: "未检测到该宿主程序，只读列出预期入口，不可写入。安装宿主后重新核对。"}})
+				blocked = append(blocked, p.BlockedHost{Host: route.Host, Issue: p.Issue{Path: route.Root, Reason: "未检测到该宿主程序，只读列出预期入口，不可写入。安装宿主后点「重查」。"}})
 			}
 		}
 		facts := readmodel.SurfaceFacts{
@@ -156,7 +179,7 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 			a.reviewSamples(next)
 		}
 		if row.RowID != "" {
-			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues)
+			next.Detail = readmodel.DescribeSurface(row, m.Catalog, next.Report, m.Projects.Issues, entryPlaces(row, scope, routes, m))
 			for _, hint := range slices.Concat(m.Residue.SharedConfigHints, m.Residue.UnverifiedPi) {
 				if hint.Host == scope.Host {
 					next.HostHints = append(next.HostHints, hint.Path)

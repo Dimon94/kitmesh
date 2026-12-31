@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -20,6 +21,17 @@ type SurfaceDetail struct {
 	Blocked                        *p.BlockedHost
 	target                         p.CanonicalPath
 	Status                         SurfaceStatus
+	// EntryUnread 表示当前宿主没有入口，且它读取的位置有问题，不能断定尚未安装。
+	// Unread 逐条给出原因和路径，已由 Blocked 说明的问题不再列入。
+	EntryUnread bool
+	Unread      []p.Issue
+}
+
+// EntryPlaces 是所选宿主在当前范围读取的技能根、本技能的入口名和本轮扫描的问题。
+type EntryPlaces struct {
+	Roots  []string
+	Name   string
+	Issues []p.Issue
 }
 
 type SurfaceStatus int
@@ -31,7 +43,7 @@ const (
 	SurfacePresent
 )
 
-func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.Issue) SurfaceDetail {
+func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.Issue, places EntryPlaces) SurfaceDetail {
 	scope := r.Scope
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
@@ -106,8 +118,11 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	if b := d.Host.Readback; b != nil && b.Entry == p.VerificationFailed {
 		d.Gaps = append(d.Gaps, b.Target.Path)
 	}
+	if d.CommandDir == "" {
+		d.findUnread(places)
+	}
 	switch {
-	case len(d.Gaps) > 0:
+	case d.EntryUnread || len(d.Gaps) > 0:
 		d.Status = SurfaceUnverified
 	case len(d.Conflicts) > 0:
 		d.Status = SurfaceConflict
@@ -115,6 +130,34 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 		d.Status = SurfacePresent
 	}
 	return d
+}
+
+// findUnread 只在当前宿主没有入口时调用。同一问题已由 Blocked 或 Unread 说明时，不再重复列出。
+func (d *SurfaceDetail) findUnread(places EntryPlaces) {
+	var paths []string
+	for _, issue := range places.Issues {
+		if !slices.ContainsFunc(places.Roots, func(root string) bool {
+			return issue.Path == root || within(filepath.Join(root, places.Name), issue.Path)
+		}) {
+			continue
+		}
+		d.EntryUnread = true
+		paths = append(paths, issue.Path)
+		if b := d.Blocked; b != nil && (b.Reason == hostprofile.RootUnreadable || b.Reason == hostprofile.RootNotDirectory) && within(b.Path, issue.Path) {
+			continue
+		}
+		if !slices.Contains(d.Unread, issue) {
+			d.Unread = append(d.Unread, issue)
+		}
+	}
+	d.Gaps = slices.DeleteFunc(d.Gaps, func(gap string) bool {
+		return slices.ContainsFunc(paths, func(path string) bool { return within(path, gap) || within(gap, path) })
+	})
+}
+
+// within 按完整路径层级比较，alpha-2 不在 alpha 内。
+func within(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 func (d *SurfaceDetail) UpdateCells(r SurfaceReport) {

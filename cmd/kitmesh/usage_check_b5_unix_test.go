@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 	"github.com/egoist/mygo/ui"
 )
@@ -91,7 +93,7 @@ func TestUsageB5Feedback(t *testing.T) {
 			switch scenario {
 			case "改档和全停":
 				clickAll(t, v, "alpha 档位 常驻自动", "仅手动", "确认更改")
-				require("当前用法已按实际入口更新。", "之前启动的会话和近 30 天历史仍按原用法计算；重复刷新不多计。", "新会话调用尚未验证")
+				require("用法统计按已核实的入口计算；有技能无法核实时，沿用上次记录。", "之前启动的会话和近 30 天历史仍按原用法计算；重复刷新不多计。", "新会话调用尚未验证")
 				clickAll(t, v, "更多 alpha", "全部停用", "确认停用")
 				require("仍保留在列表中；以后可直接从这里恢复用法。")
 				if _, ok := v.AccessNamed("使用位置　alpha · Codex"); !ok {
@@ -99,7 +101,7 @@ func TestUsageB5Feedback(t *testing.T) {
 				}
 			case "解除管理":
 				clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用", "更多 alpha", "解除管理", "确认解除管理")
-				require("已解除 alpha 的管理 · 原文件已保留在 "+filepath.Join(l.Home, "alpha"), "这是最后一个已管理技能，已清空当前用法；之后的启动不再按旧用法计算。", "之前的启动和近 30 天历史仍按当时用法计算，不会被清除。")
+				require("已解除 alpha 的管理 · 原文件已保留在 "+filepath.Join(l.Home, "alpha"), "这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。", "之前的启动和近 30 天历史仍按当时用法计算，不会被清除。")
 				clickAll(t, v, "知道了")
 				if v.HasText("已解除 alpha") || len(a.Model().Records.Managed) != 0 {
 					t.Fatal(v.Texts())
@@ -116,8 +118,12 @@ func TestUsageB5Feedback(t *testing.T) {
 				defer os.Chmod(dir, 0755)
 				a.Rescan()
 				v.Frame()
-				const title = "目录暂时无法读取 · 已保留原有当前用法，不会清零"
-				require(title, dir+"　"+a.Model().Issues[0].Detail(), "恢复目录读取权限后，点右侧「重新检查」刷新当前状态。")
+				const title = "个人技能目录读取受限"
+				detail := dir + "　" + a.Model().Issues[0].Detail()
+				if strings.Count(strings.Join(v.Texts(), " "), detail) != 1 {
+					t.Errorf("受限目录应只列一次：%v", v.Texts())
+				}
+				require(title, detail, "恢复目录读取权限后，点右侧「重新检查」刷新当前状态。")
 				if err := os.Chmod(dir, 0755); err != nil {
 					t.Fatal(err)
 				}
@@ -161,5 +167,85 @@ func TestUsageB5Feedback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUsageB5History(t *testing.T) {
+	for _, scenario := range []string{"同宿主入口缺失", "历史损坏改档", "历史损坏解除最后一项"} {
+		t.Run(scenario, func(t *testing.T) {
+			l := testkit.New(t)
+			t.Setenv("HOME", l.Home)
+			testkit.SourceHosts(t, l, "codex")
+			a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+			history := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
+			missing := scenario == "同宿主入口缺失"
+			if missing {
+				a = installSingleSkill(t, l, filepath.Join(l.Home, "beta"), "beta", map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+				a.Rescan()
+				if err := os.Rename(filepath.Join(l.Home, ".codex", "skills", "beta"), filepath.Join(l.Home, "moved")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				testkit.Write(t, history, "broken-history")
+			}
+			before, err := os.ReadFile(history)
+			if err != nil || len(before) == 0 {
+				t.Fatal(err)
+			}
+			state := newWindowState(a)
+			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
+			defer v.Close()
+			if scenario == "历史损坏解除最后一项" {
+				clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+				if len(a.Model().Records.Managed) != 0 || !v.HasText("已解除 alpha 的管理") {
+					t.Fatal(v.Texts())
+				}
+			} else {
+				clickAll(t, v, "alpha 档位 常驻自动", "仅手动", "确认更改")
+				if !v.HasText("alpha · Codex 已改为仅手动。") {
+					t.Fatal(v.Texts())
+				}
+			}
+			after, err := os.ReadFile(history)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("用法历史被改写", err)
+			}
+			if v.HasText("已清空当前用法") || v.HasText("当前用法已按实际入口更新") {
+				t.Error(v.Texts())
+			}
+			load := a.Model().Load
+			if missing {
+				if load.Err != nil || !v.HasText("有技能无法核实时，沿用上次记录。") {
+					t.Fatal(v.Texts())
+				}
+			} else if load.Err == nil || !v.HasText("用法统计未能更新") || !v.HasText(load.Err.Error()) || v.HasText("broken-history") {
+				t.Fatal(v.Texts())
+			}
+		})
+	}
+}
+
+func TestUsageB5InvalidMapping(t *testing.T) {
+	l := testkit.New(t)
+	t.Setenv("HOME", l.Home)
+	testkit.SourceHosts(t, l, "codex")
+	path := p.CanonicalPath(filepath.Join(l.Home, ".codex", "skills", "copy"))
+	testkit.Write(t, filepath.Join(string(path), "SKILL.md"), "---\nname: copy\ndescription: 示例\n---\n")
+	r := registry.New(l)
+	if _, err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(registry.AddMapping(path, p.SkillID{Source: "github.com/demo/missing"})); err != nil {
+		t.Fatal(err)
+	}
+	a := app.Open(l)
+	m := a.Model()
+	if m.Outcome != p.Complete || len(m.Issues) != 1 || m.Catalog.Mappings[path].State != p.Invalid {
+		t.Fatal(m.Issues, m.Catalog.Mappings)
+	}
+	v := exposureView(a)
+	defer v.Close()
+	if v.HasText("恢复目录读取权限") || v.HasText("个人技能目录读取受限") || !v.HasText(m.Issues[0].Detail()) {
+		t.Fatal(v.Texts())
 	}
 }

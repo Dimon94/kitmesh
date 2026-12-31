@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/mcp/panel"
@@ -34,7 +36,7 @@ func arrow(expanded bool) string {
 }
 
 func directories(m app.SkillReadModel) {
-	open := ui.NewSignal(len(m.Issues) > 0)
+	open := ui.NewSignal(len(m.Issues) > 0 && len(restrictedRoots(m)) == 0)
 	missing, available := 0, 0
 	for _, root := range m.Roots {
 		if root.Missing {
@@ -423,9 +425,31 @@ func library(a *app.App, state *windowState, edit editExposure) {
 }
 
 type releaseNotice struct {
-	title string
-	dir   p.CanonicalPath
-	last  bool
+	title       string
+	dir         p.CanonicalPath
+	last        bool
+	loadFailure string
+}
+
+func restrictedRoots(m app.SkillReadModel) []p.Issue {
+	if m.ActiveScope() != app.Personal || !m.Loaded || m.Blocked != nil || m.Outcome == p.Complete {
+		return nil
+	}
+	var issues []p.Issue
+	for _, issue := range m.Issues {
+		if !slices.ContainsFunc(m.Roots, func(r p.RootReport) bool { return !r.Missing && r.Path == issue.Path }) {
+			continue
+		}
+		// 扫描只保留错误文本。仅识别打开该根目录时系统返回的权限错误。
+		for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
+			denied := &os.PathError{Op: "open", Path: issue.Path, Err: errno}
+			if strings.HasSuffix(issue.Reason, denied.Error()) {
+				issues = append(issues, issue)
+				break
+			}
+		}
+	}
+	return issues
 }
 
 func usageNotices(a *app.App, edit editExposure) {
@@ -439,20 +463,25 @@ func usageNotices(a *app.App, edit editExposure) {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
 					ui.Text(notice.title).Role(ui.RoleStatus).Style(s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))), s.FontWeight(s.Semibold), s.BreakAll(true)).Selectable()
 					if notice.last {
-						ui.Text("这是最后一个已管理技能，已清空当前用法；之后的启动不再按旧用法计算。")
+						ui.Text("这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。")
+					}
+					if notice.loadFailure != "" {
+						usageErrorText(notice.loadFailure)
+					} else if notice.last {
 						ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
 					}
 				})
 				pill("知道了", false).OnClick(func() { edit.release.Set(releaseNotice{}) })
 			})
 		}
-		if m.Outcome != p.Complete || len(m.Issues) > 0 {
+		if issues := restrictedRoots(m); len(issues) > 0 {
 			ui.Row().Style(card, line, s.Padding(12, 14), s.Background(tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))), s.BorderColor(tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d")))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
-					ui.Text("目录暂时无法读取 · 已保留原有当前用法，不会清零").Role(ui.RoleAlert).Style(s.TextColor(tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))), s.FontWeight(s.Semibold))
-					for _, issue := range m.Issues {
+					ui.Text("个人技能目录读取受限").Role(ui.RoleAlert).Style(s.TextColor(tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))), s.FontWeight(s.Semibold))
+					for _, issue := range issues {
 						ui.Text(issue.Path + "　" + issue.Detail()).Style(s.BreakAll(true)).Selectable()
 					}
+					ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
 					ui.Text("恢复目录读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
 				})
 				pill("重新检查", true).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)

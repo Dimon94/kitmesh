@@ -31,6 +31,7 @@ func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
 		v.actionLabel = "绑定来源…"
 		if len(r.BindableCopies) > 0 {
 			open := ui.NewSignal(false)
+			v.window.trackModal(open)
 			copy := r.BindableCopies[0]
 			v.actionRun = func() { open.Set(true) }
 			mappingPanel(a, open, "设置来源绑定", 520, func(finish func(error)) { mappingChooser(a, copy, finish) })

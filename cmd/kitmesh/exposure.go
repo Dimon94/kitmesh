@@ -254,14 +254,16 @@ func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
 
 type editExposure = *exposureUI
 type exposureUI struct {
-	a        *app.App
-	batch    *batchState
-	open     func(string, []p.Selection)
-	openExit func(string, p.SkillID, app.ExitAction, p.Host)
-	confirm  func(*app.ExposureConfirm) error
-	busy     map[string]*ui.Signal[bool]
-	outcomes *ui.Signal[[]targetOutcome]
-	release  *ui.Signal[releaseNotice]
+	a          *app.App
+	window     *windowState
+	batch      *batchState
+	dialogOpen *ui.Signal[bool]
+	open       func(string, []p.Selection)
+	openExit   func(string, p.SkillID, app.ExitAction, p.Host)
+	confirm    func(*app.ExposureConfirm) error
+	busy       map[string]*ui.Signal[bool]
+	outcomes   *ui.Signal[[]targetOutcome]
+	release    *ui.Signal[releaseNotice]
 }
 
 func (e *exposureUI) disabled(rows []member) bool {
@@ -778,6 +780,9 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 				name := hostNames([]p.Host{h})
 				key := string(r.RowID) + "/" + string(h)
 				row := listRow{title: r.Name + " · " + name, key: key}
+				if edit != nil {
+					row.window = edit.window
+				}
 				if r.Workspace != "" {
 					support := projectSupport(r.Workspace, h)
 					present := slices.Contains(r.Hosts, h)
@@ -814,7 +819,7 @@ func savingStatus(c *app.ExposureConfirm) {
 
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	e := &exposureUI{a: a, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
+	e := &exposureUI{a: a, dialogOpen: open, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
 	ctx := ui.Current()
 	timers := map[string]*uimotion.Waiter{}
 	finishes := map[string]func(){}

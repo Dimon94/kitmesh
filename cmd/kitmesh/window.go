@@ -91,7 +91,8 @@ func hostNames(hosts []p.Host) string {
 
 func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 	setTheme()
-	settings, mapping := ui.NewSignal(false), ui.NewSignal(false)
+	settings, mapping := state.settings, ui.NewSignal(false)
+	state.trackModal(mapping)
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 			m := a.Model()
@@ -129,12 +130,7 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 		}},
 		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{
-			menuItem("少加载了多少", "", func() {
-				m := a.Model()
-				if m.Inspection == nil && m.ExposurePreview == nil && m.IndexActionPreview == nil && (state.batch == nil || !state.batch.active.Peek()) {
-					state.loadReport.Set(true)
-				}
-			}),
+			{Label: "少加载了多少", Click: func(*mygo.MenuItem, *mygo.Window) { openLoadReport(a, state) }},
 			menuItem("操作记录…", "", a.OpenHistory),
 		}},
 	}))
@@ -152,7 +148,9 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 
 	edit := exposureDialog(a)
+	edit.window = state
 	edit.batch = state.batch
+	state.trackModal(edit.dialogOpen)
 	initialResult := ui.Untrack(a.Model).Exposure
 	ctx := ui.Current()
 	first := waiting(func() bool { m := a.Model(); return m.Loading && !m.Loaded })
@@ -279,14 +277,37 @@ type windowState struct {
 	expanded   map[string]*ui.Signal[bool]
 	avatars    *avatarStore
 	batch      *batchState
+	settings   *ui.Signal[bool]
 	loadReport *ui.Signal[bool]
+	modals     *ui.Signal[int]
 }
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState(), loadReport: ui.NewSignal(false)}
+	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState(), settings: ui.NewSignal(false), loadReport: ui.NewSignal(false), modals: ui.NewSignal(0)}
 	state.skills = skillFilters{ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")}
 	return state
+}
+
+func (state *windowState) trackModal(open *ui.Signal[bool]) {
+	if state == nil || state.modals == nil || open == nil {
+		return
+	}
+	counted := false
+	update := func(on bool) {
+		if on == counted {
+			return
+		}
+		counted = on
+		if on {
+			state.modals.Set(state.modals.Peek() + 1)
+		} else {
+			state.modals.Set(max(0, state.modals.Peek()-1))
+		}
+	}
+	update(open.Peek())
+	ui.Watch(open.Get, func(on, _ bool) { update(on) })
+	ui.OnCleanup(func() { update(false) })
 }
 
 func (state *windowState) current(m app.SkillReadModel) windowScope {
@@ -409,7 +430,7 @@ func library(a *app.App, state *windowState, edit editExposure) {
 
 	updateToolbar(a, state)
 	checkStatus(a)
-	loadReportEntry(a, state.loadReport)
+	loadReportEntry(a, state)
 	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(transition(uimotion.Segment), s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
 		updatePanel(a)
 		maintenance(a)

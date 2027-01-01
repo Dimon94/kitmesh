@@ -36,7 +36,35 @@ func loadOccupancy(l p.ExposureLevel, directTokens int) string {
 	}
 }
 
-func loadReportEntry(a *app.App, open *ui.Signal[bool]) {
+func canOpenLoadReport(a *app.App, state *windowState) bool {
+	if state == nil {
+		return false
+	}
+	m := a.Model()
+	return state.tab.Peek() == 0 &&
+		!m.Loading &&
+		m.Reader == nil &&
+		m.Preview == nil &&
+		m.Activity == nil &&
+		!m.ConfirmReset &&
+		m.Inspection == nil &&
+		m.ExposurePreview == nil &&
+		m.IndexActionPreview == nil &&
+		m.Updates.Phase != app.UpdateShown &&
+		!m.Updates.Busy() &&
+		!state.settings.Peek() &&
+		!state.loadReport.Peek() &&
+		(state.batch == nil || !state.batch.active.Peek()) &&
+		state.modals.Peek() == 0
+}
+
+func openLoadReport(a *app.App, state *windowState) {
+	if canOpenLoadReport(a, state) {
+		state.loadReport.Set(true)
+	}
+}
+
+func loadReportEntry(a *app.App, state *windowState) {
 	ui.Show(func() bool { return hasLoadReport(a.Model()) }, func() {
 		text := func() string {
 			m := a.Model()
@@ -46,7 +74,7 @@ func loadReportEntry(a *app.App, open *ui.Signal[bool]) {
 			return "近 30 天少加载约 " + loadTokenAmount(m.Load.Report.Saved) + " token"
 		}
 		ui.Column().Style(s.NoShrink(true)).Children(func() {
-			ui.ButtonBase().Key("load-entry").Label(text).OnClick(func() { open.Set(true) }).Style(
+			ui.ButtonBase().Key("load-entry").Label(text).OnClick(func() { openLoadReport(a, state) }).Style(
 				s.Width(s.Fill), s.Align(s.Center), s.Padding(6, 14), s.Gap(6),
 				s.FontSize(12), s.TextColor(s.Palette.TextMuted),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),

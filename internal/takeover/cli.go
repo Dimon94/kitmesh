@@ -133,8 +133,16 @@ func distributionName(name string) bool {
 		!strings.ContainsAny(name, "/\\:\x00") && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "-")
 }
 
+func (t *Takeover) libraryPath() string { return filepath.Join(t.libraryRoot(), "library.json") }
+
+// Detected 只检查清单是否存在，预览时再解析内容。
+func (t *Takeover) Detected() bool {
+	_, err := os.Stat(t.libraryPath())
+	return err == nil
+}
+
 func (t *Takeover) library() (magpieLibrary, error) {
-	path := filepath.Join(t.libraryRoot(), "library.json")
+	path := t.libraryPath()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return magpieLibrary{}, fmt.Errorf("无法读取 Magpie 清单 %s：%w", path, err)

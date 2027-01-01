@@ -26,7 +26,7 @@ func TestExitReleaseCompletedHandoff(t *testing.T) {
 	entry := filepath.Join(l.Home, ".codex", "skills", "alpha")
 	reg := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
 	raw := string(registryBytes(t, l))
-	testkit.Write(t, reg, strings.Replace(raw, `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, entry), 1))
+	testkit.Write(t, reg, strings.Replace(raw, `"directorySlug":"alpha"`, fmt.Sprintf(`"directorySlug":"alpha","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, entry), 1))
 	a.Rescan()
 	state := newWindowState(a)
 	v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 720)

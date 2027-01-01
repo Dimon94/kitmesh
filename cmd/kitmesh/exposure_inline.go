@@ -25,7 +25,11 @@ func (v *listRow) unmanagedAction(a *app.App, r member, local bool) {
 	case m.MagpieManaged(r.Dir):
 		v.statusBadge = "由 Magpie 管理"
 		v.actionLabel = "前往一键接管"
-		v.actionRun = func() { a.PreviewTakeover(v.key, r.RowID) }
+		v.actionRun = func() {
+			if canEnterMagpie(a, v.window) {
+				a.PreviewMagpie(p.MagpieSelection{})
+			}
+		}
 	case local && r.id.Source == "":
 		v.statusBadge = "来源不明"
 		v.actionLabel = "绑定来源…"

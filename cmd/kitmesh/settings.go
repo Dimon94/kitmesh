@@ -59,6 +59,13 @@ func projectSettings(a *app.App, done func()) {
 		})
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Gap(10), s.Padding(3, 3, 24)).Children(func() {
+		ui.Row().Style(line, card, s.Padding(12)).Children(func() {
+			ui.Text("Magpie").Style(s.Grow(1), s.FontWeight(s.Semibold))
+			if m.Magpie.BatchID != "" {
+				ui.Button("查看接管进度").Key("magpie-progress").Disabled(func() bool { return !a.Model().CanOpenMagpie() }).OnClick(func() { a.ShowMagpieResult(); done() })
+			}
+			ui.Button("接管其他工具的技能").Key("magpie-settings").Disabled(func() bool { return !a.Model().CanOpenMagpie() }).OnClick(func() { a.PreviewMagpie(p.MagpieSelection{}); done() })
+		})
 		ui.Text("自动发现").Style(s.FontWeight(s.Semibold))
 		for _, group := range readmodel.AutomaticProjects(m.Catalog) {
 			hosts := m.Catalog.Projects[group.Workspace].Hosts

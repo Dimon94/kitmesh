@@ -45,6 +45,7 @@ func canOpenLoadReport(a *app.App, state *windowState) bool {
 		!m.Loading &&
 		m.Reader == nil &&
 		m.Preview == nil &&
+		m.MagpiePane == nil &&
 		m.Activity == nil &&
 		!m.ConfirmReset &&
 		m.Inspection == nil &&

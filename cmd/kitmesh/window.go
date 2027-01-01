@@ -96,7 +96,7 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 			m := a.Model()
-			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() && !state.loadReport.Peek() {
+			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.MagpiePane == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() && !state.loadReport.Peek() {
 				run()
 			}
 		}}
@@ -176,13 +176,17 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		loadReportDialog(a, state.loadReport)
-		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
+		ui.Show(func() bool {
+			return a.Model().MagpiePane != nil || a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil
+		}, func() {
 			ui.Column().Style(transition(uimotion.Detail), s.Height(s.Fill), s.Padding(52, 24, 0), s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return a.Model().Activity != nil }, func() { historyView(a) }, func() {
 					ui.Show(settings, func() {
 						busy := waiting(func() bool { return a.Model().Loading })
 						ui.Show(func() bool { return a.Model().Loading || busy.Get() }, func() { ui.Show(busy, loading) }, func() { projectSettings(a, func() { settings.Set(false) }) })
-					}, func() { sourceView(a) })
+					}, func() {
+						ui.Show(func() bool { return a.Model().MagpiePane != nil }, func() { magpiePage(a, state) }, func() { sourceView(a) })
+					})
 				})
 			})
 		}, func() {
@@ -432,6 +436,7 @@ func library(a *app.App, state *windowState, edit editExposure) {
 	checkStatus(a)
 	loadReportEntry(a, state)
 	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(transition(uimotion.Segment), s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
+		magpieNotice(a, state)
 		updatePanel(a)
 		maintenance(a)
 		currentSkill(a)

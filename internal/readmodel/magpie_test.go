@@ -1,7 +1,6 @@
 package readmodel_test
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,8 +9,6 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
-	"github.com/Dimon94/kitmesh/internal/registry"
-	"github.com/Dimon94/kitmesh/internal/takeover"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -21,20 +18,16 @@ func TestMagpieSearchS6S13S16(t *testing.T) {
 	if err := os.Remove(filepath.Join(support, "registry.json")); err != nil {
 		t.Fatal(err)
 	}
-	open := func() *takeover.Takeover {
-		return takeover.New(x.Locations, support, x, registry.New(x.Locations), nil)
-	}
-	service := open()
-	scope, err := service.Preview(p.MagpieSelection{
+	a := app.Open(x.Locations)
+	a.Search("sample")
+	a.PreviewMagpie(p.MagpieSelection{
 		Hosts:   map[p.DistributionID][]p.Host{"sample": {p.Codex}, "sample-other": {p.Claude}},
 		Sources: map[p.GroupID]p.CanonicalPath{"sample": p.CanonicalPath(x.First)},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := service.Start(scope)
-	if err != nil {
-		t.Fatal(err)
+	a.ConfirmMagpie(a.Model().MagpiePane.Review.ID)
+	b := a.Model().Magpie.Batch
+	if b.Status != p.BatchCompleted || a.Model().Query != "sample" {
+		t.Fatal(b, a.Model().MagpiePane)
 	}
 	dirs := map[string]p.CanonicalPath{}
 	for _, d := range b.Skills {
@@ -104,11 +97,11 @@ func TestMagpieSearchS6S13S16(t *testing.T) {
 		}
 	}
 	check("first", 2)
-	if _, err = open().SelectSource("sample", dirs["second/tools"]); err != nil {
-		t.Fatal(err)
-	}
+	a = app.Open(x.Locations)
+	a.SelectMagpieSource("sample", dirs["second/tools"])
 	check("second", 4)
-	b, err = open().SelectSource("sample", dirs["first/tools"])
+	a.SelectMagpieSource("sample", dirs["first/tools"])
+	remaining, err := os.ReadFile(x.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,22 +122,21 @@ func TestMagpieSearchS6S13S16(t *testing.T) {
 	if second.Count != 1 || len(second.Groups) != 1 || second.Groups[0].Nested || second.Groups[0].Rows[0].Dir != dirs["second/tools"] {
 		t.Fatalf("单仓候选未直列 %+v", second)
 	}
-	// 已撤销格式保留原批次明细。即使原件仍可见，也不能继续关联旧入口。
-	b.Status = p.BatchUndone
-	data, err := json.Marshal(b)
-	if err != nil {
-		t.Fatal(err)
+	testkit.Write(t, x.Manifest, string(remaining))
+	library.Search("sample")
+	library.UndoMagpie(b.BatchID)
+	m := library.Model()
+	if m.Magpie.Status != p.BatchUndone || m.Query != "sample" || m.Library.Count != 3 || len(m.Records.Managed) != 0 {
+		t.Fatalf("真实撤销未恢复个人两份和项目一份 %+v %+v", m.Magpie, m.Library)
 	}
-	testkit.Write(t, x.Journal, string(data))
-	a := app.Open(x.Locations)
-	a.Search("sample")
-	m := a.Model()
-	if m.Library.Count != 4 {
-		t.Fatalf("撤销后仍合并共享入口，命中 %d", m.Library.Count)
-	}
-	for _, s := range m.Catalog.Skills {
-		if (s.Dir == dirs["first/tools"] || s.Dir == dirs["second/tools"]) && s.Upstream != nil {
-			t.Fatalf("撤销后保留进度关联 %+v", s)
+	for _, group := range m.Library.Groups {
+		for _, row := range group.Rows {
+			library.Read(row.RowID, "")
+			r := library.Model().Reader
+			if r.Err != nil || row.Dir == dirs["first/tools"] || row.Dir == dirs["second/tools"] || row.Workspace != "" && !strings.HasSuffix(r.Text, "project") {
+				t.Fatal(r)
+			}
+			library.CloseReader()
 		}
 	}
 }

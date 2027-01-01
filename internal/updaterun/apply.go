@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/Dimon94/kitmesh/internal/eligibility"
 	"github.com/Dimon94/kitmesh/internal/git"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
@@ -67,12 +68,17 @@ func failed(i item, stage p.UpdateStage, f *git.UpdateError) p.Result {
 	return p.Result{RunID: i.event.RunID, Path: i.event.Checkout, Stage: stage, Outcome: p.UpdateFailed, FailureReason: f.FailureReason, Reason: f.Reason, Recovery: f.Recovery}
 }
 
-func (r *Runner) recheck(ctx context.Context, i item) error {
-	s, err := r.scan(ctx)
+var errImpactChanged = changed("使用位置、读者或保护范围已变化。")
+
+func (r *Runner) recheck(ctx context.Context, i item, confirmedCopies map[p.CanonicalPath]bool) error {
+	s, err := r.scan(ctx, confirmedCopies)
 	if err != nil {
 		return err
 	}
 	path := i.event.Checkout
+	if issue, changedCopy := s.changedCopies[path]; changedCopy {
+		return changed("原件或关联已变化。" + issue.Reason)
+	}
 	ids := i.event.Plan.AffectedSkills
 	if !maps.Equal(i.mappings, s.bindings(ids)) {
 		return changed("来源映射已变化。")
@@ -85,7 +91,7 @@ func (r *Runner) recheck(ctx context.Context, i item) error {
 		readers = i.root.Readers
 	} else {
 		m, anchor, ok := s.managed(path)
-		if !ok || anchor != i.copy.Anchor || *m.Upstream != i.copy.Upstream {
+		if !ok || m.Upstream == nil || anchor != i.copy.Anchor || *m.Upstream != i.copy.Upstream {
 			return changed("原件或关联已变化。")
 		}
 		readers = i.copy.Readers
@@ -94,16 +100,37 @@ func (r *Runner) recheck(ctx context.Context, i item) error {
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(impact, i.impact()) || !slices.Equal(readers, current) {
-		return changed("使用位置、读者或保护范围已变化。")
+	if !slices.Equal(readers, current) {
+		return changed(errImpactChanged.Reason)
+	}
+	if !reflect.DeepEqual(impact, i.impact()) {
+		return errImpactChanged
 	}
 	return nil
 }
 
-func (r *Runner) execute(ctx context.Context, i item) (p.Result, p.Impact) {
+// 检出已自行到达确认版本时，旧入口可能与新正文不同。只读确认当前版本，不取得刷新权限。
+func (r *Runner) atConfirmedTip(ctx context.Context, i item) (p.Facts, bool) {
+	c := i.root.Candidate
+	f, err := r.g.Inspect(ctx, c.Target.Checkout)
+	if err != nil || f.Identity != c.Target.Identity || f.Upstream != c.Target.Upstream || f.Head != c.Tip || f.TrackingSHA != c.Tip {
+		return f, false
+	}
+	observation := i.observation
+	observation.RemoteTipSHA = c.Tip
+	return f, eligibility.Evaluate(c.Target.Checkout, f, &observation).State == p.UpToDate
+}
+
+func (r *Runner) execute(ctx context.Context, i item, confirmedCopies map[p.CanonicalPath]bool) (p.Result, p.Impact) {
 	path := i.event.Checkout
 	result := p.Result{RunID: i.event.RunID, Path: path, Outcome: p.UpdateSuccess}
-	if err := r.recheck(ctx, i); err != nil {
+	if err := r.recheck(ctx, i, confirmedCopies); err != nil {
+		if err == errImpactChanged && i.root != nil {
+			if facts, atTip := r.atConfirmedTip(ctx, i); atTip {
+				result.Stage, result.Outcome, result.Reason, result.Facts = p.UpdateForward, p.UpdateSkipped, "已是最新。", &facts
+				return result, p.Impact{}
+			}
+		}
 		return failed(i, p.UpdateReview, gitFailure(err)), p.Impact{}
 	}
 	impact := i.impact()
@@ -158,6 +185,12 @@ func (r *Runner) Apply(ctx context.Context, id p.ReviewID, publish func(p.Result
 		return err
 	}
 	defer r.mu.Unlock()
+	confirmedCopies := make(map[p.CanonicalPath]bool)
+	for _, i := range items {
+		if i.copy != nil {
+			confirmedCopies[i.event.Checkout] = true
+		}
+	}
 	approved := p.Impact{Operation: projection.UpdateExisting}
 	for _, i := range items {
 		if err := ctx.Err(); err != nil {
@@ -169,7 +202,7 @@ func (r *Runner) Apply(ctx context.Context, id p.ReviewID, publish func(p.Result
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		result, impact := r.execute(ctx, i)
+		result, impact := r.execute(ctx, i, confirmedCopies)
 		if err := ctx.Err(); err != nil {
 			return err
 		}

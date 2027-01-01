@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -44,13 +45,14 @@ func New(l p.Locations, reg *registry.Registry, g *git.Git, proj *projection.Pro
 }
 
 type scope struct {
-	records  p.Records
-	catalog  p.Catalog
-	scan     p.ScanResult
-	evidence p.LocalEvidence
+	records       p.Records
+	catalog       p.Catalog
+	scan          p.ScanResult
+	evidence      p.LocalEvidence
+	changedCopies map[p.CanonicalPath]p.Issue
 }
 
-func (r *Runner) scan(ctx context.Context) (scope, error) {
+func (r *Runner) scan(ctx context.Context, confirmedCopies map[p.CanonicalPath]bool) (scope, error) {
 	var s scope
 	if err := ctx.Err(); err != nil {
 		return s, err
@@ -66,11 +68,39 @@ func (r *Runner) scan(ctx context.Context) (scope, error) {
 		return s, err
 	}
 	if s.scan.Outcome != p.Complete {
-		return s, errors.New("扫描不完整。请核对目录后重新扫描。")
+		s.changedCopies = changedCopyIssues(s.scan.Issues, records.Originals, confirmedCopies)
+		if projects.Outcome != p.Complete || len(s.changedCopies) == 0 || len(s.changedCopies) != len(s.scan.Issues) {
+			return s, errors.New("扫描不完整。请核对目录后重新扫描。")
+		}
+		// 只在本轮执行范围内隔离失配原件，让其余已读位置独立归因。
+		s.scan.Outcome, s.scan.Issues = p.Complete, nil
 	}
 	s.evidence = identity.ReadEvidenceContext(ctx, r.l, s.scan, records)
 	s.catalog = identity.Resolve(s.scan, records, s.evidence)
 	return s, ctx.Err()
+}
+
+// 执行时只隔离已确认原件的目录身份变化。其他扫描问题仍阻断。
+func changedCopyIssues(issues []p.Issue, originals []p.Original, confirmed map[p.CanonicalPath]bool) map[p.CanonicalPath]p.Issue {
+	changed := make(map[p.CanonicalPath]p.Issue)
+	for _, o := range originals {
+		if !confirmed[o.Path] || o.Anchor == nil {
+			continue
+		}
+		found := o.AsFound
+		if found == "" {
+			found = string(o.Path)
+		}
+		i := slices.IndexFunc(issues, func(issue p.Issue) bool { return issue.Path == found })
+		if i < 0 {
+			continue
+		}
+		actual, err := discovery.OriginalAt(o.Path)
+		if errors.Is(err, os.ErrNotExist) || err == nil && (actual.Path != o.Path || actual.Anchor == nil || *actual.Anchor != *o.Anchor) {
+			changed[o.Path] = issues[i]
+		}
+	}
+	return changed
 }
 
 type item struct {
@@ -128,7 +158,7 @@ func (r *Runner) Review(ctx context.Context, selection p.UpdateSelection) (p.Rev
 	if _, err := exec.LookPath("git"); err != nil {
 		return out, errors.New("找不到 Git。请安装后重新扫描。")
 	}
-	s, err := r.scan(ctx)
+	s, err := r.scan(ctx, nil)
 	if err != nil {
 		return out, err
 	}
@@ -272,7 +302,7 @@ func (s scope) members(c p.Checkout) []p.SkillID {
 
 func (s scope) managed(path p.CanonicalPath) (p.ManagedSkill, p.DirectoryAnchor, bool) {
 	for _, m := range s.records.Managed {
-		if m.CheckoutRoot != path || m.ID != (p.SkillID{Source: p.SourceKey(path)}) || m.Upstream == nil {
+		if m.CheckoutRoot != path || m.ID != (p.SkillID{Source: p.SourceKey(path)}) {
 			continue
 		}
 		for _, o := range s.records.Originals {
@@ -287,8 +317,13 @@ func (s scope) managed(path p.CanonicalPath) (p.ManagedSkill, p.DirectoryAnchor,
 func (r *Runner) original(ctx context.Context, s scope, i *item) error {
 	path := i.event.Checkout
 	m, anchor, ok := s.managed(path)
-	if !ok {
-		// 磁盘已无副本身份，交给 App 用核对前所见关联记录阻断。
+	if ok && m.Upstream == nil {
+		copies := identity.CompareCopies([]p.ManagedSkill{m}, s.evidence, p.History{})
+		if len(copies) == 1 && copies[0].State == p.CopyAmbiguous {
+			return &git.UpdateError{FailureReason: p.PreconditionChanged, Reason: copies[0].Reason, Recovery: copies[0].Recovery}
+		}
+	}
+	if !ok || m.Upstream == nil {
 		return &git.UpdateError{FailureReason: p.IdentityChanged, Reason: "此目录没有已核实的接管关联。", Recovery: "请重新扫描并检查原位置。"}
 	}
 	i.event.Target, i.event.Branch, i.event.Upstream = m.ID, m.Upstream.Repository, m.Upstream.File

@@ -140,9 +140,36 @@ func (t *Takeover) runUnit(j *journal, unit []int, selected int) error {
 		originals[i] = original
 	}
 
+	records, err := t.records()
+	if err != nil {
+		return t.pause(j, selected, err)
+	}
+	active := j.Skills[selected]
+	var exit p.ExitScope
+	if active.GroupName != "" && active.Phase == p.PhaseLegacyRevoked {
+		exit, err = t.choiceExit(j.Skills, originals, active, records)
+		if err != nil {
+			return t.pause(j, selected, err)
+		}
+	}
+	return t.installUnit(j, unit, selected, originals, records, exit)
+}
+
+// 切源和中断续办共用同一组实物。先撤回旧槽，再用原主张登记并补齐新入口。
+func (t *Takeover) installUnit(j *journal, unit []int, selected int, originals map[int]p.Original, records p.Records, exit p.ExitScope) error {
 	active := j.Skills[selected]
 	original := originals[selected]
 	slug := cmp.Or(active.GroupName, string(active.SkillName))
+	previous := exit.ID
+	if len(exit.Targets) > 0 {
+		w := t.projection.Withdraw(exit)
+		for _, issue := range w.Failed {
+			return t.pause(j, selected, fmt.Errorf("%s：%s", issue.Path, issue.Detail()))
+		}
+		if len(w.NotRun) > 0 {
+			return t.pause(j, selected, fmt.Errorf("%s：未能撤回原入口", w.NotRun[0]))
+		}
+	}
 	magpie := make(map[p.Host]projection.MagpieSlot)
 	for _, i := range unit {
 		kept, err := t.handoff(j, i, active, original, slug)
@@ -162,10 +189,6 @@ func (t *Takeover) runUnit(j *journal, unit []int, selected int) error {
 		}
 	}
 
-	records, err := t.records()
-	if err != nil {
-		return t.pause(j, selected, err)
-	}
 	id := p.SkillID{Source: p.SourceKey(original.Path)}
 	active = j.Skills[selected]
 	if active.ManagedSourceKey != "" && active.ManagedSourceKey != id.Source ||
@@ -191,6 +214,16 @@ func (t *Takeover) runUnit(j *journal, unit []int, selected int) error {
 		approved := j.Disclosures[active.SkillName].Levels[host]
 		if slot.Prior != nil && approved == "" {
 			approved = j.Disclosures[slot.Prior.SkillName].Levels[host]
+		}
+		if previous.Source != "" {
+			for _, c := range records.Claims {
+				if c.ID == previous && c.Host == host {
+					approved = c.Level
+				}
+			}
+			if approved == p.Disabled {
+				continue
+			}
 		}
 		d.DefaultLevel = cmp.Or(approved, active.DefaultLevel)
 		slot.Distribution = d
@@ -225,8 +258,9 @@ func (t *Takeover) runUnit(j *journal, unit []int, selected int) error {
 				d, o := j.Skills[i], originals[i]
 				options = append(options, p.MagpieOption{Name: d.SkillName, Path: o.Path, Directory: o.Anchor, Repository: d.GitHubRepository, File: d.GitHubFile})
 			}
-			change = registry.SelectMagpieSource(p.SkillID{}, registration, options)
+			change = registry.SelectMagpieSource(previous, registration, options)
 		}
+		var err error
 		records, err = t.registry.(committingRegistry).Commit(change)
 		if err != nil {
 			return t.pause(j, selected, fmt.Errorf("登记尚未确认：%w", err))

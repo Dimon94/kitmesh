@@ -242,6 +242,10 @@ repo://internal/projection/magpie_exit.go 的 `StageMagpie` 仅在 undoing 时�
 
 repo://internal/takeover/resume.go 的 `Resume` 依次核实保全、旧名单与保留入口，再经 Registry 提交获准增量。Projection 从已读回的登记补齐入口、索引和规则。旧 projectionInstalled 仅在实物核实后补登记，旧 failed 仅在名单、备份和专属残链匹配时续办。同名组保全本次候选并核实原目标交出后，用所选来源安装组内宿主。会话传入共享 Audit，批次落定后追加一次按原分发记录统计的摘要。运行 `go test -race -count=1 ./internal/takeover` 复跑批次编排与恢复，设置 `KITMESH_TEST_OFFICIAL_MAGPIE` 为官方可执行文件绝对路径后同命令复跑隔离官方进程的四宿主、部分失败、登记、目录归因与历史读回。
 
+#274 由 repo://internal/takeover/preview.go 按声明原名和已核实的所有者别名归组，忽略大小写。确认前按原分发名选宿主，按原件路径选来源。repo://internal/takeover/choice_copy.go 按所有者、仓库和原名分存副本，只还原文件头根级匹配的别名。原备份、名单和摘要保持不变。
+
+repo://internal/takeover/choice.go 的 `SelectSource(group, source)` 接收已保全的副本路径。旧批待选和切换共用该入口。按实际目录和候选锚点核实登记，由 Projection 核对并撤回原组入口，再经 Registry 迁移主张和候选。仅生效项持有组内授权宿主，停用槽不安装。运行 `go test -race -count=1 ./internal/takeover -run TestChoice` 复跑 S6、S7、S13、S14 后端场景。
+
 repo://internal/testkit/magpie.go 的 `NewMagpie(t)` 设置临时 Home、配置与独立 PATH。repo://internal/testkit/testdata/magpie.go 编译为隔离替身，只提供样本涉及的 `magpie library` 技能列表和 `library skill agents <name> <a,b|none>`、`rm <name>`、`take-over <name>`。完整名单读 Manifest，变更调用读 Calls。每次用新样本调用 `Checkpoint(t, phase)`，依次可选 planned、originalSecured、legacyRevoked、projectionInstalled。completed 样本已进入 undoing。Journal、备份、入口和 registry.json 均在测试临时目录。
 
 运行 `go test -count=1 -v ./internal/personal ./internal/testkit -run Magpie`。下表列 #261 行为票的公开入口。末列是 #268 可重跑的输入或签名检查，取对应名称替换命令中的 Magpie。行为结果、官方进程和三端实窗需另验。

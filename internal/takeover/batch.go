@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 
@@ -19,6 +18,7 @@ type batchEntry interface {
 	Start(p.MagpieScope) (p.Batch, error)
 	Current() (p.Batch, error)
 	Resume(p.BatchID) (p.Batch, error)
+	SelectSource(p.GroupID, p.CanonicalPath) (p.Batch, error)
 }
 
 var _ batchEntry = (*Takeover)(nil)
@@ -178,7 +178,7 @@ func (t *Takeover) newJournal(scope p.MagpieScope, key string) (journal, error) 
 				row.RetainedPaths = append(row.RetainedPaths, f.entry.AsFound)
 			}
 			for _, target := range scope.Impact.Targets {
-				if !slices.Contains(t.hostPaths(target.Claim.Host, string(d.SkillName)), target.Path) {
+				if target.Original.Path != d.OriginalSourcePath || !slices.Contains(d.RevokedHosts, target.Claim.Host) {
 					continue
 				}
 				if row.Placements != target.Work.EntryDigest {
@@ -203,7 +203,18 @@ func (t *Takeover) newJournal(scope p.MagpieScope, key string) (journal, error) 
 		j.Disclosures[d.SkillName] = row
 		j.Skills = append(j.Skills, d)
 	}
-	return j, j.selectGroups(scope.Selection)
+	choices := make(map[string]int)
+	for _, d := range j.Skills {
+		if len(d.GroupHosts) > 0 {
+			choices[d.GroupName]++
+		}
+	}
+	for _, d := range j.Skills {
+		if d.GroupName != "" && len(d.RevokedHosts) > 0 && choices[d.GroupName] != 1 {
+			return j, fmt.Errorf("%s：请先选择同名组中唯一的接管来源", d.GroupName)
+		}
+	}
+	return j, nil
 }
 
 func allDisabled(hosts []p.Host, claims []p.Claim) bool {
@@ -213,35 +224,6 @@ func allDisabled(hosts []p.Host, claims []p.Claim) bool {
 		}
 	}
 	return true
-}
-
-func (j *journal) selectGroups(selection p.MagpieSelection) error {
-	groups := make(map[string][]int)
-	for i, d := range j.Skills {
-		if d.GroupName != "" {
-			groups[d.GroupName] = append(groups[d.GroupName], i)
-		}
-	}
-	for _, group := range slices.Sorted(maps.Keys(groups)) {
-		indices := groups[group]
-		var hosts []p.Host
-		var selected = -1
-		for _, i := range indices {
-			d := j.Skills[i]
-			hosts = append(hosts, d.RevokedHosts...)
-			if selection.Sources[p.GroupID(group)] == d.OriginalSourcePath && d.OriginalSourcePath != "" {
-				selected = i
-			}
-		}
-		if len(hosts) == 0 {
-			continue
-		}
-		if selected < 0 || len(j.Skills[selected].RevokedHosts) == 0 {
-			return fmt.Errorf("%s：请先选择同名组中将接管的来源", group)
-		}
-		j.Skills[selected].GroupHosts = slices.Compact(slices.Sorted(slices.Values(hosts)))
-	}
-	return nil
 }
 
 func (t *Takeover) finishBatch(j *journal) (p.Batch, error) {

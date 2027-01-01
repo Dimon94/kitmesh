@@ -416,7 +416,7 @@ func (t *Takeover) residualLink(d p.Distribution, path string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	return filepath.Clean(target) == slot && checkTree(string(d.RelocatedSourcePath), d.OriginalContentSHA256) == nil
+	return filepath.Clean(target) == slot && checkCandidate(d, string(d.RelocatedSourcePath)) == nil
 }
 
 // 已登记的受管入口与适用产物由同一 Projection 核实。

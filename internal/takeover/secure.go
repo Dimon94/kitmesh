@@ -32,6 +32,10 @@ func excluded(name string) bool { return name == ".DS_Store" || name == ".magpie
 
 // treeDigest 保持 Swift 检查点的摘要格式。以相对路径排序，链接仅记录链接文字。
 func treeDigest(dir string) (string, error) {
+	return digestWithBody(dir, nil)
+}
+
+func digestWithBody(dir string, body []byte) (string, error) {
 	in, err := os.Lstat(dir)
 	if err != nil {
 		return "", err
@@ -67,6 +71,11 @@ func treeDigest(dir string) (string, error) {
 		io.WriteString(h, path+"\x00")
 		switch {
 		case info.Mode().IsRegular():
+			if path == "SKILL.md" && body != nil {
+				io.WriteString(h, "F")
+				h.Write(body)
+				break
+			}
 			f, err := root.Open(path)
 			if err != nil {
 				return "", err
@@ -186,12 +195,11 @@ func (t *Takeover) Secure(item p.MagpieItem, backupDirectory string) (p.Distribu
 		return d, err
 	}
 	if t.needsCopy(item) {
-		rel := filepath.Base(backupDirectory)
-		dest := filepath.Join(t.supportDir, "TakeoverSources", rel, string(d.SkillName))
-		if err := copyVerified(src, dest, d.OriginalContentSHA256); err != nil {
+		dest, err := t.storeCandidate(d, filepath.Base(backupDirectory))
+		if err != nil {
 			return d, err
 		}
-		d.RelocatedSourcePath = p.CanonicalPath(canonical(dest))
+		d.RelocatedSourcePath = dest
 	}
 	d.Phase = p.PhaseOriginalSecured
 	return d, nil
@@ -215,7 +223,7 @@ func (t *Takeover) secured(d p.Distribution) error {
 		return fmt.Errorf("%s：无法核实备份 %s：%w", d.SkillName, d.BackupSourcePath, err)
 	}
 	if d.RelocatedSourcePath != "" {
-		return checkTree(string(d.RelocatedSourcePath), d.OriginalContentSHA256)
+		return checkCandidate(d, string(d.RelocatedSourcePath))
 	}
 	return checkTree(string(d.OriginalSourcePath), d.OriginalContentSHA256)
 }

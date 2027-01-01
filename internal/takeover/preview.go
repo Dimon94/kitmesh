@@ -1,10 +1,8 @@
 package takeover
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -88,7 +86,14 @@ func (t *Takeover) hostPaths(host p.Host, name string) []string {
 }
 
 func cloneSelection(s p.MagpieSelection) p.MagpieSelection {
-	out := p.MagpieSelection{Hosts: make(map[p.DistributionID][]p.Host), Sources: maps.Clone(s.Sources)}
+	out := p.MagpieSelection{Hosts: make(map[p.DistributionID][]p.Host), Sources: make(map[p.GroupID]p.CanonicalPath)}
+	for group, path := range s.Sources {
+		key := p.GroupID(strings.ToLower(string(group)))
+		if prior, ok := out.Sources[key]; ok && prior != path {
+			path = ""
+		}
+		out.Sources[key] = path
+	}
 	for id, hosts := range s.Hosts {
 		out.Hosts[id] = slices.Compact(slices.Sorted(slices.Values(hosts)))
 	}
@@ -129,7 +134,7 @@ func (t *Takeover) Preview(selection p.MagpieSelection) (p.MagpieScope, error) {
 		scope.Impact.Targets = append(scope.Impact.Targets, targets...)
 		scope.Impact.Skipped = append(scope.Impact.Skipped, skipped...)
 	}
-	groupItems(scope.Items)
+	groupItems(&scope)
 	return scope, nil
 }
 
@@ -167,7 +172,7 @@ func (t *Takeover) previewSkill(lib magpieLibrary, row magpieSkill, selected []p
 			item.FailureReason = err.Error()
 		}
 		name, level := skillUsage(string(original.Path))
-		item.Group = p.GroupID(strings.ToLower(cmp.Or(name, row.Name)))
+		item.Group = p.GroupID(strings.ToLower(originalName(d, name)))
 		item.DefaultLevel = level
 	}
 	if row.Bundle != "" || lib.SkillRouter && row.Router != "direct" {
@@ -292,17 +297,34 @@ func existingClaims(item p.MagpieItem, records p.Records) []p.Claim {
 	return claims
 }
 
-func groupItems(items []p.MagpieItem) {
+func groupItems(scope *p.MagpieScope) {
+	items := scope.Items
+	hosts := make(map[p.GroupID][]p.Host)
 	groups := make(map[p.GroupID][]p.MagpieOption)
 	for _, item := range items {
 		if item.Group != "" {
+			hosts[item.Group] = append(hosts[item.Group], item.RevokedHosts...)
 			groups[item.Group] = append(groups[item.Group], p.MagpieOption{Name: item.SkillName, Path: item.OriginalSourcePath, Directory: item.Original.Anchor, Repository: item.GitHubRepository, File: item.GitHubFile})
 		}
 	}
 	for i := range items {
 		item := &items[i]
-		if candidates := groups[item.Group]; len(candidates) > 1 {
+		name, alias := repositoryName(item.Distribution)
+		if candidates := groups[item.Group]; len(candidates) > 1 || alias && strings.EqualFold(name, string(item.Group)) {
 			item.GroupName, item.Options = string(item.Group), candidates
+			if !distributionName(item.GroupName) {
+				continue
+			}
+			choice, explicit := scope.Selection.Sources[item.Group]
+			if len(item.RevokedHosts) > 0 && (choice == item.OriginalSourcePath || !explicit && len(candidates) == 1) {
+				item.GroupHosts = slices.Compact(slices.Sorted(slices.Values(hosts[item.Group])))
+			}
+			for n := range scope.Impact.Targets {
+				target := &scope.Impact.Targets[n]
+				if target.Original.Path == item.OriginalSourcePath {
+					target.Path = filepath.Join(filepath.Dir(target.Path), item.GroupName)
+				}
+			}
 		}
 	}
 }

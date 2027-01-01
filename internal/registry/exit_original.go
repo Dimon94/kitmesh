@@ -3,6 +3,7 @@ package registry
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -79,4 +80,24 @@ func (d *document) setReleasedGitOriginal(i int, identity *skill) error {
 	}
 	d.Roots[i] = raw
 	return nil
+}
+
+func (d *document) applyExit(e exposureChange, s *installRecords, home, support string) (bool, error) {
+	m := s.byID[e.exit.ID]
+	if e.recordOnly {
+		if err := s.ownsLostAnchor(e.exit.ID, m.CheckoutRoot); err != nil {
+			return false, err
+		}
+	}
+	if e.magpie != nil && !e.magpie.restored {
+		return false, errors.New("尚未核实 Magpie 原分发。请恢复原名单和入口后重查。")
+	}
+	changed, err := s.finishExit(*e.exit, e.withdrawal, d.Roots, home, e.recordOnly, e.magpie != nil)
+	if err == nil && e.exit.Release {
+		err = d.finishExitOriginal(*e.exit, m, s.byID, support, e.recordOnly)
+	}
+	if err == nil && e.exit.Release && e.magpie != nil {
+		err = d.removeMagpieRoots(e.magpie.originals, m, s)
+	}
+	return changed, err
 }

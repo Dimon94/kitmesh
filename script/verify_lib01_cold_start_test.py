@@ -4,6 +4,7 @@ import contextlib
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -205,15 +206,13 @@ class ColdStartScriptTest(unittest.TestCase):
             fake_proc.poll.return_value = None
             fake_proc.wait.return_value = 0
 
-            with (
-                mock.patch.object(runner.subprocess, "Popen", return_value=fake_proc),
-                mock.patch.object(
-                    runner.subprocess,
-                    "check_output",
-                    return_value=f"43210 {resolved_binary}\n",
-                ),
-                mock.patch.object(runner.os, "kill") as kill_mock,
-            ):
+            with mock.patch.object(runner.subprocess, "Popen", return_value=fake_proc), \
+                    mock.patch.object(
+                        runner.subprocess,
+                        "check_output",
+                        return_value=f"43210 {resolved_binary}\n",
+                    ), \
+                    mock.patch.object(runner.os, "kill") as kill_mock:
                 pid, rows = runner.start_and_read(
                     app,
                     standardized_dir,
@@ -251,13 +250,15 @@ class ColdStartScriptTest(unittest.TestCase):
                 "--output",
                 str(front / "alias" / ".." / "results"),
             ]
-            with (
-                contextlib.chdir(root),
-                mock.patch.object(sys, "argv", argv),
-                mock.patch.object(runner, "run_case", side_effect=fake_run_case),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                runner.main()
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(runner, "run_case", side_effect=fake_run_case), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    runner.main()
+            finally:
+                os.chdir(old_cwd)
 
             expected_output = runner.standardize_path(root / "back" / "results")
             self.assertTrue((expected_output / "readback.json").is_file())

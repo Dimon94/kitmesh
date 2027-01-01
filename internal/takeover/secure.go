@@ -199,7 +199,7 @@ func (t *Takeover) Secure(item p.MagpieItem, backupDirectory string) (p.Distribu
 
 func (t *Takeover) needsCopy(item p.MagpieItem) bool {
 	src := string(item.OriginalSourcePath)
-	if len(item.Options) > 1 || inside(canonical(filepath.Dir(t.librarySlot(string(item.SkillName)))), src) {
+	if item.GroupName != "" || len(item.Options) > 1 || inside(canonical(filepath.Dir(t.librarySlot(string(item.SkillName)))), src) {
 		return true
 	}
 	for _, root := range t.personalRoots() {

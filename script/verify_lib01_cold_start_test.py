@@ -1,6 +1,8 @@
 """验证冷启动脚本路径规范化与夹具断言，不启动桌面窗口。"""
 
+import contextlib
 import csv
+import io
 import json
 from pathlib import Path
 import shutil
@@ -224,6 +226,47 @@ class ColdStartScriptTest(unittest.TestCase):
             self.assertEqual(pid, 43210)
             self.assertEqual(rows["startup-witness"]["description"], "before startup")
             kill_mock.assert_called_once_with(43210, runner.signal.SIGTERM)
+
+    def test_main_resolves_symlink_before_dotdot_for_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            front = root / "front"
+            back_nested = root / "back" / "nested"
+            front.mkdir(parents=True)
+            back_nested.mkdir(parents=True)
+            (front / "alias").symlink_to(back_nested)
+
+            built_app = root / ".build/DerivedData/Build/Products/Debug/KitMesh.app"
+            built_app.mkdir(parents=True)
+            (built_app / "marker").write_text("dummy", encoding="utf-8")
+
+            seen_homes = []
+
+            def fake_run_case(bundle, home, mode, install_a):
+                seen_homes.append((bundle, home, mode, install_a))
+                return {"mode": mode, "A": install_a}
+
+            argv = [
+                "verify_lib01_cold_start.py",
+                "--output",
+                str(front / "alias" / ".." / "results"),
+            ]
+            with (
+                contextlib.chdir(root),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(runner, "run_case", side_effect=fake_run_case),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                runner.main()
+
+            expected_output = runner.standardize_path(root / "back" / "results")
+            self.assertTrue((expected_output / "readback.json").is_file())
+            self.assertFalse((front / "results").exists())
+            self.assertEqual(len(seen_homes), 4)
+            for bundle, home, _, _ in seen_homes:
+                self.assertEqual(bundle, expected_output / "KitMesh.app")
+                self.assertEqual(home.parent, expected_output)
+                self.assertFalse(str(home).startswith("/private/"))
 
 
 if __name__ == "__main__":

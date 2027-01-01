@@ -979,7 +979,7 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 		hairline()
 
 		// 中间滚动区：860×640 及窄窗均保证头尾始终可见
-		ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 			for _, line := range confirmErrLines(c) {
 				readable(line)
 			}

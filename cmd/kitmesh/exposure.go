@@ -473,11 +473,7 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			summary += " 已改为" + levelNames[o.level] + "。"
 		}
 		if o.outcome != nil {
-			for _, link := range o.outcome.OldLinks {
-				if slices.Contains(a.Model().EntryDiscrepancies[o.id], link) {
-					summary += "另外，" + link.Host.DisplayName() + " 仍可通过旧链接 " + link.Path + " 读取（本次未改动）。"
-				}
-			}
+			summary += retainedReadersSummary(o.outcome.OldLinks, a.Model().EntryDiscrepancies[o.id])
 		}
 		if o.stoppedAll {
 			summary += retained

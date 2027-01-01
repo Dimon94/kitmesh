@@ -290,3 +290,35 @@ func TestEntryDiscrepancyIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestEntryDiscrepancySharedTakeover(t *testing.T) {
+	l := testkit.New(t)
+	dir := filepath.Join(l.Home, "kit", "alpha")
+	testkit.Write(t, filepath.Join(dir, "SKILL.md"), "---\nname: alpha\ndescription: 合成技能\n---\n# alpha\n")
+	testkit.Repository(t, filepath.Dir(dir), "https://example.invalid/demo/kit.git")
+	sourceHostsWithGitCmd(t, l, "codex", "claude", "pi")
+	shareEntry(t, l, dir, "alpha")
+	path := filepath.Join(l.Home, ".agents", "skills", "alpha")
+	before := entryState(t, dir, path)
+	w := openDisclosure(t, l, app.Open(l), 850)
+	clickAll(t, w.Tester, "交给 KitMesh 接管", "Claude Code", "确认接管并启用")
+	assertSameDigests(t, "接管保留共享入口和原件", before, entryState(t, dir, path))
+	for _, host := range []string{"Codex", "Pi", "Antigravity"} {
+		if !slices.ContainsFunc(w.Texts(), func(s string) bool {
+			return strings.Contains(s, "Claude Code 已改为按需搜索") && strings.Contains(s, host) && strings.Contains(s, path) && strings.Contains(s, "共享入口")
+		}) {
+			t.Fatalf("接管结果未披露 %s 的共享入口：%v", host, w.Texts())
+		}
+	}
+	scanEntries(w, "")
+	if strings.Contains(w.shown(), "档位已停用") {
+		t.Fatal(w.Texts())
+	}
+	for _, host := range []string{"Codex", "Pi", "Antigravity"} {
+		if !slices.ContainsFunc(w.Texts(), func(s string) bool {
+			return strings.Contains(s, host) && strings.Contains(s, "未登记") && strings.Contains(s, path) && strings.Contains(s, "移走")
+		}) {
+			t.Fatalf("列表未披露 %s 的未登记共享入口：%v", host, w.Texts())
+		}
+	}
+}

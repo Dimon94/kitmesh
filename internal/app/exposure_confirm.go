@@ -105,7 +105,7 @@ type ExposureConfirm struct {
 }
 
 type ExposureTargetOutcome struct {
-	// OldLinks 只列接管完成后仍可通过旧链接读取该原件的个人宿主。
+	// OldLinks 列出接管后仍可通过旧链接或未登记的共享入口读取原件的宿主。
 	OldLinks          []readmodel.EntryDiscrepancy
 	Target            p.InstallTarget
 	Workspace         p.CanonicalPath
@@ -672,7 +672,7 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 			if report.Kind == ExposureTakeoverConfirm {
 				for i, o := range report.Outcomes {
 					for _, d := range scan.EntryDiscrepancies[o.ID] {
-						if d.Kind == readmodel.OldLinkReadable {
+						if d.Kind == readmodel.OldLinkReadable || d.Kind == readmodel.SharedEntryReadable && d.Level == p.Unselected {
 							report.Outcomes[i].OldLinks = append(report.Outcomes[i].OldLinks, d)
 						}
 					}

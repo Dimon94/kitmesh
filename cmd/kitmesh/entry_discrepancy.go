@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
@@ -30,6 +32,9 @@ func entryHint(d readmodel.EntryDiscrepancy) (string, string) {
 	case readmodel.OldLinkReadable:
 		return "仍有旧入口", name + " 仍可通过旧链接 " + d.Path + " 读取。若不希望继续读取，请手动移走该链接后重新扫描。"
 	case readmodel.SharedEntryReadable:
+		if d.Level == p.Unselected {
+			return "共享入口仍可读", name + " 未登记，但仍可通过共享入口 " + d.Path + " 读取。若不希望继续共享，请手动移走该入口后重新扫描。"
+		}
 		return "共享入口仍可读", "档位已停用，但 " + name + " 仍可通过共享入口 " + d.Path + " 读取。若需彻底停用，请手动移走该共享入口后重新扫描。"
 	case readmodel.EntryMissing:
 		return "入口缺失", registered + "未找到入口 " + d.Path + "。请核对目录后重新扫描，或重新切换档位以重建入口。"
@@ -62,4 +67,28 @@ func rowDiscrepancies(a *app.App, r member, hints []readmodel.EntryDiscrepancy) 
 			}
 		})
 	}
+}
+
+// 扫描按入口连续列出全部读者。结果条只列仍在的读者，同一共享路径只显示一次。
+func retainedReadersSummary(links, current []readmodel.EntryDiscrepancy) string {
+	var summary string
+	for len(links) > 0 {
+		link := links[0]
+		var readers []p.Host
+		for len(links) > 0 && links[0].Path == link.Path {
+			if slices.Contains(current, links[0]) {
+				readers = append(readers, links[0].Host)
+			}
+			links = links[1:]
+		}
+		if len(readers) == 0 {
+			continue
+		}
+		kind := "旧链接"
+		if link.Kind == readmodel.SharedEntryReadable {
+			kind = "共享入口"
+		}
+		summary += "另外，" + hostNames(readers) + " 仍可通过" + kind + " " + link.Path + " 读取（本次未改动）。"
+	}
+	return summary
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -65,14 +66,12 @@ func EntryDiscrepancies(home string, records p.Records, entries []p.Entry) map[p
 		for _, e := range readers[dir] {
 			for _, h := range e.Hosts {
 				level := levels[m.ID][h]
+				if level != p.Unselected && level != p.Disabled {
+					continue
+				}
 				kind := OldLinkReadable
 				if len(e.Hosts) > 1 {
-					if level != p.Disabled {
-						continue
-					}
 					kind = SharedEntryReadable
-				} else if level != p.Unselected && level != p.Disabled {
-					continue
 				}
 				out[m.ID] = append(out[m.ID], EntryDiscrepancy{kind, h, e.AsFound, level})
 			}
@@ -112,7 +111,7 @@ func entryDifference(t p.InstallTarget, original p.Entry) (EntryDifference, stri
 		// 子路径不存在也可能是祖先链接悬空。只在链接本身存在且目标不存在时报告断链。
 		for path := body; path != filepath.Dir(path); path = filepath.Dir(path) {
 			info, lookup := os.Lstat(path)
-			if errors.Is(lookup, os.ErrNotExist) || errors.Is(lookup, os.ErrPermission) {
+			if errors.Is(lookup, os.ErrNotExist) || errors.Is(lookup, os.ErrPermission) || errors.Is(lookup, syscall.ENOTDIR) {
 				continue
 			}
 			if lookup == nil && info.Mode().IsRegular() && path != body {

@@ -252,7 +252,7 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 				ui.Text(hint).Style(s.FontSize(10)).Selectable()
 			})
 		})
-		if stopped || d.Status == readmodel.SurfaceDisabled && d.Command == "" {
+		if stopped || d.Status == readmodel.SurfaceDisabled {
 			return
 		}
 		ui.Row().Style(line, s.Padding(7, 12), s.Height(52), s.Background(inset()), s.Radius(8)).Children(func() {

@@ -30,7 +30,7 @@ var disabledHosts = []struct {
 }
 
 // 停用后不该再出现的安装提示和笼统报错。
-var disabledDenied = []string{"检查受阻", "尚未安装", "未安装（", "请检查目录和软链接", "读不到技能位置，"}
+var disabledDenied = []string{"检查受阻", "尚未安装", "未安装（", "请检查目录和软链接", "读不到技能位置，", "命令格式", "复制命令"}
 
 // keepCopy 先存一份停用前的内容，返回放回原处的动作，用来合成停用后的残留。
 func keepCopy(t *testing.T, path string) func() {
@@ -403,7 +403,7 @@ func TestSurfaceDisabledCounterexamples(t *testing.T) {
 	enableAlpha(t, w.a, p.Codex)
 	w.view.Advance(time.Second)
 	w.recheck(l)
-	w.expect([]string{"在 Codex 中找到入口"}, []string{"停用", "检查受阻", "未核实。"})
+	w.expect([]string{"在 Codex 中找到入口", "$alpha", "复制命令"}, []string{"停用", "检查受阻", "未核实。"})
 }
 
 // 移走入口前要知道还有谁在读。没有其他读者时不提影响。
@@ -732,6 +732,9 @@ func TestSurfaceOtherCheckoutBroken(t *testing.T) {
 			}
 			w.a.Rescan()
 			deny := []string{"尚未安装"}
+			if tt.stop {
+				deny = disabledDenied
+			}
 			w.sameFiles(l, "主列表打开", func() { w.open("one"); w.pick(p.Pi) })
 			w.expect(append(tt.want, entry), deny)
 			w.click("关闭")

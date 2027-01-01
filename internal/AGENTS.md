@@ -228,6 +228,13 @@ repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSel
 
 ## M09 按原分发名核对交接、续办与撤销
 
+#277 由 repo://internal/app/magpie.go 通过 `Model().Magpie` 发布批次、排除原因、历史错误与备份位置，`MagpiePane` 持有当次预览或操作状态。三个入口调用 `PreviewMagpie`。首次打开按原名单预选支持的宿主，显式空表不选任何宿主。改选和 `CancelPreview` 使旧 ID 失效。合格目标非空且同名来源唯一时，`ConfirmMagpie` 才能消费一次确认。执行后重扫当前查询。待继续的原批可继续或撤销，撤销中断只接受同批续撤。切源限定在本批保全的候选目录。操作记录只按备份目录和方向定位。
+
+- repo://cmd/kitmesh/magpie.go 承接顶部提示、逐项披露、选择与结果，repo://cmd/kitmesh/exposure_inline.go 和 repo://cmd/kitmesh/settings.go 接入直链和设置。repo://cmd/kitmesh/window.go 与 repo://cmd/kitmesh/load_report.go 让接管详情和其他模态互斥。
+- 无窗运行 `go test -count=1 -v -run Magpie ./internal/app ./internal/readmodel ./cmd/kitmesh`。repo://internal/app/magpie_test.go 覆盖旧确认、操作槽和历史写失败。repo://internal/readmodel/magpie_test.go 核对跨层搜索、切源、实际撤销和阅读目标。repo://cmd/kitmesh/magpie_unix_test.go 用 MyGo Tester 核对三入口、五种中断、失败与续撤。
+- #229 S14 在隔离目录运行 `KITMESH_TEST_OFFICIAL_MAGPIE="$cli" KITMESH_TEST_UNDO_EVIDENCE="$out" go test -count=1 -v -run '^TestMagpieWindowS2S4S8S11S15S16$' ./cmd/kitmesh`。`cli` 指向官方可执行文件，`out` 使用绝对路径。按批次号保存部分完成、恢复受阻和续撤完成时的账本、原名单、登记与历史。
+- `python3 -m unittest script/verify_takeover_test.py` 不开窗。取得 #190 单窗锁后，Apple Silicon Mac 运行 `python3 script/verify_takeover.py --background --theme light --out "$out" --official-magpie "$cli"`，结束后将主题改为 `dark` 串行复跑。主题只作用于验收构建。每景保存窗口、语义树和磁盘状态，按主题保存前台采样与 S14 摘要。未指定官方命令时只验证替身。
+
 repo://internal/personal/magpie.go 定义 #268 共享签名。#261 的 Selection、Scope 在 personal 包中分别叫 `MagpieSelection`、`MagpieScope`，避开已有改档和检查类型。App 保留自己的 PreviewID。原分发用 DistributionID，组内选择用 GroupID 和 CanonicalPath。MagpieOption 的 Directory 核实候选实物。原名单、停发标识、目标宿主与共享读者分列。批次和登记顺序见 repo://docs/adr/0015-magpie-takeover-recovery.md。
 
 #270 由 repo://internal/registry/magpie.go 接收 Takeover 已核实停发的原件与宿主。普通增量用 `Commit(RegisterOriginals(...))`。同名组用 `Commit(SelectMagpieSource(previous, selected, options))`，首次登记传零值 previous。切换沿用原目录名、主张、停用前档位和候选锚点，登记占位冲突时整次拒绝。重开后 `Load` 读生效来源与 `githubUpstream`，同一实例的 `MagpieOptions(id)` 读候选与各自上游。正文匹配不授予目录更新权。登记持久化未确认时不得安装。

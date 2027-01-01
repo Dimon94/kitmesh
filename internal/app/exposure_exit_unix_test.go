@@ -204,7 +204,7 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 				write(filepath.Join(l.Home, ".gemini", "GEMINI.md"), "<!-- kitmesh:skill-discovery:start -->\n未知规则段\n")
 			case "handoff-absent", "handoff-dangling":
 				raw := string(readFile(t, regPath))
-				testkit.Write(t, regPath, strings.Replace(raw, `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, old), 1))
+				testkit.Write(t, regPath, strings.Replace(raw, `"directorySlug":"ghost"`, fmt.Sprintf(`"directorySlug":"ghost","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, old), 1))
 				if kind == "handoff-dangling" {
 					if err := os.MkdirAll(filepath.Dir(old), 0755); err != nil {
 						t.Fatal(err)
@@ -215,7 +215,7 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 				}
 			case "grant":
 				raw := string(readFile(t, regPath))
-				write(regPath, strings.Replace(raw, `"confirmedSharedLinks":[]`, fmt.Sprintf(`"confirmedSharedLinks":[{"path":%q,"device":1,"inode":1,"creationSeconds":1,"creationNanoseconds":0}]`, filepath.Join(l.Home, ".agents", "skills", "ghost")), 1))
+				write(regPath, strings.Replace(raw, `"directorySlug":"ghost"`, fmt.Sprintf(`"directorySlug":"ghost","confirmedSharedLinks":[{"path":%q,"device":1,"inode":1,"creationSeconds":1,"creationNanoseconds":0}]`, filepath.Join(l.Home, ".agents", "skills", "ghost")), 1))
 			case "gap":
 				write(table, "not a table")
 			}
@@ -301,7 +301,7 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 			reg := filepath.Join(support(l), "registry.json")
 			raw := string(readFile(t, reg))
 			old := filepath.Join(l.Home, ".agents", "skills", "alpha")
-			testkit.Write(t, reg, strings.Replace(raw, `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, old), 1))
+			testkit.Write(t, reg, strings.Replace(raw, `"directorySlug":"alpha"`, fmt.Sprintf(`"directorySlug":"alpha","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, old), 1))
 			if err := os.MkdirAll(filepath.Dir(old), 0755); err != nil {
 				t.Fatal(err)
 			}

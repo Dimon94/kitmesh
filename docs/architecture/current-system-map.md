@@ -16,6 +16,12 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 - 旧版迁移：首次启动前使用 repo://script/migrate_to_kitmesh.py，默认只读，显式传入 `--apply` 后迁移旧登记库、接管目录和受管宿主入口。常规启动只读取 KitMesh 数据目录。
 
+## Go 桌面接管 Magpie（#261）
+
+- repo://cmd/kitmesh/magpie.go 在个人列表顶部、Magpie 直链行和设置中打开同一份清单。详情页占用主窗模态计数。关闭提示只影响本次会话。返回列表保留查询和分组。
+- repo://internal/app/magpie.go 通过同一 Signal 发布清单、选择、当前批次和逐项结果。确认、切源、继续和整批撤销与安装、检查共用操作槽。重开只读取进度，撤销受阻时只可续撤。
+- repo://internal/takeover/ 按 [ADR 0015](../adr/0015-magpie-takeover-recovery.md) 独占备份与批次，调用官方命令、Registry 和 Projection。repo://internal/audit/ 追加终态。帮助菜单和接管结果共用操作记录，历史写失败单列。隔离验收命令见 repo://internal/AGENTS.md 的 M09。
+
 ## Go 桌面技能更新（#260）
 
 - repo://cmd/kitmesh/update.go 从技能列表发起单项、勾选或全部更新，并提供独立的「全选 / 取消全选」与按数量更新操作。搜索、项目范围、来源、宿主和状态只改变可见行。全部更新按实际检出根和受管原件列出所有候选，披露筛选外目录、共享读者和使用位置；同源多根勾选行支持按行展开完整披露后直接更新。

@@ -67,13 +67,14 @@ func (a *App) CancelPreview() {
 
 func (a *App) replacePreview(next *SourcePreview) bool {
 	m := a.model.Peek()
-	if (m.Preview != nil && m.Preview.Saving) || (m.ExposurePreview != nil && m.ExposurePreview.Saving) {
+	if (m.MagpiePane != nil && m.MagpiePane.Working != "") || (m.Preview != nil && m.Preview.Saving) || (m.ExposurePreview != nil && m.ExposurePreview.Saving) {
 		return false
 	}
 	if next != nil && (m.Loading || m.Blocked != nil || m.Reader != nil || m.Activity != nil || a.exiting) {
 		return false
 	}
 	m.Preview.discard()
+	m.MagpiePane = nil
 	m.Preview = next
 	m.ExposurePreview = nil
 	a.model.Set(m)

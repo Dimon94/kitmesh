@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/takeover"
 	"github.com/Dimon94/kitmesh/internal/updaterun"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -34,6 +36,7 @@ const (
 )
 
 type Scan struct {
+	Magpie         MagpieProgress
 	home           string
 	entries        []p.Entry
 	InstalledHosts []p.Host
@@ -52,6 +55,8 @@ type Scan struct {
 }
 
 type SkillReadModel struct {
+	MagpiePane      *MagpiePane
+	MagpieDismissed bool
 	invalidUpdates  map[p.CanonicalPath]p.Observation
 	Updates         UpdateView
 	SelectedUpdates p.UpdateSelection
@@ -96,6 +101,7 @@ type Selection struct {
 }
 
 type App struct {
+	magpie                             *takeover.Takeover
 	rejectingDisclosure                bool
 	updates                            *updaterun.Runner
 	locations                          p.Locations
@@ -146,6 +152,7 @@ func OpenWithPost(locations p.Locations, post func(func())) *App {
 		locations: locations, registry: registry.New(locations), loadContext: loadContext, cancelLoad: cancelLoad,
 		git: g, audit: audit.New(locations), inspectCheckout: g.Inspect, fetch: g.Fetch, history: g.History, now: time.Now,
 	}
+	a.magpie = takeover.New(locations, filepath.Dir(registryFilePath(locations)), nil, a.registry, a.projector(), a.audit)
 	a.updates = updaterun.New(locations, a.registry, g, a.projector(), a.recordUpdate)
 	a.post = post
 	a.readFile, a.writeExposure = readmodel.Reader, a.applyExposure
@@ -173,7 +180,7 @@ func (a *App) scan(ctx context.Context, load func() (p.Records, error)) Scan {
 		}
 	}
 	hosts := hostprofile.Installed(locations)
-	return Scan{home: locations.Home, entries: result.Entries, InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
+	return Scan{Magpie: a.magpieProgress(), home: locations.Home, entries: result.Entries, InstalledHosts: hosts, Residue: Residue{Report: legacyresidue.Inspect(locations.Home)}, Records: records, Roots: personal.Roots, Outcome: personal.Outcome, Issues: issues, Catalog: catalog, Projects: projects, evidence: evidence}
 }
 
 // Rescan 在桌面事件循环中异步读取，回主线程一次发布。无事件循环时同步完成。
@@ -185,6 +192,9 @@ func (a *App) Rescan() {
 	if m.Preview != nil && m.Preview.Result == nil {
 		m.Preview.discard()
 		m.Preview = nil
+	}
+	if m.MagpiePane != nil && (m.MagpiePane.Review != nil || m.MagpiePane.Reading) {
+		m.MagpiePane = nil
 	}
 	m.ExposurePreview = nil
 	a.clearIndexActionPreview(&m)
@@ -252,6 +262,7 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 		m.retainUpdates(next, view)
 		m.Loading, m.Loaded, m.Scan = false, true, next
 		if next.Blocked != nil {
+			m.MagpiePane = nil
 			m.Inspection = nil
 		}
 		m.CheckView = view

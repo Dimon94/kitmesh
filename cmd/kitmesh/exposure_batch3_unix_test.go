@@ -452,9 +452,9 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldEntry := filepath.Join(l.Home, ".agents/skills/ghost")
-	withHandoff := strings.Replace(string(cleanReg), `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, oldEntry), 1)
+	withHandoff := strings.Replace(string(cleanReg), `"directorySlug":"ghost"`, fmt.Sprintf(`"directorySlug":"ghost","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, oldEntry), 1)
 	if withHandoff == string(cleanReg) {
-		t.Fatal("未找到 externalHandoff 字段以注入交接事实")
+		t.Fatal("未找到 ghost 的登记以注入交接事实")
 	}
 	testkit.Write(t, regPath, withHandoff)
 	if err := os.MkdirAll(filepath.Dir(oldEntry), 0o755); err != nil {
@@ -538,7 +538,7 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 				t.Fatal(err)
 			}
 			shared := filepath.Join(l.Home, ".agents/skills/alpha")
-			testkit.Write(t, regPath, strings.Replace(string(raw), `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, shared), 1))
+			testkit.Write(t, regPath, strings.Replace(string(raw), `"directorySlug":"alpha"`, fmt.Sprintf(`"directorySlug":"alpha","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"alpha","stoppedAt":"2026-09-01T01:02:03Z"}`, shared), 1))
 			if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 				t.Fatal(err)
 			}

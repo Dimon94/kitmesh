@@ -218,7 +218,7 @@ func TestS15S21DiagnoseAndRepair(t *testing.T) {
 	// 错指链接与损坏数据分别诊断，修复后查询恢复。
 	remove(t, link)
 	symlink(t, filepath.Join(l.Home, "elsewhere"), link)
-	if h := f.projector.InspectIndex(p.Claude, p.CLIIndex); h.Command != p.VerificationFailed || h.State != p.IndexFailed {
+	if h := f.projector.InspectIndex(p.Claude, p.CLIIndex); h.Command != p.VerificationFailed || h.State != p.IndexFailed || h.Protected || len(h.Issues) != 1 || !strings.Contains(h.Issues[0].Reason, "点「修复索引」") || strings.Contains(h.Issues[0].Reason, "移走占位") {
 		t.Fatalf("错指链接应失败：%+v", h)
 	}
 	testkit.Write(t, filepath.Join(index, "index.json"), "{坏")

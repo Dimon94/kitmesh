@@ -187,6 +187,12 @@ func TestInspectionUnknownRuntime(t *testing.T) {
 
 func TestSurfaceRefresh(t *testing.T) {
 	l := testkit.New(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SourceHosts(t, l, "claude", "codex")
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(git))
 	write := func(dir, name string) {
 		testkit.Write(t, filepath.Join(l.Home, ".claude/skills", dir, "SKILL.md"), "---\nname: "+name+"\ndescription: "+dir+"\n---\n")
 	}

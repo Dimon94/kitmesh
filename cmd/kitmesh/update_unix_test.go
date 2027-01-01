@@ -159,6 +159,8 @@ func TestUpdateWindowOwner(t *testing.T) {
 
 func TestUpdateFilterIntegration(t *testing.T) {
 	x := windowUpdates(t)
+	reg := filepath.Join(x.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	testkit.Write(t, reg, strings.Replace(string(registryBytes(t, x.Locations)), `"host":"codex","exposureLevel":"indexed"`, `"host":"pi","exposureLevel":"disabled","previousLevel":"indexed"`, 1))
 	project := filepath.Join(x.Home, "Atlas")
 	alias := filepath.Join(project, ".agents", "skills", "shared")
 	if err := os.MkdirAll(filepath.Dir(alias), 0755); err != nil {
@@ -198,6 +200,13 @@ func TestUpdateFilterIntegration(t *testing.T) {
 			t.Fatal(path, view.Texts())
 		}
 	}
+	checkKept := func() {
+		t.Helper()
+		if !view.HasExactText("保留　Pi　已停用。") || !view.HasText("保留　Claude Code　"+filepath.Join(x.Home, ".claude/skills/probe")) {
+			t.Errorf("应区分停用和未核实入口：%v", view.Texts())
+		}
+	}
+	checkKept()
 	t.Log("筛选外", v.Hidden, "项目共享", alias)
 	activate := func(name string) {
 		t.Helper()
@@ -215,6 +224,7 @@ func TestUpdateFilterIntegration(t *testing.T) {
 	if !view.HasExactText("部分完成 · 2 项成功，1 项失败") || mustTip(t, failed) != before || mustTip(t, string(x.First.Root)) != mustTip(t, x.Remote) {
 		t.Fatal(view.Texts())
 	}
+	checkKept()
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}

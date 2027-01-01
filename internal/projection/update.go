@@ -17,7 +17,7 @@ func (x *exposureRun) previewUpdate(set p.SelectionSet, catalog p.Catalog, recor
 	for _, item := range set.Items {
 		t, err := x.updateTarget(item, catalog, records)
 		if err != nil {
-			out.Skipped = append(out.Skipped, p.Skip{Location: item.Location, Host: item.Host, Issue: issue(string(item.Location.Root), err)})
+			out.Skipped = append(out.Skipped, p.Skip{Location: item.Location, Host: item.Host, Issue: issue(t.Path, err)})
 			continue
 		}
 		out.Targets = append(out.Targets, t)
@@ -31,8 +31,18 @@ func (x *exposureRun) updateTarget(item p.Selection, catalog p.Catalog, records 
 	o, found := originalIn(records, m)
 	profile, available := x.profiles[item.Host]
 	var t p.InstallTarget
-	if !ok || m.CheckoutRoot != item.Location.Root || !has || !found || !available || claim.Level == p.Disabled {
-		return t, blocked(string(item.Location.Root), "入口已停用或无法核实，保留原状。")
+	if !ok || m.CheckoutRoot != item.Location.Root || !has {
+		return t, blocked("", "无法核实入口，保留原状。")
+	}
+	if claim.Level == p.Disabled || !found || !available {
+		path := filepath.Join(x.s.hostRoot(item.Host), m.DirectorySlug)
+		if claim.Level == p.Disabled {
+			if !slices.ContainsFunc(x.scan.Entries, func(e p.Entry) bool { return e.AsFound == path }) {
+				path = ""
+			}
+			return t, blocked(path, "已停用。")
+		}
+		return t, blocked(path, "无法核实入口，保留原状。")
 	}
 	t = choice(claim, o, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[item.Host])
 	entry, err := x.origins.entry(o, t.Root, item.ID)

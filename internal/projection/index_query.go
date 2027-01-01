@@ -92,12 +92,9 @@ func (s *Projection) VerifyIndexQuery(ctx context.Context, host p.Host) p.IndexQ
 	if !searchExecutable(info, s.search) {
 		return indexQueryResult(p.Unchecked, s.search, "应用内查询工具不可执行或不是普通文件。", reinstallIndexTool)
 	}
-	missing, err := (artifact{path: link, link: s.search}).missing()
+	_, err = s.searchLink(link)
 	if err != nil {
 		return p.IndexQueryResult{Outcome: p.Unchecked, Issue: issue(link, err), Next: repairIndexQuery}
-	}
-	if missing {
-		return indexQueryResult(p.Unchecked, link, "索引缺少查询链接。", repairIndexQuery)
 	}
 	var probe indexRow
 	for _, path := range slices.Sorted(maps.Keys(disk.rows)) {

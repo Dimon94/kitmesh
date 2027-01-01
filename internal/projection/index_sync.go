@@ -172,9 +172,8 @@ func (s *Projection) writeIndexRows(t p.InstallTarget, rows map[string]indexRow,
 	}
 	link := filepath.Join(t.IndexPath, "search")
 	if t.IndexMode == cliMode {
-		info, err := os.Stat(s.search)
-		if !filepath.IsAbs(s.search) || err != nil || !searchExecutable(info, s.search) {
-			return blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
+		if err := s.searchToolError(); err != nil {
+			return err
 		}
 	}
 	if !exists {

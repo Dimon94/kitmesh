@@ -450,6 +450,9 @@ func TestIndexActionsUISkippedRepairAndProtection(t *testing.T) {
 	}
 	view.Frame()
 	open()
+	if !view.HasText("移走占位") {
+		t.Errorf("普通文件占用需先移走：%v", view.Texts())
+	}
 	if err := view.Click("Claude Code 重查并重建"); err != nil {
 		t.Fatal(err)
 	}

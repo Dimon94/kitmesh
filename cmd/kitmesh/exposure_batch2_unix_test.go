@@ -141,12 +141,15 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 
 	// 展开行并明确选择 Codex 专属入口改为仅手动（不猜多宿主）。
 	clickAll(t, v, "展开 alpha", "alpha · Codex 档位 按需搜索", "仅手动")
-	for _, want := range []string{"共享入口仍可读 · 不会彻底停用", "关联的共享入口与项目入口（本次均不改动）", "确认（仅改专属）"} {
+	for _, want := range []string{"只改专属入口，共享入口仍可读", "个人共享目录　" + sharedEntry, "确认（仅改专属）"} {
 		if !has(want) {
-			t.Fatalf("S4 确认弹窗缺少 %q：%v", want, v.Texts())
+			t.Errorf("S4 确认弹窗缺少 %q：%v", want, v.Texts())
 		}
 	}
 
+	if has("彻底停用") {
+		t.Error("改为仅手动不应提到彻底停用")
+	}
 	// 确认前制造读取方变化 -> 点击确认作废旧确认、零写入 -> 重新检查后确认 -> 提示仅改专属且不提示彻底停用。
 	lateReader := filepath.Join(l.Home, ".claude", "skills", "alpha")
 	if err := os.MkdirAll(filepath.Dir(lateReader), 0o755); err != nil {
@@ -159,7 +162,11 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 	if !has("上次确认已作废 · 不自动重跑") {
 		t.Fatalf("读取方变化后应提示旧确认失效：%v", v.Texts())
 	}
-	clickAll(t, v, "重新检查", "确认（仅改专属）")
+	clickAll(t, v, "重新检查")
+	if !has("Claude Code 个人目录　"+lateReader) || has("个人共享目录　"+lateReader) {
+		t.Errorf("读者目录不符：%v", v.Texts())
+	}
+	clickAll(t, v, "确认（仅改专属）")
 	if !has("alpha · Codex 已改为仅手动（仅改专属入口，共享入口仍可读）。") {
 		t.Fatalf("完成后未标明仅改专属与共享仍可读：%v", v.Texts())
 	}
@@ -194,7 +201,7 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 
 		clickAll(t, v2, "展开 alpha", "alpha · Codex 档位 按需搜索", "仅手动")
 		// 02 行内一次披露（非弹窗）。
-		if !has2("确认调整 alpha 在 Codex 的入口") || !has2("共享入口仍可读 · 不会彻底停用") {
+		if !has2("确认调整 alpha 在 Codex 的入口") || !has2("只改专属入口，共享入口仍可读") {
 			t.Fatalf("未在原行内披露共享影响：%v", v2.Texts())
 		}
 		oldID := a2.Model().ExposurePreview.ID

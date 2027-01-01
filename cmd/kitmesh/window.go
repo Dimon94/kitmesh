@@ -89,14 +89,83 @@ func hostNames(hosts []p.Host) string {
 	return strings.Join(names, " · ")
 }
 
+func menuReady(a *app.App, state *windowState, settings *ui.Signal[bool]) bool {
+	m := a.Model()
+	if settings == nil {
+		settings = state.settings
+	}
+	return state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.MagpiePane == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !state.mapping.Peek() && !state.loadReport.Peek()
+}
+
+func rescanShortcut(a *app.App, state *windowState, settings *ui.Signal[bool]) {
+	if settings == nil {
+		settings = state.settings
+	}
+	type modalState struct {
+		modals          int
+		inspection      bool
+		exposurePreview bool
+		reader          bool
+		confirmReset    bool
+		loadReport      bool
+		mapping         bool
+		settings        bool
+		magpie          bool
+		activity        bool
+		preview         bool
+		tab             int
+	}
+	type layerKey struct {
+		modalState
+		lift int
+	}
+	baseKey := func() modalState {
+		m := a.Model()
+		return modalState{
+			modals:          state.modals.Get(),
+			inspection:      m.Inspection != nil,
+			exposurePreview: m.ExposurePreview != nil,
+			reader:          m.Reader != nil,
+			confirmReset:    m.ConfirmReset,
+			loadReport:      state.loadReport.Get(),
+			mapping:         state.mapping.Get(),
+			settings:        settings.Get(),
+			magpie:          m.MagpiePane != nil,
+			activity:        m.Activity != nil,
+			preview:         m.Preview != nil,
+			tab:             state.tab.Get(),
+		}
+	}
+	lift := ui.NewSignal(0)
+	needLift := false
+	ui.Watch(baseKey, func(_, _ modalState) {
+		needLift = true
+	})
+	ui.AfterFrame(func() {
+		if !needLift {
+			return
+		}
+		needLift = false
+		lift.Set(lift.Peek() + 1)
+	})
+	ui.DynamicOn(func() layerKey { return layerKey{modalState: baseKey(), lift: lift.Get()} }, func(layerKey) {
+		ui.Overlay(func() {
+			ui.Box().PassThrough(true).Style(s.Width(0), s.Height(0)).OverlayShortcut(ui.Cmd, ui.KeyR, func() {
+				if menuReady(a, state, settings) {
+					a.Rescan()
+				}
+			})
+		})
+	})
+}
+
 func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 	setTheme()
-	settings, mapping := state.settings, ui.NewSignal(false)
+	settings, mapping := state.settings, state.mapping
 	state.trackModal(mapping)
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
-			m := a.Model()
-			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.MagpiePane == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() && !state.loadReport.Peek() {
+			if menuReady(a, state, settings) {
 				run()
 			}
 		}}
@@ -200,6 +269,7 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 			})
 		})
 	})
+	rescanShortcut(a, state, settings)
 }
 
 func loading() {
@@ -282,13 +352,14 @@ type windowState struct {
 	avatars    *avatarStore
 	batch      *batchState
 	settings   *ui.Signal[bool]
+	mapping    *ui.Signal[bool]
 	loadReport *ui.Signal[bool]
 	modals     *ui.Signal[int]
 }
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState(), settings: ui.NewSignal(false), loadReport: ui.NewSignal(false), modals: ui.NewSignal(0)}
+	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState(), settings: ui.NewSignal(false), mapping: ui.NewSignal(false), loadReport: ui.NewSignal(false), modals: ui.NewSignal(0)}
 	state.skills = skillFilters{ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")}
 	return state
 }
@@ -379,7 +450,6 @@ func toolbar(a *app.App, state *windowState, settings *ui.Signal[bool]) {
 				return fmt.Sprintf("搜索 %d 个技能", scopeCounts(a.Model()).total)
 			})
 			lookup(state.query, placeholder.Get, func() bool { return !a.Model().Loaded || a.Model().Blocked != nil })
-			ui.Shortcut(ui.Cmd, ui.KeyR, a.Rescan)
 			segmented(segments{[]string{"全部", "可更新"}, []string{"all", "updates"}, filter.Get, filter.Set, true})
 			refreshing := waiting(func() bool { m := a.Model(); return m.Loading && m.Loaded })
 			checking := waiting(func() bool { return a.Model().Progress != nil })

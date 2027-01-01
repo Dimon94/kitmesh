@@ -29,6 +29,10 @@ func transition(effect m.Effect) s.Attr {
 		tr := &ui.Transition{Animation: ui.Animation{Duration: spec.Enter, Ease: spec.EnterEase}, ExitDuration: spec.Exit, ExitEase: spec.ExitEase, Opacity: true}
 		pose := s.Of(s.Opacity(0), s.X(spec.TranslateX), s.Scale(spec.Scale))
 		if spec.Exit == 0 {
+			if effect == m.Segment {
+				// 旧内容当帧移除，进入的内容从半透明开始，避免骨架撤下后露出空底。
+				return s.Of(ui.Animate(tr), s.Enter(s.Opacity(0.5)))
+			}
 			return s.Of(ui.Animate(tr), s.Enter(s.Opacity(0)))
 		}
 		tr.Pose = spec.TranslateX != 0 || spec.Scale != 1

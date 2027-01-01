@@ -176,9 +176,14 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	missing := false
 	if h.Actual == p.CLIIndex {
 		readCount = longestFive(disk.rows)
-		missing, err = s.searchLink(t.IndexPath)
+		link := filepath.Join(t.IndexPath, "search")
+		if err = s.searchToolError(); err != nil {
+			h.ToolUnavailable = selected == p.CLIIndex
+		} else {
+			missing, err = s.searchLink(link)
+		}
 		if err != nil {
-			h.Issues = append(h.Issues, issue(filepath.Join(t.IndexPath, "search"), err))
+			h.Issues = append(h.Issues, issue(link, err))
 		} else {
 			h.Command = p.Verified
 		}
@@ -207,18 +212,29 @@ func (s *Projection) inspectIndex(host p.Host, selected p.IndexMode, records p.R
 	return h
 }
 
-// searchLink 核对索引目录的 search 链接指向可执行的应用内查询工具。
-func (s *Projection) searchLink(dir string) (bool, error) {
-	link := filepath.Join(dir, "search")
-	info, err := os.Stat(s.search)
+func (s *Projection) searchToolError() error {
+	info, err := os.Lstat(s.search)
 	if !filepath.IsAbs(s.search) || err != nil || !searchExecutable(info, s.search) {
-		return false, blocked(s.search, "应用内查询工具缺失或不可执行。请重新安装 KitMesh，本程序不修改其权限。")
+		return blocked(s.search, "应用内查询工具缺失或不可执行。"+reinstallIndexTool)
 	}
-	missing, err := artifact{path: link, link: s.search}.missing()
-	if err == nil && missing {
-		err = blocked(link, "索引缺少查询链接。请修复索引。")
+	return nil
+}
+
+func (s *Projection) searchLink(link string) (bool, error) {
+	target, err := os.Readlink(link)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return true, blocked(link, "索引缺少查询链接。请修复索引。")
+	case err != nil:
+		if info, statErr := os.Lstat(link); statErr == nil && info.Mode()&os.ModeSymlink == 0 {
+			return false, blocked(link, "查询入口被占用。请移走占位后重新修复。")
+		}
+		return false, err
+	case target != s.search:
+		return false, blocked(link, "查询链接指向了其他位置。请点「修复索引」。")
+	default:
+		return false, nil
 	}
-	return missing, err
 }
 
 // longestFive 是 CLI 查询最多返回的五条路径，按最长估算按需开销。

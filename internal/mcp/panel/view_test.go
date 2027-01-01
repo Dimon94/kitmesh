@@ -3,6 +3,7 @@ package panel_test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -540,6 +541,37 @@ func TestControllerAndViewWith(t *testing.T) {
 
 func TestImportFromExistingConfig(t *testing.T) {
 	loc := testkit.New(t)
+	bin := t.TempDir()
+	source := filepath.Join(bin, "main.go")
+	// 沙箱只允许执行 Codex 本体，替身编译为独立二进制。
+	testkit.Write(t, source, `package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	const row = "{\"name\":\"imported\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"demo-cmd\",\"args\":[\"--flag\"]}}"
+	switch strings.Join(os.Args[1:], " ") {
+	case "--version":
+		fmt.Println("codex-cli 0.180.0")
+	case "mcp list --json":
+		fmt.Println("[" + row + "]")
+	case "mcp get imported --json":
+		fmt.Println(row)
+	default:
+		os.Exit(1)
+	}
+}
+`)
+	build := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", filepath.Join(bin, "codex"), source)
+	build.Env = append(os.Environ(), "GOFLAGS=", "GO111MODULE=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("构建假 Codex 失败: %v\n%s", err, out)
+	}
+	t.Setenv("PATH", bin)
 	t.Setenv("HOME", loc.Home)
 	t.Chdir(t.TempDir())
 	codexPath := filepath.Join(loc.Home, ".codex", "config.toml")

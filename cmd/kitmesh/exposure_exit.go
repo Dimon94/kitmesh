@@ -62,7 +62,7 @@ func exitPreviewBlocked(c *app.ExposureConfirm) bool {
 func exitPreviewStatusLabel(status app.ExitStatus) string {
 	switch status {
 	case app.ExitNotRun:
-		return "将要撤"
+		return "将撤回"
 	case app.ExitPreserved:
 		return "保留"
 	case app.ExitMissing:
@@ -98,7 +98,7 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 	case app.ExitEntry:
 		return "入口"
 	case app.ExitIndex:
-		return "索引"
+		return "索引行"
 	case app.ExitRule:
 		return "个人指引"
 	case app.ExitOriginal:
@@ -238,8 +238,14 @@ func exitActionButton(label, key string, destructive bool, disabled func() bool,
 
 func exitStopScopeSummary(action app.ExitAction, hosts []p.Host, items []app.ExitItem) string {
 	counts := map[p.Host]int{}
+	rows := map[p.Host]int{}
 	for _, item := range items {
-		if item.Host != "" && item.Status == app.ExitNotRun {
+		if item.Host == "" || item.Status != app.ExitNotRun {
+			continue
+		}
+		if item.Kind == app.ExitIndex {
+			rows[item.Host]++
+		} else {
 			counts[item.Host]++
 		}
 	}
@@ -261,10 +267,14 @@ func exitStopScopeSummary(action app.ExitAction, hosts []p.Host, items []app.Exi
 	for _, h := range ordered {
 		label := hostNames([]p.Host{h})
 		if n := counts[h]; n > 0 {
-			parts = append(parts, fmt.Sprintf("%s 撤 %d 项", label, n))
-		} else {
-			parts = append(parts, label+"（无待撤项）")
+			label += fmt.Sprintf(" 撤 %d 项", n)
+		} else if rows[h] == 0 {
+			label += "（无待撤项）"
 		}
+		if rows[h] > 0 {
+			label += fmt.Sprintf(" · 删除 %d 行索引", rows[h])
+		}
+		parts = append(parts, label)
 	}
 	summary := strings.Join(parts, " · ")
 	if action == app.ExitStopHost {
@@ -473,10 +483,10 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 						exitSharedReaderCallout(c)
 					}
 					exitFactRow("保留内容", "原文件、其他技能的指引、共享入口和独立副本保留。", false, false)
-					exitFactRow("下一步", "若这是最后一项，解除后统计清零，不再沿用旧用法。", false, false)
+					exitFactRow("用法统计", "解除后，新启动的会话不再按本技能的旧用法计算。之前的启动和近 30 天历史仍按当时用法计算，不会被清除。", false, false)
 				} else {
 					exitFactRow("停用后", "仍由 KitMesh 管理，保留列表条目和原文件。", false, false)
-					exitFactRow("执行顺序", "先撤回 KitMesh 创建的入口和索引，再保存停用。", false, false)
+					exitFactRow("执行顺序", "先撤回受管入口和本技能的索引行，再保存停用。", false, false)
 					exitFactRow("影响范围", exitStopScopeSummary(ex.Action, ex.Hosts, ex.Items), false, false)
 					if c.HasSharedReadable {
 						exitSharedReaderCallout(c)
@@ -536,6 +546,9 @@ func renderExitItems(items []app.ExitItem, status func(app.ExitStatus) string) {
 				ui.Text(status(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), exitItemPath(item)), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
+					if item.Status == app.ExitNotRun && item.IndexRow != "" {
+						ui.Text("保留索引表，只删本技能的行。对应入口　" + item.IndexRow).Style(muted, s.BreakAll(true)).Selectable()
+					}
 					if detail := exitItemDetail(item); detail != "" {
 						ui.Text(detail).Style(muted, s.BreakAll(true))
 					}

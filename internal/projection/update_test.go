@@ -73,3 +73,28 @@ func TestUpdateExistingS12S14(t *testing.T) {
 	f.projector.Reconcile(again, f.records)
 	absent(t, body)
 }
+
+func TestUpdateSkippedGuidance(t *testing.T) {
+	x := testkit.NewExposure(t)
+	f := newFixture(t, x.Locations, x.Helper, "codex", "pi")
+	id := f.installIndexed(map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Pi: p.Indexed}, "alpha")[0]
+	f.records = withLevel(f.records, p.Pi, p.Disabled)
+	if err := os.RemoveAll(filepath.Join(x.Locations.Home, ".pi/agent/skills/alpha")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	set := p.SelectionSet{Operation: projection.UpdateExisting}
+	for _, host := range []p.Host{p.Pi, p.Codex} {
+		set.Items = append(set.Items, p.Selection{ID: id, Host: host, Location: p.Location{Root: p.CanonicalPath(id.Source)}})
+	}
+	impact, err := f.projector.PreviewExposure(set, f.catalog(), f.records)
+	if err != nil || len(impact.Skipped) != 2 {
+		t.Fatal(err, impact)
+	}
+	if s := impact.Skipped[0]; s.Path != "" || s.Reason != "已停用。" {
+		t.Errorf("已停用项不应显示来源路径：%+v", s)
+	}
+	if s := impact.Skipped[1]; s.Path != filepath.Join(x.Locations.Home, ".codex/skills/alpha") || !strings.Contains(s.Reason, "无法核实") {
+		t.Errorf("应保留未核实的宿主入口：%+v", s)
+	}
+}

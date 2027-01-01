@@ -12,7 +12,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
-func TestCompareCopiesS12(t *testing.T) {
+func TestCompareCopiesS12S14(t *testing.T) {
 	loc := testkit.New(t)
 	app := filepath.Join(loc.ConfigDir, "com.dimon.kitmesh")
 	const repository = "Fixture/Tools"
@@ -38,7 +38,8 @@ func TestCompareCopiesS12(t *testing.T) {
 	}
 	base, other, gone := version(folder), version("other"), version("gone")
 	git("rm", "-qr", "gone")
-	testkit.Write(t, filepath.Join(repo, folder, "assets/data"), "new")
+	testkit.Write(t, filepath.Join(repo, folder, "new.txt"), "added")
+	git("add", folder)
 	git("commit", "-qam", "只更新附带文件，移除 gone")
 	tip := version(folder)
 	history := p.History{
@@ -51,7 +52,7 @@ func TestCompareCopiesS12(t *testing.T) {
 	records := p.Records{}
 	scan := p.ScanResult{Outcome: p.Complete}
 	for _, name := range []string{"old", "new", "local", "ambiguous", "gone"} {
-		dir := p.CanonicalPath(filepath.Join(app, "TakeoverSources", name))
+		dir := p.CanonicalPath(filepath.Join(app, "TakeoverSources", "batch", repository, name))
 		m := p.ManagedSkill{ID: p.SkillID{Source: p.SourceKey(dir)}, CheckoutRoot: dir, DirectorySlug: name}
 		switch name {
 		case "ambiguous":
@@ -61,7 +62,16 @@ func TestCompareCopiesS12(t *testing.T) {
 		default:
 			link := saved
 			m.Upstream = &link
-			writeSkill(string(dir), "demo", name)
+			resource := "old"
+			if name == "local" {
+				resource = "local"
+			}
+			writeSkill(string(dir), "demo", resource)
+			if name == "new" {
+				file := filepath.Join(string(dir), "new.txt")
+				testkit.Write(t, file, "added")
+				originals[file] = "added"
+			}
 		}
 		records.Managed = append(records.Managed, m)
 		scan.Entries = append(scan.Entries, p.Entry{Dir: dir, Original: true})
@@ -74,7 +84,7 @@ func TestCompareCopiesS12(t *testing.T) {
 	for _, a := range identity.CompareCopies(records.Managed, evidence, history) {
 		name := filepath.Base(string(a.Dir))
 		t.Logf("%s → %s，来源 %+v，基准 %+v，目标 %+v，%s%s", name, a.State, a.Source, a.Base, a.Tip, a.Reason, a.Recovery)
-		if a.State != want[name] || string(a.Dir) != filepath.Join(app, "TakeoverSources", name) {
+		if a.State != want[name] || string(a.Dir) != filepath.Join(app, "TakeoverSources", "batch", repository, name) {
 			t.Fatalf("预期 %s，实际 %+v", want[name], a)
 		}
 		delete(want, name)

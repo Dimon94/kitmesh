@@ -388,7 +388,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				exitBadge(badgeText, redFg, redBg, redBd)
 			})
 			hairline()
-			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 				for i, reason := range exitBlockedReasons(c) {
 					exitFactRow(fmt.Sprintf("阻断原因 %d", i+1), reason, true, false)
 				}
@@ -416,7 +416,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 			if origText == "" {
 				origText = "原目录"
 			}
-			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 				exitCallout(
 					"确认后将失去原目录记录和自动维护",
 					"原文件 "+origText+" 已找不到。本次只移除 KitMesh 记录，之后不再跟踪原路径或提示残留。",
@@ -455,7 +455,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				exitBadge(badgeText, bFg, bBg, bBd)
 			})
 			hairline()
-			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
+			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 				if ex.Action == app.ExitRelease {
 					exitFactRow("解除后", "移除该技能的管理记录、各 AI 的档位和旧链接移除授权。", false, false)
 					exitFactRow("执行顺序", "先撤回全部受管入口、该技能的索引行和独占指引，再删记录。", false, false)

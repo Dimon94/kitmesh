@@ -95,7 +95,7 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 				if c.Stale {
 					staleBanner(c)
 				}
-				ui.ScrollView().Style(s.MaxHeight(300), s.Gap(6)).Children(func() {
+				ui.ScrollView().Style(s.MaxHeight(300), s.Gap(6), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 					renderConflicts(c.Impact.Targets)
 					renderExposureDetails(c)
 					for _, skip := range c.Impact.Skipped {
@@ -321,7 +321,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 						ui.Text("同步升级本机记录格式（只提交一次）").Style(muted)
 					}
 				})
-				ui.ScrollView().Style(s.MaxHeight(320), s.Gap(8)).Children(func() {
+				ui.ScrollView().Style(s.MaxHeight(320), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
 					renderConflicts(c.Impact.Targets)
 					if multi {
 						ui.Text("系统不会替你二选一。请选定一份原件，再选择目标 AI 与档位。").Style(muted)

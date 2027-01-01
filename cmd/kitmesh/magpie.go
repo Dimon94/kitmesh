@@ -116,7 +116,7 @@ func magpieScope(a *app.App, r *app.MagpieReview, replaces bool) {
 			ui.Text("没有可接管的个人宿主").Role(ui.RoleStatus)
 		}
 	})
-	ui.ScrollView().Label("本次影响").Style(s.Grow(1), s.Gap(10), s.Padding(2, 2, 24), s.BreakAll(true)).Children(func() {
+	ui.ScrollView().Label("本次影响").Style(s.Grow(1), s.Gap(10), s.Padding(2, scrollbarGutter, 24, 2), s.BreakAll(true)).Children(func() {
 		ui.Column().Style(card, s.Padding(14), s.Gap(6)).Children(func() {
 			readable("备份位置　" + r.BackupDirectory)
 			ui.Text("先备份，再由 Magpie 停发所选入口。项目只读。可从接管结果整批撤销，恢复原分发。").Style(muted)
@@ -257,7 +257,7 @@ func magpieResults(a *app.App, b app.MagpieProgress) {
 			ui.Button(label).Key("magpie-undo").OnClick(func() { a.UndoMagpie(b.BatchID) })
 		}
 	})
-	ui.ScrollView().Label("逐项结果").Style(s.Grow(1), s.Gap(10), s.Padding(2, 2, 24), s.BreakAll(true)).Children(func() {
+	ui.ScrollView().Label("逐项结果").Style(s.Grow(1), s.Gap(10), s.Padding(2, scrollbarGutter, 24, 2), s.BreakAll(true)).Children(func() {
 		if details.HistoryFailure != "" {
 			ui.Text(details.HistoryFailure).Role(ui.RoleAlert).Style(s.TextColor(s.Palette.Danger)).Selectable()
 		}

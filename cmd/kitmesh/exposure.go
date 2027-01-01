@@ -18,6 +18,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const scrollbarGutter = 16
+
 type exposureTarget struct {
 	id        p.SkillID
 	dir       p.CanonicalPath
@@ -1023,7 +1025,7 @@ func exposureDialog(a *app.App) editExposure {
 			if c.Stale {
 				staleBanner(c)
 			}
-			body := ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6))
+			body := ui.ScrollView().Style(s.MaxHeight(340), s.Gap(6), s.Padding(0, scrollbarGutter, 0, 0))
 			if c.Reading {
 				ui.AfterFrame(func() { readingHeight = body.LayoutBounds().H })
 			} else if project && c.Err != nil && readingHeight > 0 {

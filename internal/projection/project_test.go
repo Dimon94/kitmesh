@@ -31,7 +31,7 @@ type projectFixture struct {
 func newProjectFixture(t *testing.T) projectFixture {
 	x := testkit.NewExposure(t)
 	f := projectFixture{l: x.Locations, proj: projection.New(x.Locations, x.Helper),
-		a: filepath.Join(x.Locations.Home, "work", "atlas"), b: filepath.Join(x.Locations.Home, "work", "borealis")}
+		a: filepath.Join(x.Locations.Home, "work", "atlas"), b: filepath.Join(x.Locations.Home, "work", "atlas2")}
 	for _, name := range []string{"alpha", "beta", "gamma", "delta", "foo"} {
 		testkit.Write(t, filepath.Join(f.a, ".agents", "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: A 项目的 "+name+"\n---\n正文。\n")
 	}
@@ -240,25 +240,14 @@ func TestApplyProjectPiFourLevelsLeaveProjectsAndPersonalUntouched(t *testing.T)
 		if nodeErr != nil {
 			t.Fatal(nodeErr)
 		}
-		cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval", `
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { pathToFileURL } from 'node:url';
-const [ext, a, b, outside, index, ...files] = process.argv.slice(1);
-const hooks = {};
-(await import(pathToFileURL(ext))).default({ on: (name, run) => { hooks[name] = run; } });
-for (const [scope, cwd, expected, action] of [
-  ['project-A', a, [...files.slice(3), index], 'handled'],
-  ['project-B', b, files, 'continue'],
-  ['outside', outside, files, 'continue'],
-]) test(scope, async () => {
-  const systemPromptOptions = { cwd, skills: files.map(filePath => ({ filePath })) };
-  await hooks.before_agent_start({ systemPromptOptions }, { cwd });
-  assert.equal((await hooks.input({ text: '/skill:foo' }, { cwd })).action, action);
-  assert.deepEqual(systemPromptOptions.skills.map(s => s.filePath), expected);
-});`, extPath, filepath.Join(f.a, ".agents"), f.b, f.l.Home, filepath.Join(indexDir, "SKILL.md"),
+		driver, err := filepath.Abs("testdata/pi-project-scope.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), node, driver, extPath, cfgPath, filepath.Join(f.a, ".agents"), f.b, filepath.Join(indexDir, "SKILL.md"),
 			md(f.a, "alpha"), md(f.a, "beta"), md(f.a, "foo"), md(f.a, "delta"), md(f.b, "foo"))
-		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+filepath.Dir(cfgPath))
+		cmd.Dir = f.l.Home
+		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+t.TempDir())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("Pi 钩子执行失败：%v\n%s", err, out)
 		}

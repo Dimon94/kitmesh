@@ -759,10 +759,10 @@ export default function (pi: any) {
       return path.resolve(p);
     }
   }
-
   function inside(cwd: string, root: string): boolean {
+    if (typeof cwd !== "string" || typeof root !== "string" || !cwd.trim() || !root.trim()) return false;
     const r = real(root);
-    return cwd === r || cwd.startsWith(r + path.sep);
+    return cwd === r || cwd.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
   }
 
   pi.on("before_agent_start", async (event: any, ctx: any) => {

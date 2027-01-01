@@ -238,7 +238,7 @@ repo://internal/personal/magpie.go 定义 #268 共享签名。#261 的 Selection
 
 repo://internal/projection/magpie_exit.go 的 `StageMagpie` 仅在 undoing 时核实批内身份、宿主、实际根与标记，把入口移至专属根外。repo://internal/projection/magpie_move_darwin.go、repo://internal/projection/magpie_move_linux.go 和 repo://internal/projection/magpie_move_windows.go 排他移动目录。`RestoreMagpie` 只在确证未交回且原位仍空时放回。已交回时传本批新增槽给 `WithdrawMagpie`，复用 repo://internal/projection/exit.go 的索引与规则撤回，保留外部入口。旧投影未登记时只核对实物，有登记时完整回执供 `FinishMagpieExit` 使用。普通改档不提供暂存。运行 `go test -race -count=1 -v ./internal/projection -run Magpie` 复跑 repo://internal/projection/magpie_test.go，按实际平台记录链接、权限及磁盘读回，不代表实窗验收。
 
-#273 由 repo://internal/takeover/batch.go 的 `Start` 执行确认快照，同行为的重复确认返回原批。repo://internal/takeover/journal.go 原子保存 `magpie-takeover-journal.json`，保留旧检查点、整秒时间、原名单、保全证据、组内选择和逐项失败原因。`Current` 只读进度，重开的 running 显示待继续，undoing 只允许续撤。`Details` 读取原记录计数、停用和未选、宿主排除原因及历史错误。
+#273 由 repo://internal/takeover/batch.go 的 `Start` 执行确认快照，未撤销的重复确认返回原批。撤销完成后可用相同范围开启新批。repo://internal/takeover/journal.go 原子保存 `magpie-takeover-journal.json`，保留旧检查点、整秒时间、原名单、保全证据、组内选择和逐项失败原因。`Current` 只读进度，重开的 running 显示待继续，undoing 只允许续撤。`Details` 读取原记录计数、停用和未选、宿主排除原因及历史错误。
 
 repo://internal/takeover/resume.go 的 `Resume` 依次核实保全、旧名单与保留入口，再经 Registry 提交获准增量。Projection 从已读回的登记补齐入口、索引和规则。旧 projectionInstalled 仅在实物核实后补登记，旧 failed 仅在名单、备份和专属残链匹配时续办。同名组保全本次候选并核实原目标交出后，用所选来源安装组内宿主。会话传入共享 Audit，批次落定后追加一次按原分发记录统计的摘要。运行 `go test -race -count=1 ./internal/takeover` 复跑批次编排与恢复，设置 `KITMESH_TEST_OFFICIAL_MAGPIE` 为官方可执行文件绝对路径后同命令复跑隔离官方进程的四宿主、部分失败、登记、目录归因与历史读回。
 

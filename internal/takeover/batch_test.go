@@ -499,3 +499,46 @@ func TestBatchS10IndexBeforeRule(t *testing.T) {
 	assertInstalled(t, x.Locations, named(t, last, "manual"), p.Antigravity)
 	absent(t, x.Calls)
 }
+
+func TestBatchStartSameApprovalAfterUndo(t *testing.T) {
+	x := sample(t, nil)
+	path := filepath.Join(filepath.Dir(x.Journal), "registry.json")
+	before := bytesAt(t, path)
+	approved, _ := x.preview("manual", p.Claude)
+	first, err := x.Start(approved)
+	ok(t, err)
+	d := named(t, first, "manual")
+	if first.Status != p.BatchCompleted || d.Phase != p.PhaseCompleted {
+		t.Fatalf("首批未完成：%+v", first)
+	}
+
+	// 各写者已恢复旧分发、入口和登记后，撤销方保留本批的确认摘要。
+	ok(t, os.RemoveAll(filepath.Join(x.Locations.Home, ".claude", "skills", "manual")))
+	ok(t, x.Restore(d))
+	testkit.Write(t, path, string(before))
+	var journal map[string]json.RawMessage
+	ok(t, json.Unmarshal(bytesAt(t, x.Journal), &journal))
+	for i := range first.Skills {
+		if first.Skills[i].SkillName == "manual" {
+			first.Skills[i].Phase = p.PhaseUndone
+		}
+	}
+	journal["status"] = json.RawMessage(`"undone"`)
+	journal["skills"], err = json.Marshal(first.Skills)
+	ok(t, err)
+	raw, err := json.Marshal(journal)
+	ok(t, err)
+	testkit.Write(t, x.Journal, string(raw))
+
+	engine := reopened(x)
+	second, err := engine.Start(approved)
+	ok(t, err)
+	if second.BatchID == first.BatchID || second.Status != p.BatchCompleted {
+		t.Fatalf("同一确认未开启新批：旧批 %s，返回 %s（%s）", first.BatchID, second.BatchID, second.Status)
+	}
+	d = named(t, second, "manual")
+	if d.Phase != p.PhaseCompleted || !strings.HasPrefix(d.BackupSourcePath, second.BackupDirectory+string(os.PathSeparator)) {
+		t.Fatalf("新批未独立完成保全和接管：%+v", d)
+	}
+	assertInstalled(t, x.Locations, d, p.Claude)
+}

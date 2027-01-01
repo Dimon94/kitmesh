@@ -88,7 +88,7 @@ func (t *Takeover) Current() (p.Batch, error) {
 	return j.Batch, err
 }
 
-// Start 首写前复核披露。相同确认只返回已保存批次。
+// Start 首写前复核披露。已撤销批次允许用相同范围开启新批。
 func (t *Takeover) Start(approved p.MagpieScope) (p.Batch, error) {
 	t.operation.Lock()
 	defer t.operation.Unlock()
@@ -112,7 +112,7 @@ func (t *Takeover) Start(approved p.MagpieScope) (p.Batch, error) {
 			return j.Batch, errors.New("仍有待处理的接管。请继续或撤销原批")
 		}
 	}
-	if j.Approval == key {
+	if j.Status != p.BatchUndone && j.Approval == key {
 		return j.Batch, nil
 	}
 	if _, ok := t.registry.(committingRegistry); !ok {

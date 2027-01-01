@@ -25,6 +25,7 @@ func (m Scan) ProjectUse(workspace, dir p.CanonicalPath, host p.Host) (readmodel
 func (a *App) scanForDisplay(ctx context.Context, load func() (p.Records, error)) Scan {
 	next := a.scan(ctx, load)
 	if next.Blocked == nil && ctx.Err() == nil {
+		next.EntryDiscrepancies = readmodel.EntryDiscrepancies(next.home, next.Records, next.entries)
 		next.projectUses = a.readProjectUses(next, p.SurfaceScope{}, nil)
 	}
 	return next

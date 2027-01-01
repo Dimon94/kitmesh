@@ -213,6 +213,11 @@ func TestBatch2S3TakeoverAndRoutes(t *testing.T) {
 			t.Fatalf("应只接管所选原件：%+v", a.Model().Records.Managed)
 		}
 
+		links := a.Model().ExposureReport.Outcomes[0].OldLinks
+		if len(links) != 1 || links[0].Host != p.Claude || links[0].Path != filepath.Join(l.Home, ".claude", "skills", "deploy-a") {
+			t.Fatalf("接管结果应只披露所选原件的旧入口：%+v", links)
+		}
+
 		// 2. 未归因分流到绑定来源。
 		var unattrRow p.RowID
 		for _, r := range a.Model().Catalog.Unattributed {

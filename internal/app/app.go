@@ -36,6 +36,8 @@ const (
 )
 
 type Scan struct {
+	EntryDiscrepancies map[p.SkillID][]readmodel.EntryDiscrepancy
+
 	Magpie         MagpieProgress
 	home           string
 	entries        []p.Entry

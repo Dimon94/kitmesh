@@ -8,6 +8,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
@@ -252,6 +253,14 @@ func (a *App) runIndexAction(m SkillReadModel, result IndexActionResult, work fu
 				}
 			})
 		})
+		var differences map[p.SkillID][]readmodel.EntryDiscrepancy
+		if result.WriteSucceeded {
+			current := m.Records
+			if records != nil {
+				current = *records
+			}
+			differences = readmodel.EntryDiscrepancies(m.home, current, m.entries)
+		}
 		result.Saving, result.Verifying = false, false
 		post(func() {
 			if a.inFlight != op || a.exiting {
@@ -262,6 +271,9 @@ func (a *App) runIndexAction(m SkillReadModel, result IndexActionResult, work fu
 			m.IndexActionResult, m.Loading = &result, false
 			if records != nil {
 				m.Records = *records
+			}
+			if differences != nil {
+				m.EntryDiscrepancies = differences
 			}
 			m.Inspection = inspectionWithIndexHealth(m.Inspection, result.Health)
 			a.model.Set(m)

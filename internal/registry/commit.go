@@ -23,6 +23,7 @@ type Change struct {
 	observation *personal.Observation
 	mapping     *mappingChange
 	originals   *[]personal.Registration
+	magpie      *magpieSelection
 	exposure    *exposureChange
 }
 
@@ -189,7 +190,7 @@ func (r *Registry) Commit(change Change) (personal.Records, error) {
 		return r.commitCopy(doc, support, *change.replacement)
 	}
 	if change.originals != nil {
-		changed, version, err := doc.register(*change.originals, support)
+		changed, version, err := doc.register(*change.originals, support, change.magpie)
 		if err != nil {
 			return empty, err
 		}

@@ -30,6 +30,7 @@ type exposureChange struct {
 	exit       *p.ExitScope
 	withdrawal p.Withdrawal
 	recordOnly bool
+	magpie     *magpieExit
 }
 
 // SetExposure 只改已接管技能的所选宿主槽，启用时清除 previousLevel。
@@ -72,16 +73,7 @@ func (d *document) expose(e exposureChange, home, support string) (int, error) {
 	var changed bool
 	switch {
 	case e.exit != nil:
-		m := s.byID[e.exit.ID]
-		if e.recordOnly {
-			if err := s.ownsLostAnchor(e.exit.ID, m.CheckoutRoot); err != nil {
-				return 0, err
-			}
-		}
-		changed, err = s.finishExit(*e.exit, e.withdrawal, d.Roots, home, e.recordOnly)
-		if err == nil && e.exit.Release {
-			err = d.finishExitOriginal(*e.exit, m, s.byID, support, e.recordOnly)
-		}
+		changed, err = d.applyExit(e, s, home, support)
 	case e.claims != nil:
 		changed, err = s.setClaims(e.claims, false)
 	case e.projects != nil:
@@ -288,7 +280,7 @@ func (s *installRecords) setMode(host p.Host, mode p.IndexMode) (bool, error) {
 	return true, err
 }
 
-func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value, home string, recordOnly bool) (bool, error) {
+func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []jsontext.Value, home string, recordOnly, magpie bool) (bool, error) {
 	id := scope.ID
 	if recordOnly && (!scope.Release || len(scope.Targets) != 0) {
 		return false, errors.New("仅移除记录须核实原件仍失联且无待撤目标。请重新检查。")
@@ -313,16 +305,7 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 	if !ok {
 		return false, fmt.Errorf("%s 未接管或已解除。请重新读取后再选择。", id.Source)
 	}
-	var owned []int
-	for i, raw := range s.claims {
-		var c visibilityClaim
-		if err := json.Unmarshal(raw, &c); err != nil {
-			return false, err
-		}
-		if cid, _ := c.id(); cid == id {
-			owned = append(owned, i)
-		}
-	}
+	var approvedIndexes []int
 	approved := make(map[claimSlot]bool)
 	disabled := true
 	for _, claim := range scope.Claims {
@@ -339,10 +322,17 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 			return false, fmt.Errorf("%s 在 %s 的主张已变化。请重新预览后确认。", id.Source, claim.Host)
 		}
 		approved[slot] = true
+		approvedIndexes = append(approvedIndexes, i)
 		disabled = disabled && c.Level == p.Disabled
 	}
 	if scope.Release {
-		if len(approved) != len(owned) {
+		owned := 0
+		for slot := range s.levels {
+			if slot.id == id {
+				owned++
+			}
+		}
+		if len(approved) != owned {
 			return false, fmt.Errorf("解除须包含 %s 的全部宿主主张。请重新预览后确认。", id.Source)
 		}
 		if _, err := os.Stat(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(id.RelativeDir), "SKILL.md")); errors.Is(err, os.ErrNotExist) {
@@ -354,7 +344,7 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 					return false, fmt.Errorf("%s：%s", issue.Path, issue.Detail())
 				}
 			}
-			if err := lostRelease(managed.CheckoutRoot, len(owned), disabled, len(scope.Targets), roots); err != nil {
+			if err := lostRelease(managed.CheckoutRoot, owned, disabled, len(scope.Targets), roots); err != nil {
 				return false, err
 			}
 		} else if err != nil {
@@ -373,15 +363,19 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 			return false, fmt.Errorf("%s 的撤回结果未核实。登记保持原状，请重查后重新选择。", entry.Path)
 		}
 	}
-	if !scope.Release {
+	if !scope.Release && !magpie {
 		claims := slices.Clone(scope.Claims)
 		for i := range claims {
 			claims[i].Level = p.Disabled
 		}
 		return s.setClaims(claims, true)
 	}
-	for _, i := range slices.Backward(owned) {
+	slices.Sort(approvedIndexes)
+	for _, i := range slices.Backward(approvedIndexes) {
 		s.claims = slices.Delete(s.claims, i, i+1)
+	}
+	if !scope.Release {
+		return true, nil
 	}
 	for i, raw := range s.managed {
 		var m managedSkill

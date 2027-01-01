@@ -22,9 +22,12 @@ var _ p.RegisterOriginals[Change] = RegisterOriginals
 // RegisterOriginals 接收已确认的原件。检出须已落位，Install 为 nil 时仅入库。
 func RegisterOriginals(items []p.Registration) Change { return Change{originals: &items} }
 
-func (d *document) register(items []p.Registration, support string) (bool, int, error) {
+func (d *document) register(items []p.Registration, support string, selection *magpieSelection) (bool, int, error) {
 	if len(items) == 0 {
 		return false, 0, errors.New("没有选中的原件。请选择要入库的技能。")
+	}
+	if selection != nil && items[0].Install == nil {
+		return false, 0, errors.New("未指定 Magpie 安装目标。请重新选择来源和宿主。")
 	}
 	var install *installRecords
 	var changed bool
@@ -43,7 +46,12 @@ func (d *document) register(items []p.Registration, support string) (bool, int, 
 				return false, 0, err
 			}
 		}
-		if err := install.add(*item.Install, path, item.Original, support); err != nil {
+		if selection != nil {
+			err = install.selectMagpie(*selection, item, path, support)
+		} else {
+			err = install.add(*item.Install, path, item.Original, support)
+		}
+		if err != nil {
 			return false, 0, err
 		}
 	}

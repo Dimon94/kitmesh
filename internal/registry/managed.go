@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"errors"
 	"net/url"
 	"path"
@@ -65,21 +66,25 @@ type managedSkill struct {
 		Inode       *uint64 `json:"inode"`
 		Seconds     *int64  `json:"creationSeconds"`
 		Nanoseconds *int    `json:"creationNanoseconds"`
-	} `json:"confirmedSharedLinks"`
+	} `json:"confirmedSharedLinks,omitzero"`
 	Handoff *struct {
 		Host        personal.Host `json:"host"`
 		EntryPath   string        `json:"entryPath"`
 		Distributor string        `json:"distributor"`
 		EntryID     string        `json:"entryID"`
 		StoppedAt   *time.Time    `json:"stoppedAt"`
-	} `json:"externalHandoff"`
-	Upstream *struct {
-		Repository     string `json:"repository"`
-		File           string `json:"file"`
-		Revision       string `json:"revision"`
-		Historical     *bool  `json:"historical"`
-		MatchesContent *bool  `json:"matchesContent"`
-	} `json:"githubUpstream"`
+	} `json:"externalHandoff,omitzero"`
+	Upstream *upstreamRecord `json:"githubUpstream,omitzero"`
+	Options  []magpieOption  `json:"magpieOptions,omitzero"`
+	Extra    jsontext.Value  `json:",embed"`
+}
+
+type upstreamRecord struct {
+	Repository     string `json:"repository"`
+	File           string `json:"file"`
+	Revision       string `json:"revision"`
+	Historical     *bool  `json:"historical"`
+	MatchesContent *bool  `json:"matchesContent"`
 }
 
 func (m managedSkill) record() (personal.ManagedSkill, bool) {
@@ -102,16 +107,22 @@ func (m managedSkill) record() (personal.ManagedSkill, bool) {
 		out.Handoff = &personal.Handoff{Host: h.Host, EntryPath: h.EntryPath, Distributor: h.Distributor, EntryID: h.EntryID, StoppedAt: *h.StoppedAt}
 	}
 	if u := m.Upstream; u != nil {
-		if !relative(u.Repository) || strings.Count(u.Repository, "/") != 1 || !relative(u.File) || path.Base(u.File) != "SKILL.md" ||
-			(len(u.Revision) != 40 && len(u.Revision) != 64) || u.Historical == nil || u.MatchesContent == nil {
+		if out.Upstream, ok = u.value(); !ok {
 			return out, false
 		}
-		if _, err := hex.DecodeString(u.Revision); err != nil {
-			return out, false
-		}
-		out.Upstream = &personal.Upstream{Repository: u.Repository, File: u.File, Revision: u.Revision, Historical: *u.Historical, MatchesContent: *u.MatchesContent}
 	}
 	return out, true
+}
+
+func (u *upstreamRecord) value() (*personal.Upstream, bool) {
+	if !relative(u.Repository) || strings.Count(u.Repository, "/") != 1 || !relative(u.File) || path.Base(u.File) != "SKILL.md" ||
+		(len(u.Revision) != 40 && len(u.Revision) != 64) || u.Historical == nil || u.MatchesContent == nil {
+		return nil, false
+	}
+	if _, err := hex.DecodeString(u.Revision); err != nil {
+		return nil, false
+	}
+	return &personal.Upstream{Repository: u.Repository, File: u.File, Revision: u.Revision, Historical: *u.Historical, MatchesContent: *u.MatchesContent}, true
 }
 
 func validHost(host personal.Host) bool {

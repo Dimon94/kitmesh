@@ -467,3 +467,109 @@ func TestS4HostAndIndependentOriginals(t *testing.T) {
 		t.Fatalf("独立原件未保留原位：%+v", d)
 	}
 }
+
+type restoreFault struct {
+	p.MagpieCLI
+	takeOver  func(string) error
+	setAgents func(string, []string) error
+}
+
+func (c restoreFault) TakeOver(name string) error { return c.takeOver(name) }
+func (c restoreFault) SetAgents(name string, agents []string) error {
+	return c.setAgents(name, agents)
+}
+
+func TestS11ResumeRestoreAfterRemovingLibraryRecord(t *testing.T) {
+	for _, mode := range []string{"TakeOver 失败", "SetAgents 失败", "TakeOver 后外部占位", "部分恢复后外部占位"} {
+		t.Run(mode, func(t *testing.T) {
+			const name = "restore-removed"
+			const body = "---\nname: restore-removed\ndescription: 恢复样本\n---\n正文\n"
+			injected := errors.New("官方命令中断")
+			var first string
+			takeOvers, sets := 0, 0
+			x := sample(t, func(cli takeover.MagpieCLI) p.MagpieCLI {
+				return restoreFault{
+					MagpieCLI: cli,
+					takeOver: func(name string) error {
+						takeOvers++
+						if takeOvers == 1 {
+							switch mode {
+							case "TakeOver 失败":
+								return injected
+							case "TakeOver 后外部占位":
+								ok(t, os.Rename(first, first+"-staged"))
+								testkit.Write(t, filepath.Join(first, "SKILL.md"), body)
+								return injected
+							}
+						}
+						return cli.TakeOver(name)
+					},
+					setAgents: func(name string, agents []string) error {
+						sets++
+						if sets == 1 && (mode == "SetAgents 失败" || mode == "部分恢复后外部占位") {
+							return injected
+						}
+						return cli.SetAgents(name, agents)
+					},
+				}
+			})
+			home := x.Magpie.Locations.Home
+			first = filepath.Join(home, ".claude/skills", name)
+			second := filepath.Join(home, ".codex/skills", name)
+			lib := filepath.Join(filepath.Dir(x.First), name)
+			testkit.Write(t, filepath.Join(lib, "SKILL.md"), body)
+			for _, path := range []string{first, second} {
+				rel, err := filepath.Rel(filepath.Dir(path), lib)
+				ok(t, err)
+				link(t, rel, path)
+			}
+			x.manifest(func(rows []map[string]any) []map[string]any {
+				return append(rows, map[string]any{"name": name, "agents": []string{"claude", "codex"}})
+			})
+			s, item := x.preview(name, p.Claude, p.Codex)
+			d := x.revoke(x.secure(s, item))
+			if !d.WasRemovedFromMagpie {
+				t.Fatal("样本未移除原库记录")
+			}
+			if err := x.Restore(d); !errors.Is(err, injected) {
+				t.Fatalf("未报命令中断：%v", err)
+			}
+			switch mode {
+			case "TakeOver 失败":
+				absent(t, first)
+				absent(t, lib)
+			case "TakeOver 后外部占位":
+				if string(bytesAt(t, filepath.Join(first, "SKILL.md"))) != body {
+					t.Fatal("同摘要的外部占位未保留")
+				}
+				if err := x.Restore(d); err == nil || takeOvers != 1 || sets != 0 {
+					t.Fatalf("占位没有阻断续撤：%v", err)
+				}
+				return
+			case "部分恢复后外部占位":
+				testkit.Write(t, filepath.Join(second, "SKILL.md"), body)
+				if err := x.Restore(d); err == nil || !strings.Contains(err.Error(), second) || takeOvers != 1 || sets != 1 {
+					t.Fatalf("占位没有阻断续撤：%v", err)
+				}
+				return
+			}
+			reopened := takeover.New(x.Magpie.Locations, filepath.Dir(x.Journal), x.writer, registry.New(x.Magpie.Locations), nil)
+			ok(t, reopened.Restore(d))
+			ok(t, reopened.Restore(d))
+			for _, path := range []string{first, second, lib} {
+				if string(bytesAt(t, filepath.Join(path, "SKILL.md"))) != body {
+					t.Fatalf("未核实恢复入口 %s", path)
+				}
+			}
+			list, err := x.CLIAdapter.Library()
+			ok(t, err)
+			wantTakeOvers, wantSets := 1, 2
+			if mode == "TakeOver 失败" {
+				wantTakeOvers, wantSets = 2, 1
+			}
+			if !strings.Contains(list, name+" → claude, codex") || takeOvers != wantTakeOvers || sets != wantSets {
+				t.Fatalf("续撤命令或名单不符：take-over=%d agents=%d\n%s", takeOvers, sets, list)
+			}
+		})
+	}
+}

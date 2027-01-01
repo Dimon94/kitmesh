@@ -115,22 +115,30 @@ func copyVerified(src, dst, digest string) error {
 		}
 		return checkTree(dst, digest)
 	}
-	parent := filepath.Dir(dst)
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(parent, ".magpie-copy-")
+	stage, err := stageCopy(src, dst, digest)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
+	return publishCopy(stage, dst)
+}
+
+func stageCopy(src, dst, digest string) (string, error) {
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(parent, ".magpie-copy-")
+	if err != nil {
+		return "", err
+	}
 	if err := os.CopyFS(stage, os.DirFS(src)); err != nil {
-		return err
+		return "", errors.Join(err, os.RemoveAll(stage))
 	}
 	if err := checkTree(stage, digest); err != nil {
-		return err
+		return "", errors.Join(err, os.RemoveAll(stage))
 	}
-	return publishCopy(stage, dst)
+	return stage, nil
 }
 
 // Secure 先验证预览摘要，再按原分发名保全。调用方保存返回的 originalSecured。

@@ -303,8 +303,12 @@ func skillUsage(dir string) (string, p.ExposureLevel) {
 	if err != nil {
 		return name, p.Indexed
 	}
+	lines := strings.Split(string(data), "\n")
+	if strings.TrimSpace(lines[0]) != "---" {
+		return name, p.Indexed
+	}
 	indent := -1
-	for _, line := range strings.Split(string(data), "\n")[1:] {
+	for _, line := range lines[1:] {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "---" || trimmed == "..." {
 			break

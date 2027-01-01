@@ -52,7 +52,10 @@ func (c MagpieCLI) run(args ...string) (string, error) {
 	if path == "" {
 		path, _ = exec.LookPath("magpie")
 		if path == "" && runtime.GOOS == "darwin" {
-			path = "/Applications/Magpie.app/Contents/MacOS/magpie"
+			const app = "/Applications/Magpie.app/Contents/MacOS/magpie"
+			if info, err := os.Stat(app); err == nil && info.Mode().IsRegular() {
+				path = app
+			}
 		}
 	}
 	if path == "" {

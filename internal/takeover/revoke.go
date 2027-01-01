@@ -267,6 +267,11 @@ func (t *Takeover) Revoke(item p.MagpieItem, checkpoint func(p.Distribution) err
 			return d, errors.Join(err, fmt.Errorf("%s：无法判定停发后的名单", d.SkillName))
 		}
 		lib = after
+		if found {
+			row = got
+		} else {
+			row = magpieSkill{Name: string(d.SkillName), Agents: d.RemainingAgents}
+		}
 	}
 	if d.Phase != p.PhaseLegacyRevoked {
 		d.Phase = p.PhaseLegacyRevoked
@@ -430,38 +435,52 @@ func (t *Takeover) Restore(d p.Distribution) error {
 	if exists && !row.OffHere && sameAgents(row.Agents, d.OriginalAgents) {
 		return t.verifyRestored(d, row)
 	}
-	if exists && (row.OffHere || !sameAgents(row.Agents, d.RemainingAgents)) {
-		return fmt.Errorf("%s：当前名单已变，无法安全恢复原分发", d.SkillName)
-	}
-	if !d.WasRemovedFromMagpie {
+	var partialOriginal p.CanonicalPath
+	switch {
+	case !d.WasRemovedFromMagpie:
 		if !exists {
 			return fmt.Errorf("%s：找不到保留的原分发记录", d.SkillName)
+		}
+		if row.OffHere || !sameAgents(row.Agents, d.RemainingAgents) {
+			return fmt.Errorf("%s：当前名单已变，无法安全恢复原分发", d.SkillName)
 		}
 		if err := checkTree(string(d.OriginalSourcePath), d.OriginalContentSHA256); err != nil {
 			return err
 		}
+	case exists:
+		if row.OffHere || len(row.Agents) == 0 {
+			return fmt.Errorf("%s：库中名单无法核实为部分恢复", d.SkillName)
+		}
+		remaining := slices.Clone(d.OriginalAgents)
+		for _, agent := range row.Agents {
+			i := slices.Index(remaining, agent)
+			if i < 0 {
+				return fmt.Errorf("%s：库中名单包含原名单之外的工具 %s", d.SkillName, agent)
+			}
+			remaining = slices.Delete(remaining, i, i+1)
+		}
+		slot := canonical(filepath.Dir(t.librarySlot(row.Name)))
+		original := filepath.Join(slot, row.Name)
+		if err := checkTree(original, d.OriginalContentSHA256); err != nil {
+			return err
+		}
+		partialOriginal = p.CanonicalPath(original)
 	}
 	for _, host := range d.RevokedHosts {
 		for _, path := range t.hostPaths(host, string(d.SkillName)) {
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("%s：原入口已有文件或无法读取，已保留现场", path)
+			if partialOriginal != "" {
+				exists, owned := t.ownedPlacement(row, path, partialOriginal)
+				if !exists || owned {
+					continue
+				}
+			} else if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
 			}
+			return fmt.Errorf("%s：原入口已有文件或无法读取，已保留现场", path)
 		}
 	}
 	if !exists {
-		slot := t.librarySlot(string(d.SkillName))
-		if _, err := os.Lstat(slot); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s：原库位已被占用，已保留现场", slot)
-		}
-		host := d.RevokedHosts[0]
-		path := t.hostPaths(host, string(d.SkillName))[0]
-		if err := t.createRestoreParent(filepath.Dir(path)); err != nil {
-			return err
-		}
-		if err := copyVerified(d.BackupSourcePath, path, d.OriginalContentSHA256); err != nil {
-			return err
-		}
-		if err := t.cli.TakeOver(string(d.SkillName)); err != nil {
+		if err := t.restoreRemoved(d); err != nil {
 			return err
 		}
 	}
@@ -480,6 +499,56 @@ func (t *Takeover) Restore(d p.Distribution) error {
 		return errors.Join(commandErr, fmt.Errorf("%s：恢复后保留入口已变化", d.SkillName))
 	}
 	return errors.Join(commandErr, t.verifyRestored(d, row))
+}
+
+// restoreRemoved 只清理由本轮新建且仍与备份及原目录身份相符的暂存。
+func (t *Takeover) restoreRemoved(d p.Distribution) error {
+	name := string(d.SkillName)
+	slot := t.librarySlot(name)
+	if _, err := os.Lstat(slot); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s：原库位已被占用，已保留现场", slot)
+	}
+	path := t.hostPaths(d.RevokedHosts[0], name)[0]
+	if err := t.createRestoreParent(filepath.Dir(path)); err != nil {
+		return err
+	}
+	stage, err := stageCopy(d.BackupSourcePath, path, d.OriginalContentSHA256)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	dir, err := os.Open(stage)
+	if err != nil {
+		return err
+	}
+	identity, err := dir.Stat()
+	dir.Close()
+	if err != nil {
+		return err
+	}
+	if err := publishCopy(stage, path); err != nil {
+		return err
+	}
+	commandErr := t.cli.TakeOver(name)
+	if commandErr == nil {
+		return nil
+	}
+	lib, err := t.library()
+	if err != nil {
+		return errors.Join(commandErr, err)
+	}
+	if _, exists := lib.skill(d.SkillName); exists {
+		return commandErr
+	}
+	current, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return commandErr
+	}
+	if err != nil || !os.SameFile(identity, current) || t.exclusiveParent(path) != nil ||
+		checkTree(path, d.OriginalContentSHA256) != nil {
+		return errors.Join(commandErr, fmt.Errorf("%s：无法核实为本轮恢复暂存，已保留现场", path))
+	}
+	return errors.Join(commandErr, os.RemoveAll(path))
 }
 
 func (t *Takeover) createRestoreParent(dir string) error {

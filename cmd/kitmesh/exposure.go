@@ -10,6 +10,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
@@ -706,6 +707,13 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure, perHos
 	if !project && slices.ContainsFunc(rows, func(r member) bool { return r.original == nil }) {
 		rows = nil
 	}
+	directTokens := -1
+	if !project && len(rows) > 0 {
+		directTokens = 0
+		for _, r := range rows {
+			directTokens += loadreport.StartupTokens(r.Name, r.Description)
+		}
+	}
 	for _, l := range []p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly, p.Disabled} {
 		var items []p.Selection
 		var limit string
@@ -736,6 +744,9 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure, perHos
 			}
 		}
 		choice := levelChoice{title: levelNames[l], summary: levelUsage[l].summary, example: levelUsage[l].example}
+		if directTokens >= 0 {
+			choice.occupancy = loadOccupancy(l, directTokens)
+		}
 		if !supported {
 			choice.reason = limit
 		}

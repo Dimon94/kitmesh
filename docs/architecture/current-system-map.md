@@ -47,7 +47,7 @@ repo://cmd/kitmesh/filters.go 在技能页顶栏提供来源、宿主和状态�
 
 repo://internal/app/install.go 与检查共用运行槽。Host Profile 决定当前可选宿主并说明已检测但不可安装的原因和位置，Projection 披露目标、缺项与冲突。确认只消费当前选择一次，缺项或阻塞变化时须重新预览。远端保留完整仓库后按实际根重新核对原件与影响。Registry 一次提交本批原件、必要的旧版升级和首装主张。仅入库不写宿主和偏好。登记成功后才由 Projection 安装并逐项核实，补齐须重新确认原目标和缺项，提交后新增缺项逐项报告。repo://cmd/kitmesh/install.go 展示磁盘结果，不能据此认定新会话已经调用。
 
-主窗口从「帮助」打开操作记录。repo://internal/app/activity.go 按需读取历史，关闭后保留浏览状态。定位交 repo://internal/readmodel/locate.go 核对当前身份和实际检出，同一检出的多行展示只算一个位置。repo://internal/app/recovery.go 负责受限登记的独立确认和旧文件的本轮披露。Registry 撤销写入依据后，维护入口禁用卸载并提示重新读取。登记受限时隐藏技能列表和卸载入口，禁用来源映射，操作记录只读。交互与验证见 repo://internal/AGENTS.md 的「主窗口的历史与恢复」。
+主窗口从「帮助」打开操作记录与少加载报表。repo://cmd/kitmesh/load_report.go 消费 `Model().Load`，仅在有可计算数据且无历史错误时于主窗口顶部展示入口行，无数据、Antigravity 过期或历史异常时隐藏不占位；报表弹窗展示 30 天少加载约数、整数百分比、30 根本地日历双类柱、逐宿主启动计数与当前每次对照（Antigravity 标明次数未知且不计入合计，历史错误时撤下旧合计），关闭或 `Esc` 返回原列表并保留搜索、筛选与展开层级；个人受管技能的档位菜单复用 `loadreport.StartupTokens` 展示各档启动占用估算，视图不扫描文件、不写历史、不联网。repo://internal/app/activity.go 按需读取历史，关闭后保留浏览状态。定位交 repo://internal/readmodel/locate.go 核对当前身份和实际检出，同一检出的多行展示只算一个位置。repo://internal/app/recovery.go 负责受限登记的独立确认和旧文件的本轮披露。Registry 撤销写入依据后，维护入口禁用卸载并提示重新读取。登记受限时隐藏技能列表和卸载入口，禁用来源映射，操作记录只读。交互与验证见 repo://internal/AGENTS.md 的「主窗口的历史与恢复」。
 
 repo://internal/audit 独占 Go 桌面操作记录。同一个 Audit 实例串行追加检查终态与来源映射、读取和清空登记旁的 `audit-history.json`。历史只呈现当时的对象和结果，不参与当前状态、资格或恢复裁决。历史不可用不改变已完成的业务结果。入口和验证见 repo://internal/AGENTS.md 的「操作记录」。
 

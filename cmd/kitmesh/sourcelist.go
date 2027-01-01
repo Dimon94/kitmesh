@@ -722,8 +722,8 @@ func welcome(a *app.App) {
 }
 
 type levelChoice struct {
-	title, summary, example, reason string
-	run                             func()
+	title, summary, example, reason, occupancy string
+	run                                        func()
 }
 
 func levelButton(v listRow) {
@@ -782,6 +782,9 @@ func levelButton(v listRow) {
 					ui.Text(choice.title).Style(s.TextColor(tone(s.Palette.Text, s.Hex("#ebebeb"))), s.FontWeight(s.Medium), s.Height(16))
 					ui.Text(choice.summary).Style(muted, s.FixedLineHeight(15), s.TextColor(tone(s.Palette.TextMuted, s.Hex("#bdbdbf"))), s.LetterSpacing(0.1))
 				})
+				if choice.occupancy != "" {
+					ui.Text(choice.occupancy).Style(muted, s.FontSize(11), s.AlignSelf(s.Start), s.Margin(2, 0, 0), s.NoShrink(true))
+				}
 			})
 		}
 		ui.Box().Style(s.Height(1.5))

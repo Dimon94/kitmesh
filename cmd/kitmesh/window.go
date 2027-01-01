@@ -91,11 +91,12 @@ func hostNames(hosts []p.Host) string {
 
 func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 	setTheme()
-	settings, mapping := ui.NewSignal(false), ui.NewSignal(false)
+	settings, mapping := state.settings, ui.NewSignal(false)
+	state.trackModal(mapping)
 	menuItem := func(title, key string, run func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: title, Accelerator: key, Click: func(*mygo.MenuItem, *mygo.Window) {
 			m := a.Model()
-			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() {
+			if state.tab.Peek() == 0 && !m.Loading && m.Reader == nil && m.Preview == nil && m.Activity == nil && !m.ConfirmReset && !settings.Peek() && !mapping.Peek() && !state.loadReport.Peek() {
 				run()
 			}
 		}}
@@ -128,7 +129,10 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 			}),
 		}},
 		{Role: mygo.RoleWindowMenu},
-		{Label: "帮助", Submenu: []*mygo.MenuItem{menuItem("操作记录…", "", a.OpenHistory)}},
+		{Label: "帮助", Submenu: []*mygo.MenuItem{
+			{Label: "少加载了多少", Click: func(*mygo.MenuItem, *mygo.Window) { openLoadReport(a, state) }},
+			menuItem("操作记录…", "", a.OpenHistory),
+		}},
 	}))
 	mappingPanel(a, mapping, "来源映射", 560, func(finish func(error)) { mappingRecords(a, ui.Untrack(a.Model), finish) })
 	windowContent(a, loc, state, settings)
@@ -144,7 +148,9 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 	})
 
 	edit := exposureDialog(a)
+	edit.window = state
 	edit.batch = state.batch
+	state.trackModal(edit.dialogOpen)
 	initialResult := ui.Untrack(a.Model).Exposure
 	ctx := ui.Current()
 	first := waiting(func() bool { m := a.Model(); return m.Loading && !m.Loaded })
@@ -169,6 +175,7 @@ func windowContent(a *app.App, loc p.Locations, state *windowState, settings *ui
 		}
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		loadReportDialog(a, state.loadReport)
 		ui.Show(func() bool { return a.Model().Activity != nil || settings.Get() || a.Model().Preview != nil }, func() {
 			ui.Column().Style(transition(uimotion.Detail), s.Height(s.Fill), s.Padding(52, 24, 0), s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return a.Model().Activity != nil }, func() { historyView(a) }, func() {
@@ -260,23 +267,47 @@ type windowScope struct {
 }
 
 type windowState struct {
-	ctrl     *panel.Controller
-	home     string
-	tab      *ui.Signal[int]
-	scope    *ui.Signal[windowScope]
-	query    *ui.Signal[string]
-	filter   *ui.Signal[int]
-	skills   skillFilters
-	expanded map[string]*ui.Signal[bool]
-	avatars  *avatarStore
-	batch    *batchState
+	ctrl       *panel.Controller
+	home       string
+	tab        *ui.Signal[int]
+	scope      *ui.Signal[windowScope]
+	query      *ui.Signal[string]
+	filter     *ui.Signal[int]
+	skills     skillFilters
+	expanded   map[string]*ui.Signal[bool]
+	avatars    *avatarStore
+	batch      *batchState
+	settings   *ui.Signal[bool]
+	loadReport *ui.Signal[bool]
+	modals     *ui.Signal[int]
 }
 
 func newWindowState(a *app.App) *windowState {
 	m := ui.Untrack(a.Model)
-	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState()}
+	state := &windowState{ctrl: panel.NewController(), tab: ui.NewSignal(0), scope: ui.NewSignal(windowScope{Kind: m.Scope}), query: ui.NewSignal(m.Query), filter: ui.NewSignal(0), expanded: map[string]*ui.Signal[bool]{}, batch: newBatchState(), settings: ui.NewSignal(false), loadReport: ui.NewSignal(false), modals: ui.NewSignal(0)}
 	state.skills = skillFilters{ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")}
 	return state
+}
+
+func (state *windowState) trackModal(open *ui.Signal[bool]) {
+	if state == nil || state.modals == nil || open == nil {
+		return
+	}
+	counted := false
+	update := func(on bool) {
+		if on == counted {
+			return
+		}
+		counted = on
+		if on {
+			state.modals.Set(state.modals.Peek() + 1)
+		} else {
+			state.modals.Set(max(0, state.modals.Peek()-1))
+		}
+	}
+	update(open.Peek())
+	ui.Watch(open.Get, func(on, _ bool) { update(on) })
+	ui.OnCleanup(func() { update(false) })
 }
 
 func (state *windowState) current(m app.SkillReadModel) windowScope {
@@ -399,6 +430,7 @@ func library(a *app.App, state *windowState, edit editExposure) {
 
 	updateToolbar(a, state)
 	checkStatus(a)
+	loadReportEntry(a, state)
 	ui.ScrollView().Label(func() string { return trayStatus(a.Model()) }).Style(transition(uimotion.Segment), s.Grow(1), s.Gap(8), s.Padding(2, 14, 60)).Children(func() {
 		updatePanel(a)
 		maintenance(a)

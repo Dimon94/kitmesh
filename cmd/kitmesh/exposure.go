@@ -10,6 +10,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
+	"github.com/Dimon94/kitmesh/internal/loadreport"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/uimotion"
@@ -253,14 +254,16 @@ func exposureTargets(m app.SkillReadModel, impact p.Impact) []exposureTarget {
 
 type editExposure = *exposureUI
 type exposureUI struct {
-	a        *app.App
-	batch    *batchState
-	open     func(string, []p.Selection)
-	openExit func(string, p.SkillID, app.ExitAction, p.Host)
-	confirm  func(*app.ExposureConfirm) error
-	busy     map[string]*ui.Signal[bool]
-	outcomes *ui.Signal[[]targetOutcome]
-	release  *ui.Signal[releaseNotice]
+	a          *app.App
+	window     *windowState
+	batch      *batchState
+	dialogOpen *ui.Signal[bool]
+	open       func(string, []p.Selection)
+	openExit   func(string, p.SkillID, app.ExitAction, p.Host)
+	confirm    func(*app.ExposureConfirm) error
+	busy       map[string]*ui.Signal[bool]
+	outcomes   *ui.Signal[[]targetOutcome]
+	release    *ui.Signal[releaseNotice]
 }
 
 func (e *exposureUI) disabled(rows []member) bool {
@@ -706,6 +709,13 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure, perHos
 	if !project && slices.ContainsFunc(rows, func(r member) bool { return r.original == nil }) {
 		rows = nil
 	}
+	directTokens := -1
+	if !project && len(rows) > 0 {
+		directTokens = 0
+		for _, r := range rows {
+			directTokens += loadreport.StartupTokens(r.Name, r.Description)
+		}
+	}
 	for _, l := range []p.ExposureLevel{p.Direct, p.Indexed, p.ManualOnly, p.Disabled} {
 		var items []p.Selection
 		var limit string
@@ -736,6 +746,9 @@ func levels(key string, rows []member, hosts []p.Host, edit editExposure, perHos
 			}
 		}
 		choice := levelChoice{title: levelNames[l], summary: levelUsage[l].summary, example: levelUsage[l].example}
+		if directTokens >= 0 {
+			choice.occupancy = loadOccupancy(l, directTokens)
+		}
 		if !supported {
 			choice.reason = limit
 		}
@@ -767,6 +780,9 @@ func hostRows(a *app.App, r member, indent float32, hosts []p.Host, edit editExp
 				name := hostNames([]p.Host{h})
 				key := string(r.RowID) + "/" + string(h)
 				row := listRow{title: r.Name + " · " + name, key: key}
+				if edit != nil {
+					row.window = edit.window
+				}
 				if r.Workspace != "" {
 					support := projectSupport(r.Workspace, h)
 					present := slices.Contains(r.Hosts, h)
@@ -803,7 +819,7 @@ func savingStatus(c *app.ExposureConfirm) {
 
 func exposureDialog(a *app.App) editExposure {
 	open := ui.NewSignal(false)
-	e := &exposureUI{a: a, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
+	e := &exposureUI{a: a, dialogOpen: open, release: ui.NewSignal(releaseNotice{}), busy: map[string]*ui.Signal[bool]{}, outcomes: ui.NewSignalFunc([]targetOutcome(nil), slices.Equal)}
 	ctx := ui.Current()
 	timers := map[string]*uimotion.Waiter{}
 	finishes := map[string]func(){}

@@ -34,6 +34,7 @@ type agentButton struct {
 
 type listRow struct {
 	live                             func() *listRow
+	window                           *windowState
 	edit                             editExposure
 	rows                             []member
 	key, title, detail, badge, level string
@@ -570,7 +571,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 			}
 			single := len(g.all) == 1 && !g.local && !g.project
 			first, _ := utf8.DecodeRuneInString(g.title)
-			header := listRow{key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all))}
+			header := listRow{window: window, key: g.key, title: g.title, badge: strings.ToUpper(string(first)), detail: fmt.Sprintf("%d 个技能", len(g.all))}
 
 			if window.skills.count() > 0 && len(g.visible) < len(g.all) {
 				header.detail = fmt.Sprintf("%d 个匹配技能", len(g.visible))
@@ -639,7 +640,7 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 						return
 					}
 					hairline()
-					v := listRow{key: string(r.RowID), title: r.Name, detail: r.Description, skillRow: true}
+					v := listRow{window: window, key: string(r.RowID), title: r.Name, detail: r.Description, skillRow: true}
 					v.actions(a, r, edit)
 					v.bindControls([]member{r}, c.hosts, edit, false)
 					v.unmanagedAction(a, r, g.local)
@@ -701,6 +702,7 @@ func (v *listRow) actions(a *app.App, r member, edit editExposure) {
 	}
 	for _, copy := range r.BindableCopies {
 		open := ui.NewSignal(false)
+		v.window.trackModal(open)
 		label := "设置来源绑定…"
 		if len(r.BindableCopies) > 1 {
 			label += " " + copy.AsFound
@@ -722,12 +724,13 @@ func welcome(a *app.App) {
 }
 
 type levelChoice struct {
-	title, summary, example, reason string
-	run                             func()
+	title, summary, example, reason, occupancy string
+	run                                        func()
 }
 
 func levelButton(v listRow) {
 	guide := ui.NewSignal(false)
+	v.window.trackModal(guide)
 	open := ui.NewSignal(false)
 	current := func() *listRow {
 		if v.live != nil {
@@ -782,6 +785,9 @@ func levelButton(v listRow) {
 					ui.Text(choice.title).Style(s.TextColor(tone(s.Palette.Text, s.Hex("#ebebeb"))), s.FontWeight(s.Medium), s.Height(16))
 					ui.Text(choice.summary).Style(muted, s.FixedLineHeight(15), s.TextColor(tone(s.Palette.TextMuted, s.Hex("#bdbdbf"))), s.LetterSpacing(0.1))
 				})
+				if choice.occupancy != "" {
+					ui.Text(choice.occupancy).Style(muted, s.FontSize(11), s.AlignSelf(s.Start), s.Margin(2, 0, 0), s.NoShrink(true))
+				}
 			})
 		}
 		ui.Box().Style(s.Height(1.5))

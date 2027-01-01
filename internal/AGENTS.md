@@ -210,13 +210,13 @@ repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSel
 
 运行 `go test -v ./internal/personal ./internal/testkit -run Update`。repo://internal/personal/update_test.go 核对签名和零值。repo://internal/testkit/update_test.go 从 `NewUpdate(t)` 装载双根、别名、接管登记、两版目录与旧历史，经 Projection 写出两种索引并运行 `./search probe`。`NewTransport(x.Remote).Pause(root)` 在本地取回前暂停。`NewWriteGate().Pause(path)` 与同一实例的 `BeforeWrite(ctx, path)` 配对，收到开始信号后放行或取消。
 
-- repo://cmd/kitmesh/sourcelist.go 与 repo://cmd/kitmesh/update.go 共用筛选结果。repo://internal/readmodel/update.go 按可见行的实际目录判定筛选外根，同源聚合不替其他检出作证。列表只传可见行身份，repo://internal/app/update.go 的 `ReviewListUpdates` 从当前候选或勾选构造范围。重扫后只保留所见身份与绑定仍一致的选择。
+- repo://cmd/kitmesh/sourcelist.go 与 repo://cmd/kitmesh/update.go 共用筛选结果；工具栏提供独立的「全选 / 取消全选」（`App.ToggleSelectAllUpdates` / `SkillReadModel.AllUpdatesSelected`）与按数量更新，同源多根勾选行支持独立展开披露并按原页点击直达 `UpdateCheckout`。repo://internal/readmodel/update.go 按可见行的实际目录判定筛选外根，同源聚合不替其他检出作证。列表只传可见行身份，repo://internal/app/update.go 的 `ReviewListUpdates` 从当前候选或勾选构造范围。重扫后只保留所见身份与绑定仍一致的选择。
 - repo://internal/updaterun/ 负责逐项核对与执行。单项已披露计划与新核对一致才能直接执行。取消销毁确认，退出丢弃迟到回调。App 在执行返回后完整重扫一次，包括全部失败。部分失败先重新检查，再单独核对与确认。repo://internal/app/activity.go 从真实历史定位，不用旧计划执行。
 - 下表列出 #260 的定向入口。用临时 HOME 和本地 Git，按场景核对实物。无窗结果不能代替正式窗口验收。
 
 | 场景 | 入口与读回 | 定向命令 |
 | --- | --- | --- |
-| S1–S3、S15 | 搜索、选择、替换身份、取消与互斥 | `go test -v ./internal/app -run 'TestUpdates(Selection|Retain|Changed)'` |
+| S1–S4、S15 | 搜索、独立全选、阻塞恢复、空/混合范围取消、直达披露与互斥 | `go test -v ./internal/readmodel -run TestHiddenUpdates && go test -v ./internal/app -run 'TestUpdates(S1|S2|S3|S4|Selection|Retain|Changed)' && go test -v ./cmd/kitmesh -run TestUpdateSelection` |
 | S4–S7 | 快进、引用、锁、工作树与逐项结果 | `go test -v ./internal/git ./internal/updaterun -run 'TestFastForward|TestS[15]'` |
 | S8–S11 | 两版完整目录、锚点与失败后原件 | `go test -v ./internal/git ./internal/registry ./internal/updaterun -run 'TestStageCopy|TestReplaceCopy|TestS2S9|TestS11'` |
 | S12、S14 | 刷新入口与索引，运行索引搜索 | `go test -v ./internal/updaterun ./internal/projection -run 'TestS12MixedRefresh|TestS5S12S14'` |

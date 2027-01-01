@@ -76,9 +76,49 @@ func (m SkillReadModel) HiddenUpdates(s p.UpdateSelection) p.UpdateSelection {
 	return readmodel.HiddenUpdates(m.Catalog, s, visible, m.Query != "")
 }
 
+func (m SkillReadModel) AllUpdatesSelected() bool {
+	all := m.AllUpdates()
+	if len(all.Roots)+len(all.Originals) == 0 {
+		return false
+	}
+	for _, root := range all.Roots {
+		if !slices.Contains(m.SelectedUpdates.Roots, root) {
+			return false
+		}
+	}
+	for _, dir := range all.Originals {
+		if !slices.Contains(m.SelectedUpdates.Originals, dir) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) ToggleSelectAllUpdates() {
+	m := a.model.Peek()
+	if a.exiting || a.inFlight != nil || m.Loading || len(m.PendingExposure) > 0 || m.CheckBlocked != "" {
+		return
+	}
+	all := m.AllUpdates()
+	if len(all.Roots)+len(all.Originals) == 0 {
+		if len(m.SelectedUpdates.Roots)+len(m.SelectedUpdates.Originals) == 0 {
+			return
+		}
+		m.SelectedUpdates = p.UpdateSelection{}
+		a.model.Set(m)
+		return
+	}
+	if m.AllUpdatesSelected() {
+		m.SelectedUpdates = p.UpdateSelection{}
+	} else {
+		m.SelectedUpdates = p.UpdateSelection{Roots: slices.Clone(all.Roots), Originals: slices.Clone(all.Originals)}
+	}
+	a.model.Set(m)
+}
+
 func (a *App) ToggleUpdate(path p.CanonicalPath) {
 	m := a.model.Peek()
-	if a.exiting || a.inFlight != nil || m.Loading {
+	if a.exiting || a.inFlight != nil || m.Loading || len(m.PendingExposure) > 0 || m.CheckBlocked != "" {
 		return
 	}
 	toggle := func(paths []p.CanonicalPath) []p.CanonicalPath {

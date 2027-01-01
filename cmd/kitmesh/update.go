@@ -93,7 +93,13 @@ func updateToolbar(a *app.App, state *windowState) {
 				hidden := readmodel.HiddenUpdates(m.Catalog, all, visible, m.Query != "")
 				selected := m.SelectedUpdates
 				n := len(selected.Roots) + len(selected.Originals)
-				pill("全部更新", false).Key("update-all").Disabled(updateBlocked(m) || len(all.Roots)+len(all.Originals) == 0).OnClick(func() { a.ReviewListUpdates(visible, true) })
+				total := len(all.Roots) + len(all.Originals)
+				pill("全部更新", false).Key("update-all").Disabled(updateBlocked(m) || total == 0).OnClick(func() { a.ReviewListUpdates(visible, true) })
+				selectLabel := "全选"
+				if m.AllUpdatesSelected() {
+					selectLabel = "取消全选"
+				}
+				pill(selectLabel, false).Key("toggle-select-all").Disabled(updateBlocked(m) || total == 0).OnClick(a.ToggleSelectAllUpdates)
 				label := fmt.Sprintf("%d 个仓库 · %d 份副本可更新", len(all.Roots), len(all.Originals))
 				if m.Updates.Busy() {
 					label += "　处理中仍可搜索和阅读"

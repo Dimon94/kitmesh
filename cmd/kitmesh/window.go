@@ -129,7 +129,12 @@ func mainWindow(a *app.App, loc p.Locations, state *windowState) {
 		}},
 		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{
-			menuItem("少加载了多少", "", func() { state.loadReport.Set(true) }),
+			menuItem("少加载了多少", "", func() {
+				m := a.Model()
+				if m.Inspection == nil && m.ExposurePreview == nil && m.IndexActionPreview == nil && (state.batch == nil || !state.batch.active.Peek()) {
+					state.loadReport.Set(true)
+				}
+			}),
 			menuItem("操作记录…", "", a.OpenHistory),
 		}},
 	}))

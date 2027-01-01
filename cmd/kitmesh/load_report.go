@@ -70,7 +70,22 @@ func loadReportDialog(a *app.App, open *ui.Signal[bool]) {
 			ui.Text("少加载了多少").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1))
 			pill("关闭", false).Key("load-report-close").Label("关闭").OnClick(func() { open.Set(false) })
 		})
-		ui.DynamicOn(func() *app.LoadView { return a.Model().Load }, func(lv *app.LoadView) {
+		type loadDialogState struct {
+			blocked bool
+			load    *app.LoadView
+		}
+		ui.DynamicOn(func() loadDialogState {
+			m := a.Model()
+			return loadDialogState{blocked: m.Blocked != nil, load: m.Load}
+		}, func(st loadDialogState) {
+			if st.blocked {
+				ui.Column().Key("load-report-empty").Style(s.Gap(6)).Children(func() {
+					ui.Text("登记当前受限，暂不显示少加载统计。").Role(ui.RoleAlert).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+					ui.Text("原历史文件未被改写。恢复登记并重新扫描后再查看。").Style(muted)
+				})
+				return
+			}
+			lv := st.load
 			if lv != nil && lv.Err != nil {
 				ui.Column().Key("load-report-empty").Style(s.Gap(8), s.BreakAll(true)).Children(func() {
 					ui.Text("用法历史读取失败，当前不显示历史合计。").Role(ui.RoleAlert).Style(s.FontSize(13), s.TextColor(s.Palette.Danger))

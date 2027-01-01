@@ -190,12 +190,13 @@ func TestLoadReportS23EntryMenuOccupancyAndReturn(t *testing.T) {
 		t.Fatalf("缺少顶部入口：%v", v.Texts())
 	}
 
-	// 设置搜索与展开层级，并核对档位菜单各档占用估算
+	// 设置搜索、非默认筛选与展开层级，并核对档位菜单各档占用估算
 	state.query.Set("alph")
+	state.skills.status.Set(string(p.Indexed))
 	v.Frame()
 	clickAll(t, v, "展开 alpha")
-	if !v.HasText("Claude Code") || a.Model().Query != "alph" {
-		t.Fatalf("搜索与展开未生效：%q %v", a.Model().Query, v.Texts())
+	if !v.HasText("Claude Code") || a.Model().Query != "alph" || state.skills.status.Peek() != string(p.Indexed) || !v.HasText("筛选 1") {
+		t.Fatalf("搜索、筛选或展开未生效：%q %q %v", a.Model().Query, state.skills.status.Peek(), v.Texts())
 	}
 
 	clickAll(t, v, "alpha 档位 按需搜索")
@@ -228,20 +229,30 @@ func TestLoadReportS23EntryMenuOccupancyAndReturn(t *testing.T) {
 		if got := countDailyBars(v); got != 30 {
 			t.Fatalf("日柱数量错误：got=%d want=30", got)
 		}
+		dayStr := base.Add(time.Minute).In(time.Local).Format("2006-01-02")
+		savedBar, okS := v.AccessNamed(dayStr + " 少加载柱 5800")
+		actualBar, okA := v.AccessNamed(dayStr + " 实际加载柱 1700")
+		if !okS || !okA || savedBar.Bounds.H <= 0 || actualBar.Bounds.H <= 0 {
+			t.Fatalf("缺少少加载柱或实际加载柱：saved=%v(%+v) actual=%v(%+v)", okS, savedBar.Bounds, okA, actualBar.Bounds)
+		}
+		ratio := savedBar.Bounds.H / actualBar.Bounds.H
+		if ratio < 2.5 || ratio > 4.5 {
+			t.Fatalf("柱高比例错误：savedH=%.2f actualH=%.2f ratio=%.2f（期望约 3.41）", savedBar.Bounds.H, actualBar.Bounds.H, ratio)
+		}
 	}
 
-	// 1. 从顶部入口打开报表，点击关闭返回并保留搜索与展开层级
+	// 1. 从顶部入口打开报表，点击关闭返回并保留搜索、筛选与展开层级
 	clickAll(t, v, "近 30 天少加载约 5800 token")
 	checkReport()
 	clickAll(t, v, "关闭")
 	if v.HasExactText("少加载了多少") {
 		t.Fatal("点击关闭后报表仍存在")
 	}
-	if a.Model().Query != "alph" || !v.HasText("Claude Code") {
-		t.Fatalf("关闭报表后未保留搜索或展开层级：%q %v", a.Model().Query, v.Texts())
+	if a.Model().Query != "alph" || state.skills.status.Peek() != string(p.Indexed) || !v.HasText("筛选 1") || !v.HasText("Claude Code") {
+		t.Fatalf("关闭报表后未保留搜索、筛选或展开层级：%q %q %v", a.Model().Query, state.skills.status.Peek(), v.Texts())
 	}
 
-	// 2. 从帮助菜单打开同一报表，按 Esc 关闭并保留搜索与展开层级
+	// 2. 从帮助菜单打开同一报表，按 Esc 关闭并保留搜索、筛选与展开层级
 	openHelpLoadReport(t, v)
 	checkReport()
 	v.Key(0, ui.KeyEscape)
@@ -249,9 +260,21 @@ func TestLoadReportS23EntryMenuOccupancyAndReturn(t *testing.T) {
 	if v.HasExactText("少加载了多少") {
 		t.Fatal("按 Esc 后报表仍存在")
 	}
-	if a.Model().Query != "alph" || !v.HasText("Claude Code") {
-		t.Fatalf("Esc 关闭报表后未保留搜索或展开层级：%q %v", a.Model().Query, v.Texts())
+	if a.Model().Query != "alph" || state.skills.status.Peek() != string(p.Indexed) || !v.HasText("筛选 1") || !v.HasText("Claude Code") {
+		t.Fatalf("Esc 关闭报表后未保留搜索、筛选或展开层级：%q %q %v", a.Model().Query, state.skills.status.Peek(), v.Texts())
 	}
+
+	// 3. 打开「使用位置」模态层时，帮助菜单不叠加少加载报表
+	clickAll(t, v, "更多 alpha", "使用位置")
+	if a.Model().Inspection == nil {
+		t.Fatal("未打开使用位置弹窗")
+	}
+	openHelpLoadReport(t, v)
+	if state.loadReport.Peek() || v.HasExactText("少加载了多少") {
+		t.Fatal("使用位置弹窗打开时，帮助菜单不应叠加少加载报表")
+	}
+	a.CloseInspection()
+	v.Frame()
 }
 
 func TestLoadReportS24LocalCalendarAllDirectAndNegativeDelta(t *testing.T) {
@@ -341,6 +364,33 @@ func TestLoadReportS24LocalCalendarAllDirectAndNegativeDelta(t *testing.T) {
 		if _, ok := accessPrefix(v, dayStr+" 少加载柱 "); ok {
 			t.Fatal("全常驻与负差额不应出现少加载柱")
 		}
+	})
+
+	t.Run("百分比向上舍入", func(t *testing.T) {
+		l := testkit.New(t)
+		t.Setenv("HOME", l.Home)
+		base := time.Now().Add(-time.Hour)
+		if err := loadreport.NewHistory(l).Append([]p.LoadSnapshot{
+			{At: base, Host: p.Codex, Skills: []p.SkillUsage{
+				{Name: "d", Level: p.Direct, Tokens: 100},
+				{Name: "m", Level: p.ManualOnly, Tokens: 200},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stamp := base.Add(time.Minute).Format(time.RFC3339)
+		testkit.Write(t, filepath.Join(l.Home, ".codex/sessions/demo/1.jsonl"), fmt.Sprintf(`{"type":"session_meta","timestamp":%q}`, stamp))
+
+		prevMenu := mygo.App.Menu()
+		defer mygo.App.SetMenu(prevMenu)
+
+		a := app.Open(l)
+		v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
+		defer v.Close()
+
+		clickAll(t, v, "近 30 天少加载约 200 token")
+		requireTexts(t, v, "近 30 天，AI 启动时少加载约 200 token", "比全部设为「常驻自动」少 67%")
+		forbidTexts(t, v, "少 66%")
 	})
 }
 
@@ -503,12 +553,15 @@ func TestLoadReportS26LastReleaseEmptyAndBlocked(t *testing.T) {
 	t.Run("受限登记不覆盖原历史", func(t *testing.T) {
 		l := testkit.New(t)
 		t.Setenv("HOME", l.Home)
+		base := time.Now().Add(-time.Hour)
 		histPath := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json")
 		if err := loadreport.NewHistory(l).Append([]p.LoadSnapshot{
-			{At: time.Now().Add(-time.Hour), Host: p.Codex, Skills: []p.SkillUsage{{Name: "keep", Level: p.ManualOnly, Tokens: 100}}},
+			{At: base, Host: p.Codex, Skills: []p.SkillUsage{{Name: "keep", Level: p.ManualOnly, Tokens: 100}}},
 		}); err != nil {
 			t.Fatal(err)
 		}
+		testkit.Write(t, filepath.Join(l.Home, ".codex/sessions/demo/1.jsonl"),
+			fmt.Sprintf(`{"type":"session_meta","timestamp":%q}`, base.Add(time.Minute).Format(time.RFC3339)))
 		before, err := os.ReadFile(histPath)
 		if err != nil {
 			t.Fatal(err)
@@ -526,7 +579,8 @@ func TestLoadReportS26LastReleaseEmptyAndBlocked(t *testing.T) {
 			t.Fatal("受限时顶部入口应隐藏")
 		}
 		openHelpLoadReport(t, v)
-		requireTexts(t, v, "少加载了多少", "还没有可计算的启动记录。用 AI 开几次会话后再来看。")
+		requireTexts(t, v, "少加载了多少", "登记当前受限，暂不显示少加载统计。")
+		forbidTexts(t, v, "约 100 token", "100 → 0")
 		after, err := os.ReadFile(histPath)
 		if err != nil || !bytes.Equal(before, after) {
 			t.Fatalf("受限时历史文件被改写：%v", err)
@@ -658,12 +712,20 @@ func TestLoadReportS28CorruptUnreadableAndPrivacy(t *testing.T) {
 		}
 	}
 
-	// 历史损坏：旧合计消失，原损坏字节逐字节不变，技能读取仍可用，不回显损坏正文
+	// 历史损坏：同一 App 实例 RecheckExposure 后旧合计立即消失，原损坏字节逐字节不变，不回显损坏正文
 	const damaged = "{corrupt-SECRET_HIST_259"
 	testkit.Write(t, histPath, damaged)
-	a.Rescan()
+	a.RecheckExposure()
 	v.Frame()
-	// 上次无错的重扫不重读历史；重新打开或失败态重扫应报损坏
+	if hasLoadEntry(v) {
+		t.Fatal("同实例刷新发现历史损坏时顶部入口应隐藏")
+	}
+	openHelpLoadReport(t, v)
+	requireTexts(t, v, "用法历史读取失败，当前不显示历史合计。", histPath, "修复后重新扫描")
+	forbidTexts(t, v, "约 900 token", "1000 → 100", "近 30 天启动 1 次", "SECRET_HIST_259", sentinel)
+	v.Key(0, ui.KeyEscape)
+	v.Frame()
+
 	aCorrupt := app.Open(l)
 	vCorrupt := ui.NewTester(func() { mainWindow(aCorrupt, l, newWindowState(aCorrupt)) }, 860, 640)
 	defer vCorrupt.Close()
@@ -673,7 +735,7 @@ func TestLoadReportS28CorruptUnreadableAndPrivacy(t *testing.T) {
 	}
 	openHelpLoadReport(t, vCorrupt)
 	requireTexts(t, vCorrupt, "用法历史读取失败，当前不显示历史合计。", histPath, "修复后重新扫描")
-	forbidTexts(t, vCorrupt, "900", "SECRET_HIST_259", sentinel)
+	forbidTexts(t, vCorrupt, "约 900 token", "1000 → 100", "近 30 天启动 1 次", "SECRET_HIST_259", sentinel)
 	vCorrupt.Key(0, ui.KeyEscape)
 	vCorrupt.Frame()
 
@@ -708,7 +770,7 @@ func TestLoadReportS28CorruptUnreadableAndPrivacy(t *testing.T) {
 		}
 		openHelpLoadReport(t, vDenied)
 		requireTexts(t, vDenied, "用法历史读取失败，当前不显示历史合计。", histPath)
-		forbidTexts(t, vDenied, "900", sentinel)
+		forbidTexts(t, vDenied, "约 900 token", "1000 → 100", "近 30 天启动 1 次", sentinel)
 
 		if err := os.Chmod(histPath, 0600); err != nil {
 			t.Fatal(err)

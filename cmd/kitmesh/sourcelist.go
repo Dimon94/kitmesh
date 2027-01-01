@@ -684,7 +684,7 @@ func (v *listRow) actions(a *app.App, r member, edit editExposure) {
 		if hosts := a.Model().InstalledHosts; len(hosts) > 0 {
 			host = hosts[0]
 		}
-		a.InspectSkill(r.Row, p.SurfaceScope{Host: host, Workspace: r.Workspace})
+		a.InspectSkill(inspectRow(a.Model(), r.id, r.Row), p.SurfaceScope{Host: host, Workspace: r.Workspace})
 	}}}
 	if r.Workspace == "" && (r.original != nil || r.lost) && edit != nil && edit.openExit != nil {
 		if slices.ContainsFunc(ui.Untrack(a.Model).Records.Claims, func(c p.Claim) bool {

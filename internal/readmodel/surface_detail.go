@@ -56,13 +56,17 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
 	d.Name = row.Name
-	for _, s := range c.Skills {
-		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id, d.Name = s.RowID, s.Name
-			d.Checkouts = s.Checkouts
-			if scope.Workspace == "" {
-				d.Original = s.Dir
-			}
+	selected := slices.IndexFunc(c.Skills, func(s p.Skill) bool { return s.Dir == row.Dir && s.Workspace == scope.Workspace })
+	if selected < 0 && row.Workspace == "" && scope.Workspace == "" {
+		// 同源多检出合成一行，行目录可能是另一份检出。受管检出按行编号认回这一行。
+		selected = slices.IndexFunc(c.Skills, func(s p.Skill) bool { return s.Workspace == "" && s.RowID == row.RowID })
+	}
+	if selected >= 0 {
+		s := c.Skills[selected]
+		id, d.Name = s.RowID, s.Name
+		d.Checkouts = s.Checkouts
+		if scope.Workspace == "" {
+			d.Original = row.Dir
 		}
 	}
 	for _, s := range c.Unattributed {

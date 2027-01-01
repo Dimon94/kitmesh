@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -619,8 +620,9 @@ func TestSurfaceDisabledIrregularRowKeepsExit(t *testing.T) {
 	}
 }
 
-// 同源另有一份检出且排在前面时，从停用结果打开仍按受管的那一份核对。
-func TestSurfaceDisabledOtherCheckout(t *testing.T) {
+// twoCheckouts 接管一份检出后再放入同源的另一份，使未受管的排在前面，返回未受管的技能目录。
+func twoCheckouts(t *testing.T, level p.ExposureLevel, stop bool) (surfaceWindow, p.Locations, p.CanonicalPath) {
+	t.Helper()
 	l := testkit.New(t)
 	hold := filepath.Join(l.Home, "hold")
 	managed := filepath.Join(l.Home, ".codex", "skills", "one")
@@ -632,14 +634,16 @@ func TestSurfaceDisabledOtherCheckout(t *testing.T) {
 	a := app.Open(l)
 	row := a.Model().Catalog.Skills[0]
 	a.PreviewTakeover("disabled-inspect", row.RowID)
-	plan := a.SelectTakeover(row.Dir, map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+	plan := a.SelectTakeover(row.Dir, map[p.Host]p.ExposureLevel{p.Pi: level})
 	if plan.ID == 0 || plan.Err != nil {
 		t.Fatalf("接管预览失败 %+v", plan)
 	}
 	if err := a.ConfirmExposurePlan(plan.ID); err != nil {
 		t.Fatal(err)
 	}
-	stopAlpha(t, a, p.Pi)
+	if stop {
+		stopAlpha(t, a, p.Pi)
+	}
 	first := filepath.Join(l.Home, ".claude", "skills", "one")
 	if err := os.MkdirAll(filepath.Dir(first), 0o755); err != nil {
 		t.Fatal(err)
@@ -648,14 +652,249 @@ func TestSurfaceDisabledOtherCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Rescan()
-	if s := a.Model().Catalog.Skills; len(s) != 1 || len(s[0].Checkouts) != 2 || string(s[0].Dir) != filepath.Join(first, "alpha") {
+	s := a.Model().Catalog.Skills
+	if len(s) != 1 || len(s[0].Checkouts) != 2 || string(s[0].Dir) != filepath.Join(first, "alpha") {
 		t.Fatalf("夹具应为两份检出、未受管的在前：%+v", s)
 	}
-	w := openSurfaceWindow(t, a, l)
-	target, scope := resolveInspectTarget(a.Model(), row.ID, row.Dir, "", p.Pi, "alpha")
-	a.InspectSkill(target, scope)
-	w.view.Frame()
-	if shown := strings.Join(w.view.Texts(), " "); !strings.Contains(shown, "已在 Pi 停用") || strings.Contains(shown, "尚未安装") {
-		t.Fatalf("应按受管检出显示已停用：%v", w.view.Texts())
+	return openSurfaceWindow(t, a, l), l, row.Dir
+}
+
+// 同源另有一份未受管检出排在前面时，主列表与结果行打开的使用检查都按受管的那一份核对。
+func TestSurfaceOtherCheckout(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		level p.ExposureLevel
+		stop  bool
+		title string
+		usage string
+	}{
+		{"常驻", p.Direct, false, "在 Pi 中找到入口", "常驻"},
+		{"按需", p.Indexed, false, "在 Pi 中找到入口", "按需"},
+		{"仅手动", p.ManualOnly, false, "在 Pi 中找到入口", "仅手动"},
+		{"停用", p.Direct, true, "已在 Pi 停用", "已停用"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, l, managed := twoCheckouts(t, tt.level, tt.stop)
+			id := w.a.Model().Records.Managed[0].ID
+			target, scope := resolveInspectTarget(w.a.Model(), id, managed, "", p.Pi, "alpha")
+			w.sameFiles(l, "结果行打开", func() { w.a.InspectSkill(target, scope); w.view.Advance(time.Second) })
+			result := w.expect([]string{tt.title, tt.usage}, []string{"尚未安装", "检查受阻"})
+			w.click("关闭")
+			w.sameFiles(l, "主列表打开", func() { w.open("one"); w.pick(p.Pi) })
+			if list := w.expect([]string{tt.title, tt.usage}, []string{"尚未安装", "检查受阻"}); list != result {
+				t.Errorf("主列表与结果行显示不同\n主列表：%s\n结果行：%s", list, result)
+			}
+			if got := w.a.Model().Inspection.Detail.Original; got != managed {
+				t.Errorf("原件应为受管的那一份 %s，得到 %s", managed, got)
+			}
+			w.recheck(l)
+			if again := w.panel(); again != result {
+				t.Errorf("重查后显示不同\n%s", again)
+			}
+			w.pick(p.Codex)
+			w.pick(p.Pi)
+			if again := w.panel(); again != result {
+				t.Errorf("切走再切回后显示不同\n%s", again)
+			}
+		})
 	}
+}
+
+// 受管入口有问题时，主列表与结果行打开都照实说明。
+func TestSurfaceOtherCheckoutBroken(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		stop bool
+		want []string
+	}{
+		{"缺失", false, []string{"检查受阻"}},
+		{"损坏", false, []string{"读不到技能位置"}},
+		{"停用后残留", true, []string{"已在 Pi 停用，但仍有残留", "KitMesh 的入口仍在这里"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, l, managed := twoCheckouts(t, p.Direct, false)
+			m := w.a.Model().Records.Managed[0]
+			entry := filepath.Join(l.Home, ".pi/agent/skills", m.DirectorySlug)
+			if _, err := os.Stat(filepath.Join(entry, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tt.stop:
+				restore := keepCopy(t, entry)
+				stopAlpha(t, w.a, p.Pi)
+				restore()
+			case tt.name == "缺失":
+				if err := os.RemoveAll(entry); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				testkit.Write(t, filepath.Join(entry, ".kitmesh-managed.json"), "{")
+			}
+			w.a.Rescan()
+			deny := []string{"尚未安装"}
+			w.sameFiles(l, "主列表打开", func() { w.open("one"); w.pick(p.Pi) })
+			w.expect(append(tt.want, entry), deny)
+			w.click("关闭")
+			target, scope := resolveInspectTarget(w.a.Model(), m.ID, managed, "", p.Pi, "alpha")
+			w.sameFiles(l, "结果行打开", func() { w.a.InspectSkill(target, scope); w.view.Advance(time.Second) })
+			w.expect(append(tt.want, entry), deny)
+		})
+	}
+}
+
+// 原件已失联、列表里没有对应行时，结果行按目录和原名打开。
+func TestResultInspectLostOriginal(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	managed := a.Model().Records.Managed[0]
+	dir := p.CanonicalPath(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(managed.ID.RelativeDir)))
+	if err := os.RemoveAll(string(dir)); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	row, scope := resolveInspectTarget(a.Model(), managed.ID, dir, "", p.Codex, "alpha")
+	if want := (p.Row{RowID: p.RowID(dir), Dir: dir, Name: "alpha"}); row != want || scope != (p.SurfaceScope{Host: p.Codex}) {
+		t.Errorf("应按目录和原名打开：%+v %+v", row, scope)
+	}
+}
+
+// 停用时所选 AI 不可用只算受限，不算位置读不到。其他 AI 的同类问题仍保留。
+func TestSurfaceDisabledUnavailableHosts(t *testing.T) {
+	w, l := disabledWindow(t, p.Codex, map[p.Host]p.ExposureLevel{p.Codex: p.Direct, p.Claude: p.Direct}, func(l p.Locations) func() {
+		return func() {
+			for _, name := range []string{"codex", "claude"} {
+				if err := os.Remove(filepath.Join(l.Home, "bin", name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+	w.expect([]string{"已在 Codex 停用", noClaudeApp, "Codex 受限"}, append([]string{"读不到", "无法读回", "无法确认"}, disabledDenied...))
+	var paths []string
+	for _, issue := range w.a.Model().Inspection.Report.Issues {
+		paths = append(paths, issue.Path)
+	}
+	if slices.Contains(paths, filepath.Join(l.Home, ".codex/skills")) {
+		t.Errorf("所选 AI 的目录不应算读不到：%v", paths)
+	}
+	if !slices.Contains(paths, filepath.Join(l.Home, ".claude/skills")) {
+		t.Errorf("其他 AI 的问题应保留：%v", paths)
+	}
+}
+
+// 受管检出整份消失、只剩未受管的那份时，指出受管原件有问题，不说成没安装，也不说那里仍可读。
+func TestSurfaceOtherCheckoutManagedGone(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		stop bool
+		want string
+		deny []string
+	}{
+		{"启用", false, "检查受阻，暂时无法确认是否可用", []string{"停用", "尚未安装", "中找到入口"}},
+		{"停用", true, "已在 Pi 停用，但部分位置无法确认", append([]string{"仍可读到", "仍会读取", "这里是技能原件"}, disabledDenied...)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, l, managed := twoCheckouts(t, p.Direct, tt.stop)
+			if err := os.RemoveAll(filepath.Dir(string(managed))); err != nil {
+				t.Fatal(err)
+			}
+			w.a.Rescan()
+			w.view.Advance(time.Second)
+			check := func() string {
+				if w.count(string(managed)) != 1 {
+					t.Errorf("受管原件路径应出现一次\n%s", w.panel())
+				}
+				return w.expect([]string{tt.want}, tt.deny)
+			}
+			w.sameFiles(l, "打开", func() { w.open("one"); w.pick(p.Pi) })
+			list := check()
+			w.recheck(l)
+			check()
+			w.click("关闭")
+			target, scope := resolveInspectTarget(w.a.Model(), w.a.Model().Records.Managed[0].ID, managed, "", p.Pi, "alpha")
+			w.sameFiles(l, "结果行打开", func() { w.a.InspectSkill(target, scope); w.view.Advance(time.Second) })
+			if result := check(); result != list {
+				t.Errorf("结果行与主列表应一致\n%s\n%s", result, list)
+			}
+		})
+	}
+}
+
+// 单检出、受管的在前、没有受管记录和项目范围都沿用原来的行。
+func TestSurfaceOtherCheckoutUnchanged(t *testing.T) {
+	same := func(w surfaceWindow, row p.Row) {
+		w.t.Helper()
+		if got := inspectRow(w.a.Model(), w.a.Model().Catalog.Skills[0].ID, row); got != row {
+			w.t.Errorf("应沿用原来的行 %+v，得到 %+v", row, got)
+		}
+	}
+	for name, move := range map[string]string{"单检出": "", "受管在前": ".codex/skills/two"} {
+		t.Run(name, func(t *testing.T) {
+			w, l, managed := twoCheckouts(t, p.Direct, false)
+			other := filepath.Join(l.Home, ".claude/skills/one")
+			if move == "" {
+				if err := os.RemoveAll(other); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(other, filepath.Join(l.Home, move)); err != nil {
+				t.Fatal(err)
+			}
+			w.a.Rescan()
+			w.view.Advance(time.Second)
+			row := w.a.Model().Catalog.Skills[0].Row
+			if row.Dir != managed {
+				t.Fatalf("夹具应为受管的在前 %+v", row)
+			}
+			same(w, row)
+			w.open("one")
+			w.pick(p.Pi)
+			w.expect([]string{"在 Pi 中找到入口", "复制命令", "/skill:alpha"}, []string{"检查受阻", "尚未安装"})
+		})
+	}
+	t.Run("没有受管记录", func(t *testing.T) {
+		l := testkit.New(t)
+		for _, root := range []string{".claude/skills/one", ".codex/skills/one"} {
+			testkit.Write(t, filepath.Join(l.Home, root, "alpha/SKILL.md"), "---\nname: alpha\ndescription: alpha 技能\n---\n")
+			testkit.Repository(t, filepath.Join(l.Home, root), "https://github.com/Demo/one.git")
+		}
+		sourceHostsWithGitCmd(t, l, "pi")
+		a := app.Open(l)
+		w := openSurfaceWindow(t, a, l)
+		if len(a.Model().Catalog.Skills) != 1 {
+			t.Fatalf("应合成一行 %+v", a.Model().Catalog.Skills)
+		}
+		same(w, a.Model().Catalog.Skills[0].Row)
+		w.open("one")
+		w.pick(p.Pi)
+		w.expect([]string{"尚未安装到 Pi"}, []string{"检查受阻", "停用"})
+	})
+	t.Run("个人行切到项目", func(t *testing.T) {
+		w, l, _ := twoCheckouts(t, p.Direct, false)
+		root := filepath.Join(l.Home, "Atlas")
+		testkit.Write(t, filepath.Join(root, ".pi/skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: 项目自己的\n---\n")
+		if err := w.a.AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		m := w.a.Model()
+		i := slices.IndexFunc(m.Catalog.Skills, func(s p.Skill) bool { return s.Workspace == "" })
+		row, scope := m.Catalog.Skills[i].Row, p.SurfaceScope{Host: p.Pi, Workspace: p.CanonicalPath(root)}
+		show := func(row p.Row) string {
+			w.a.InspectSkill(row, scope)
+			w.view.Advance(time.Second)
+			return w.panel()
+		}
+		if before, after := show(row), show(inspectRow(m, m.Catalog.Skills[i].ID, row)); before != after {
+			t.Errorf("项目范围的检查不应随个人受管检出改变\n%s\n%s", before, after)
+		}
+		w.expect(nil, []string{"在 Pi 中找到入口"})
+		if d := w.a.Model().Inspection.Detail; d.Original != "" || len(d.Checkouts) != 0 {
+			t.Errorf("项目范围不应带出个人原件与检出 %+v", d)
+		}
+		for _, r := range m.Catalog.Unattributed {
+			if r.Workspace != "" {
+				same(w, r)
+			}
+		}
+	})
 }

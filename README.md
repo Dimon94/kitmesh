@@ -4,7 +4,7 @@
 
 ![KitMesh Logo](docs/product/assets/brand/kitmesh-logo-rounded.png)
 
-KitMesh 在 Mac 上统一管理 Codex、Claude Code、Pi 和 Antigravity 的 Skill。你可以查看来源、控制各宿主的可见性，并在更新前核对本地修改。MCP 和 CLI 管理仍在规划中。
+KitMesh 统一管理 Codex、Claude Code、Pi 和 Antigravity 的 Skill 与个人 MCP 服务器配置。你可以查看技能来源、控制各宿主的可见性、在更新前核对本地修改，并在资源库中编辑与按宿主分配 MCP 服务器。CLI 管理仍在规划中。
 
 ## 从旧版迁移
 

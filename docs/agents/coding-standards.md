@@ -132,8 +132,8 @@ DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间
 
 当前技术基线为 Go（版本见 `go.mod`）与 MyGo Native UI 桌面应用（`cmd/kitmesh/`、`internal/`）及配套 Go CLI（`cmd/skill-search/`）。
 
-- `cmd/kitmesh/` 只负责窗口渲染、交互路由与桌面生命周期接线；业务编排归 `internal/app/`，只读展示模型归 `internal/readmodel/`，发现、身份、Git、登记、投影、审计与 MCP 能力分别归对应的 `internal/*` owner，跨包值类型与签名统一由 `internal/personal/` 定义且不导入业务包或 MyGo。
-- MyGo 界面组件与窗口操作在主事件循环中执行；后台 IO 与 Git 子进程经 `internal/app/` 串行或受控槽位调度并通过同一 Signal 发布状态，不使用无边界 goroutine 直接改写界面状态。
+- `cmd/kitmesh/` 只负责窗口渲染、交互路由与桌面生命周期接线；技能模块的业务编排归 `internal/app/`、只读展示模型归 `internal/readmodel/`、跨包值类型与签名由 `internal/personal/` 定义（不导入业务包或 MyGo），发现、身份、Git、登记、投影与审计分别归对应的 `internal/*` owner；MCP 模块的共享合同由 `internal/mcp/`（`library.go`、`projection.go` 等）定义，面板、资源库、投影与传输由 `internal/mcp/*` 各自负责，仅复用 `internal/personal/` 的宿主与位置类型。
+- MyGo 界面组件与窗口操作在主事件循环中执行；技能模块的后台 IO 与 Git 子进程经 `internal/app/` 的串行或受控槽位调度并通过同一 Signal 发布状态，MCP 面板的异步操作由 `internal/mcp/panel/async.go` 管理自有队列与状态回传，均不使用无边界 goroutine 直接改写界面状态。
 - 外部命令调用（Git、官方 CLI 等）经唯一 owning seam 使用带取消/超时的 `context.Context`，禁止绕过 owner 直接在视图层起子进程或写磁盘。
 - `go.mod`、repo://script/build_desktop.sh 与 repo://.github/workflows/desktop.yml、repo://.github/workflows/mcp.yml、repo://.github/workflows/mcp-panel.yml 是当前构建与测试入口真相；文档不复制可从这些配置读取的完整参数。日常整包测试使用 `go test -skip '^TestDesktopTray$' ./...`，避免触发真实桌面窗口。
 - 仓内保留的 `KitMesh/` 与 `KitMesh.xcodeproj` 为旧版第一版 SwiftUI 实现，仅作对照参照，不作为当前新功能开发目标；若需查阅或对照其历史实现，入口见 repo://script/build_and_run.sh 与 repo://.github/workflows/ci.yml。

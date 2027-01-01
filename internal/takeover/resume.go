@@ -49,19 +49,27 @@ func unfinished(phase p.DistributionPhase) bool {
 	return phase != p.PhaseCompleted && phase != p.PhaseFailed && phase != p.PhaseUndone
 }
 
-func (t *Takeover) recoverableLegacyFailure(d p.Distribution) bool {
+func (t *Takeover) legacyResidualPath(d p.Distribution) string {
 	_, path, found := strings.Cut(d.FailureReason, " 旧入口仍存在：")
-	if d.Phase != p.PhaseFailed || !found || !t.residualLink(d, path) || validateDifference(d) != nil || t.secured(d) != nil {
-		return false
+	if d.Phase != p.PhaseFailed || !found || validateDifference(d) != nil {
+		return ""
 	}
 	for _, host := range d.RevokedHosts {
 		if slices.Contains(t.hostPaths(host, string(d.SkillName)), path) {
-			lib, err := t.library()
-			row, exists := lib.skill(d.SkillName)
-			return err == nil && revokedList(d, row, exists)
+			return path
 		}
 	}
-	return false
+	return ""
+}
+
+func (t *Takeover) recoverableLegacyFailure(d p.Distribution) bool {
+	path := t.legacyResidualPath(d)
+	if path == "" || !t.residualLink(d, path) || t.secured(d) != nil {
+		return false
+	}
+	lib, err := t.library()
+	row, exists := lib.skill(d.SkillName)
+	return err == nil && revokedList(d, row, exists)
 }
 
 func (t *Takeover) runBatch(j *journal) (p.Batch, error) {
@@ -243,7 +251,8 @@ func (t *Takeover) installUnit(j *journal, unit []int, selected int, originals m
 	}
 
 	install := p.FirstInstall{ID: id, Root: original.Path, Slug: slug, Targets: targets}
-	if active.ManagedSourceKey == "" || active.ManagedRelativePath == nil {
+	remembered := j.rememberRegistration(install, original, active, previous, records)
+	if active.ManagedSourceKey == "" || active.ManagedRelativePath == nil || remembered {
 		j.Skills[selected].ManagedSourceKey, j.Skills[selected].ManagedRelativePath = id.Source, &id.RelativeDir
 		if err := t.saveJournal(j); err != nil {
 			return err

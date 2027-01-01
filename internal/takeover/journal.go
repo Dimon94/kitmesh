@@ -1,6 +1,7 @@
 package takeover
 
 import (
+	legacyjson "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -15,9 +16,11 @@ import (
 
 type journal struct {
 	p.Batch
-	Approval       string                          `json:"approval,omitempty"`
-	Disclosures    map[p.DistributionID]disclosure `json:"disclosures,omitempty"`
-	HistoryFailure string                          `json:"historyFailure,omitempty"`
+	Approval          string                          `json:"approval,omitempty"`
+	Disclosures       map[p.DistributionID]disclosure `json:"disclosures,omitempty"`
+	UndoRegistrations map[string]undoRegistration     `json:"undoRegistrations,omitempty"`
+	UndoCleanup       map[string]bool                 `json:"undoCleanup,omitempty"`
+	HistoryFailure    string                          `json:"historyFailure,omitempty"`
 }
 
 type disclosure struct {
@@ -114,8 +117,8 @@ func (t *Takeover) writeJournal(path string, j *journal) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	// Swift 的必需数组字段使用 []，并沿用整秒 ISO 8601 时间。
-	err = json.MarshalWrite(file, j, jsontext.WithIndent("  "), json.Deterministic(true))
+	// 保留必需数组、整秒时间和根技能的空 managedRelativePath。
+	err = json.MarshalWrite(file, j, jsontext.WithIndent("  "), json.Deterministic(true), legacyjson.OmitEmptyWithLegacySemantics(true))
 	if err == nil {
 		err = file.Sync()
 	}

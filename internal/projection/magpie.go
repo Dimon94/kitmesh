@@ -23,6 +23,8 @@ type MagpieSlot struct {
 	Retained map[string]string
 	// 组内宿主原来由另一别名分发时，名单与保留项对应这一条原记录。
 	Prior *p.Distribution
+	// RestoredCopyDigest 由 Takeover 核实官方 Antigravity 实体副本的库位、标记和内容后提供。
+	RestoredCopyDigest string
 }
 
 type DistributionState string
@@ -119,6 +121,18 @@ func (s *Projection) InspectMagpie(a MagpieSlot) (DistributionState, error) {
 		if err := legacyLink(path, "", a.OriginalSourcePath); err != nil {
 			return DistributionUnknown, err
 		}
+	} else if err == nil && info.IsDir() && a.Host == p.Antigravity && a.RestoredCopyDigest != "" {
+		if _, err := readRegular(filepath.Join(path, ".magpie-library")); err != nil {
+			return DistributionUnknown, err
+		}
+		digest, err := discovery.TargetDigest(p.CanonicalPath(path))
+		if err != nil {
+			return DistributionUnknown, err
+		}
+		if digest != a.RestoredCopyDigest {
+			return DistributionUnknown, blocked(path, "官方恢复的实体副本已变化。请核对原入口。")
+		}
+		old = true
 	} else if err == nil {
 		m, e := readMarker(filepath.Join(path, markerName))
 		if !info.IsDir() || e != nil || path != filepath.Join(s.hostRoot(a.Host), a.Slug) ||

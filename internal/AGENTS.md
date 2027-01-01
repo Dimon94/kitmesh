@@ -246,6 +246,12 @@ repo://internal/takeover/resume.go 的 `Resume` 依次核实保全、旧名单�
 
 repo://internal/takeover/choice.go 的 `SelectSource(group, source)` 接收已保全的副本路径。旧批待选和切换共用该入口。旧批未还原的别名副本须与原摘要一致，通过占位核对后才还原根级名称。清理旧残链时按还原后的副本核对内容。按实际目录和候选锚点核实登记，由 Projection 核对并撤回原组入口，再经 Registry 迁移主张和候选。仅生效项持有组内授权宿主，停用槽不安装。运行 `go test -race -count=1 ./internal/takeover -run TestChoice` 复跑 S6、S7、S13、S14 后端场景。
 
+#275 由 repo://internal/takeover/undo.go 的 `Undo(batchID)` 先保存 `undoing`。同一批次的 `Current` 只读返回已经恢复的项与带位置的受阻原因。按实际进度暂存本批入口，以各自原分发名和原标识调用官方进程。只有确认原分发仍未接手且原位为空，才放回本批暂存。已恢复的分发只补做剩余撤回。
+
+repo://internal/takeover/undo_projection.go 核对原名单、入口和保留项，再经 Projection 撤回暂存、索引行和末位指引。Antigravity 官方实体副本须核实库位标记与内容，Projection 再比对指纹。repo://internal/takeover/undo_registry.go 按原批登记增量解除主张和扫描登记，保留原备份、独立原件及其他引用。全部核实后才保存 `undone` 并追加一次撤销成功摘要。历史写入失败单列。
+
+运行 `go test -race -count=1 ./internal/projection ./internal/takeover` 复跑登记未装、旧投影、同名切源、原位占用、备份或副本变化、部分撤回与重开。以 `KITMESH_TEST_OFFICIAL_MAGPIE=/Applications/Magpie.app/Contents/MacOS/magpie go test -v ./internal/takeover -run '^TestBatchS2S4S8S13S14S16Official$'` 复跑同一官方 4/1 批次的受阻与续撤。可设置 `KITMESH_TEST_UNDO_EVIDENCE` 保存各阶段的隔离账本、清单、登记和历史。
+
 repo://internal/testkit/magpie.go 的 `NewMagpie(t)` 设置临时 Home、配置与独立 PATH。repo://internal/testkit/testdata/magpie.go 编译为隔离替身，只提供样本涉及的 `magpie library` 技能列表和 `library skill agents <name> <a,b|none>`、`rm <name>`、`take-over <name>`。完整名单读 Manifest，变更调用读 Calls。每次用新样本调用 `Checkpoint(t, phase)`，依次可选 planned、originalSecured、legacyRevoked、projectionInstalled。completed 样本已进入 undoing。Journal、备份、入口和 registry.json 均在测试临时目录。
 
 运行 `go test -count=1 -v ./internal/personal ./internal/testkit -run Magpie`。下表列 #261 行为票的公开入口。末列是 #268 可重跑的输入或签名检查，取对应名称替换命令中的 Magpie。行为结果、官方进程和三端实窗需另验。

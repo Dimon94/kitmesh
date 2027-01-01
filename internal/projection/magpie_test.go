@@ -101,15 +101,44 @@ func TestMagpieS4S10S11S16(t *testing.T) {
 			t.Fatal(err)
 		}
 		absent(t, targets[i].Path)
-		symlink(t, old, targets[i].Path)
+		if a.Host == p.Antigravity {
+			if err := os.CopyFS(targets[i].Path, os.DirFS(old)); err != nil {
+				t.Fatal(err)
+			}
+			testkit.Write(t, filepath.Join(targets[i].Path, ".magpie-library"), "copied from "+old+" by magpie, and copied again when it changes\n")
+			digest, err := discovery.TargetDigest(p.CanonicalPath(targets[i].Path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			slots[i].RestoredCopyDigest = digest
+		} else {
+			symlink(t, old, targets[i].Path)
+		}
 		slots[i].Agents = a.OriginalAgents
+	}
+	for _, slot := range slots {
+		if slot.Host != p.Antigravity {
+			continue
+		}
+		path := filepath.Join(l.Home, ".gemini", "config", "skills", slot.Slug, "SKILL.md")
+		saved := read(t, path)
+		testkit.Write(t, path, "用户后来内容")
+		if w := s.WithdrawMagpie(batch, scope, slots); len(w.Failed) != 1 || w.Failed[0].Path != filepath.Dir(path) || len(w.Verified) != 0 {
+			t.Fatal(w)
+		}
+		equal(t, path, "用户后来内容")
+		testkit.Write(t, path, saved)
 	}
 	w := s.WithdrawMagpie(batch, scope, slots)
 	if len(w.Failed) != 0 || len(w.Verified) != 4 {
 		t.Fatal(w)
 	}
 	for _, target := range targets {
-		linkTo(t, target.Path, old)
+		if target.Claim.Host == p.Antigravity {
+			equal(t, filepath.Join(target.Path, "resource.txt"), "上游资源")
+		} else {
+			linkTo(t, target.Path, old)
+		}
 		catalogPaths(t, target)
 	}
 	equal(t, rule, "个人内容\n")

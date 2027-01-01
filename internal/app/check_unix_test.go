@@ -140,8 +140,9 @@ func TestInterdiffExitDiscovery(t *testing.T) {
 	elapsed := time.Since(start)
 	data, _ := os.ReadFile(pidFile)
 	calls := strings.Fields(string(data))
-	t.Logf("terminate=%s config PIDs=%v", elapsed, calls)
-	if elapsed > 2*time.Second || len(calls) != 1 || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	leader, group := syscall.Kill(pid, 0), syscall.Kill(-pid, 0)
+	t.Logf("terminate=%s config PIDs=%v 组长=%v 进程组=%v", elapsed, calls, leader, group)
+	if elapsed > 2*time.Second || len(calls) != 1 || !errors.Is(leader, syscall.ESRCH) || !errors.Is(group, syscall.ESRCH) {
 		t.Error("退出未回收配置进程或启动了下一根")
 	}
 }

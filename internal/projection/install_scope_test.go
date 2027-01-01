@@ -11,6 +11,18 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func TestCanceledLibraryOnlyPreview(t *testing.T) {
+	f := newFixture(t, testkit.New(t), "")
+	item := f.local("alpha", original, nil)
+	item.Install = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	impact, err := f.projector.PreviewInstallationContext(ctx, []p.Registration{item}, f.catalog(), f.records)
+	if err != context.Canceled || len(impact.Targets) != 0 {
+		t.Fatal("仅入库预览未返回取消错误", impact, err)
+	}
+}
+
 func TestInstallLeavesGapsThatAppearAfterCommit(t *testing.T) {
 	l := testkit.New(t)
 	f := newFixture(t, l, "", "codex", "antigravity")

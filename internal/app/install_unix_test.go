@@ -3,15 +3,65 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
+
+func TestSelectInstallExitGit(t *testing.T) {
+	l := publicInstall(t, "codex")
+	posted := make(chan func(), 1)
+	a := OpenWithPost(l, func(f func()) { posted <- f })
+	t.Cleanup(a.TerminateInFlight)
+	awaitProjectPost(t, posted)()
+	a.PreviewSource("Demo/Repo")
+	awaitProjectPost(t, posted)()
+	v := a.Model().Preview
+	if v.Err != nil || len(v.Candidates) == 0 {
+		t.Fatal(v)
+	}
+
+	// 只拦截选择后的复核。孙进程启动后再报告 PID，确保能区分只杀组长和整组回收。
+	path := filepath.Join(l.Home, "review-pids")
+	testkit.Script(t, filepath.Join(l.Home, "git"), fmt.Sprintf("sleep 3 &\necho $$ $! > %q\nwait\n", path))
+	t.Setenv("PATH", l.Home+":"+os.Getenv("PATH"))
+	a.SelectInstall([]p.SkillID{v.Candidates[0].ID}, map[p.Host]p.ExposureLevel{p.Codex: p.Indexed})
+	var leader, child int
+	for end := time.Now().Add(5 * time.Second); ; {
+		data, _ := os.ReadFile(path)
+		if _, err := fmt.Sscan(string(data), &leader, &child); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("复核未启动 Git", a.Model().Preview)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if group, err := syscall.Getpgid(child); err != nil || group != leader {
+		t.Fatal("子进程未加入 Git 进程组", leader, child, group, err)
+	}
+	start := time.Now()
+	a.TerminateInFlight()
+	elapsed := time.Since(start)
+	for _, id := range []int{leader, child, -leader} {
+		if err := syscall.Kill(id, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("退出后仍可见 PID 或进程组 %d，%v", id, err)
+		}
+	}
+	t.Logf("Git PID=%d 子进程=%d PGID=%d 退出耗时=%s", leader, child, leader, elapsed)
+	if elapsed > 2*time.Second {
+		t.Fatal("退出未及时回收复核进程")
+	}
+}
 
 func publicInstall(t *testing.T, hosts ...string) p.Locations {
 	t.Helper()

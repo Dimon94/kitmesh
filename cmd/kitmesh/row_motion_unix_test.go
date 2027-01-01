@@ -91,7 +91,7 @@ func TestRowMotionStopAllAndReleaseKeepNeighborsInPlace(t *testing.T) {
 			}
 
 			v.Advance(time.Second)
-			clickAll(t, v, "更多 alpha", "解除管理")
+			clickAll(t, v, "更多 alpha", "移除")
 			release := confirmAndSample(t, v, "确认解除管理")
 			settled := release[len(release)-1]
 			for i, f := range release {

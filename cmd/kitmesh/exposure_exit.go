@@ -105,6 +105,8 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 		return "原件"
 	case app.ExitRegistry:
 		return "管理记录"
+	case app.ExitAuthorization:
+		return "旧链接移除授权"
 	case app.ExitHandoff:
 		return "Magpie 交接"
 	default:
@@ -325,7 +327,7 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	return reasons
 }
 
-func exitPreviewCard(a *app.App, edit editExposure) {
+func exitPreviewCard(a *app.App, window *windowState, edit editExposure) {
 	ui.Show(func() bool {
 		c := a.Model().ExposurePreview
 		return c != nil && c.Exit != nil && !isBatchPreview(c)
@@ -333,6 +335,9 @@ func exitPreviewCard(a *app.App, edit editExposure) {
 		ui.DynamicOn(func() *app.ExposureConfirm { return a.Model().ExposurePreview }, func(c *app.ExposureConfirm) {
 			if c == nil || c.Exit == nil || isBatchPreview(c) {
 				return
+			}
+			if c.Exit.Action == app.ExitRelease {
+				window.trackModal(ui.NewSignal(true))
 			}
 			renderExitPreview(a, edit, c)
 		})
@@ -421,7 +426,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 				exitFactRow("保留内容", "独立旧入口（如有）保持原样，不修改任何磁盘目录或 AI 配置。", false, false)
 				exitFactRow("下一步", "确认不再需要维护请点「确认仅移除记录」；若只是目录移走，请先恢复原目录再重查。", false, false)
 				if len(ex.Items) > 0 {
-					renderExitPreviewItems(ex.Items)
+					renderExitItems(ex.Items, exitPreviewStatusLabel)
 				}
 				if c.Stale {
 					staleBanner(c)
@@ -452,8 +457,8 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 			hairline()
 			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8)).Children(func() {
 				if ex.Action == app.ExitRelease {
-					exitFactRow("解除后", "移出管理记录，只撤回 KitMesh 创建的入口和索引。", false, false)
-					exitFactRow("执行顺序", "先撤回全部受管入口、索引和独占指引，再删记录。", false, false)
+					exitFactRow("解除后", "移除该技能的管理记录、各 AI 的档位和旧链接移除授权。", false, false)
+					exitFactRow("执行顺序", "先撤回全部受管入口、该技能的索引行和独占指引，再删记录。", false, false)
 					if ex.Original != "" {
 						exitFactRow("原件保留", string(ex.Original)+" 原文件不变，不恢复旧链。", false, true)
 					}
@@ -480,7 +485,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 					exitFactRow("下一步", "停用后随时可在原行直接重新开启。", false, false)
 				}
 				if len(ex.Items) > 0 {
-					renderExitPreviewItems(ex.Items)
+					renderExitItems(ex.Items, exitPreviewStatusLabel)
 				}
 				if c.Stale {
 					staleBanner(c)
@@ -523,12 +528,12 @@ func exitSharedReaderCallout(c *app.ExposureConfirm) {
 	exitCallout("独立旧入口仍可能被调用", body, false)
 }
 
-func renderExitPreviewItems(items []app.ExitItem) {
+func renderExitItems(items []app.ExitItem, status func(app.ExitStatus) string) {
 	ui.Column().Style(s.Gap(4)).Children(func() {
 		ui.Text("本次核对项").Style(s.FontSize(12), s.FontWeight(s.Semibold))
 		for _, item := range items {
 			ui.Row().Style(line, s.Padding(6, 8), s.Radius(6), s.Background(inset()), s.Wrap(true)).Children(func() {
-				ui.Text(exitPreviewStatusLabel(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
+				ui.Text(status(item.Status)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.Width(48))
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(strings.Join(nonEmpty(exitItemTitle(item), exitItemPath(item)), "　")).Style(s.FontSize(12), s.BreakAll(true)).Focusable().Selectable()
 					if detail := exitItemDetail(item); detail != "" {
@@ -555,12 +560,17 @@ func exitReportCard(a *app.App, window *windowState) {
 		dismissed = ui.NewSignal[*app.ExposureOutcomeReport](nil)
 	}
 	ui.Show(func() bool {
-		rep := a.Model().ExposureReport
-		return showExitReportCard(rep) && dismissed.Get() != rep
+		m := a.Model()
+		rep := m.ExposureReport
+		return showExitReportCard(rep) && dismissed.Get() != rep &&
+			(m.ExposurePreview == nil || rep.Exit.Disclosure.Action != app.ExitRelease)
 	}, func() {
 		ui.DynamicOn(func() *app.ExposureOutcomeReport { return a.Model().ExposureReport }, func(rep *app.ExposureOutcomeReport) {
 			if !showExitReportCard(rep) || dismissed.Peek() == rep {
 				return
+			}
+			if rep.Exit.Disclosure.Action == app.ExitRelease {
+				window.trackModal(ui.NewSignal(true))
 			}
 			renderExitReport(a, rep, func() { dismissed.Set(rep) })
 		})
@@ -631,7 +641,13 @@ func renderExitReport(a *app.App, rep *app.ExposureOutcomeReport, dismiss func()
 			})
 		}
 
-		ui.Column().Style(s.Gap(6)).Children(func() {
+		var body ui.Element
+		if er.Disclosure.Action == app.ExitRelease {
+			body = ui.ScrollView().Style(s.MaxHeight(290))
+		} else {
+			body = ui.Column()
+		}
+		body.Style(s.Gap(6)).Children(func() {
 			if rep.Rechecked {
 				for _, lineText := range rep.RecheckSummary {
 					readable(lineText)

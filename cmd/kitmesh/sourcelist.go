@@ -18,8 +18,9 @@ import (
 )
 
 type action struct {
-	title string
-	run   func()
+	title    string
+	run      func()
+	disabled func() bool
 }
 
 type agentButton struct {
@@ -67,7 +68,7 @@ func rowMenu(items []action) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		for _, item := range items {
 			option := m.Item(item.title)
-			if item.run == nil {
+			if item.run == nil || item.disabled != nil && item.disabled() {
 				option.Disabled(true)
 			} else {
 				option.OnClick(item.run)
@@ -420,11 +421,11 @@ func sourceList(a *app.App, window *windowState, edit editExposure) {
 	}
 	ui.DynamicOn(window.filter.Get, func(tab int) {
 		ui.Column().Style(transition(uimotion.Segment), s.Gap(8), s.NoShrink(true)).Children(func() {
-			exitPreviewCard(a, edit)
+			exitPreviewCard(a, window, edit)
 			exitReportCard(a, window)
 			batchOutcomeBanner(a, window)
 			renderUnverifiedReportBanner(a, window)
-			usageNotices(a, edit)
+			usageNotices(a, window, edit)
 			ui.Show(func() bool {
 				return window.batch != nil && window.batch.active.Get() || isBatchPreview(a.Model().ExposurePreview)
 			}, func() {
@@ -704,25 +705,32 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 
 func (v *listRow) actions(a *app.App, r member, edit editExposure) {
 	v.read = func() { a.Read(r.RowID, "") }
-	v.menu = []action{{"查看内容", v.read}, {"使用位置", func() {
+	v.menu = []action{{title: "查看内容", run: v.read}, {title: "使用位置", run: func() {
 		host := p.Codex
 		if hosts := a.Model().InstalledHosts; len(hosts) > 0 {
 			host = hosts[0]
 		}
 		a.InspectSkill(inspectRow(a.Model(), r.id, r.Row), p.SurfaceScope{Host: host, Workspace: r.Workspace})
 	}}}
-	if r.Workspace == "" && (r.original != nil || r.lost) && edit != nil && edit.openExit != nil {
+	if r.Workspace == "" && r.claims != nil && edit != nil && edit.openExit != nil {
 		if slices.ContainsFunc(ui.Untrack(a.Model).Records.Claims, func(c p.Claim) bool {
 			return c.ID == r.id && c.Level != p.Disabled && c.Level != p.Unselected
 		}) {
 			v.menu = append(v.menu, action{title: "全部停用", run: func() { edit.openExit(v.key+":stop-all", r.id, app.ExitStopAll, "") }})
 		}
-		v.menu = append(v.menu, action{title: "解除管理", run: func() { edit.openExit(v.key+":release", r.id, app.ExitRelease, "") }})
+		disabled := func() bool {
+			m := a.Model()
+			return m.Loading || m.Progress != nil || m.Updates.Busy() || len(m.PendingExposure) != 0 ||
+				m.ExposureRechecking || m.ExposurePreview != nil || v.window.loadReport.Peek()
+		}
+		v.menu = append(v.menu, action{title: "移除", disabled: disabled, run: func() {
+			if !disabled() {
+				edit.openExit(v.key+":release", r.id, app.ExitRelease, "")
+			}
+		}})
 	}
-	if r.lost && edit != nil && edit.openExit != nil {
+	if r.lost {
 		v.statusBadge = "原文件失联"
-		v.actionLabel = "解除管理"
-		v.actionRun = func() { edit.openExit(v.key+":release", r.id, app.ExitRelease, "") }
 	}
 	for _, copy := range r.BindableCopies {
 		open := ui.NewSignal(false)
@@ -731,7 +739,7 @@ func (v *listRow) actions(a *app.App, r member, edit editExposure) {
 		if len(r.BindableCopies) > 1 {
 			label += " " + copy.AsFound
 		}
-		v.menu = append(v.menu, action{label, func() { open.Set(true) }})
+		v.menu = append(v.menu, action{title: label, run: func() { open.Set(true) }})
 		mappingPanel(a, open, "设置来源绑定", 520, func(finish func(error)) { mappingChooser(a, copy, finish) })
 	}
 }

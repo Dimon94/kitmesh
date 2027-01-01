@@ -862,7 +862,7 @@ func exposureDialog(a *app.App) editExposure {
 			if d.RecordOnly {
 				summary = name + " 已仅移除管理记录（未改动磁盘目录或 AI 配置）。"
 			}
-			e.release.Set(releaseNotice{title: summary, id: d.ID, recordOnly: d.RecordOnly})
+			e.release.Set(releaseNotice{report: report, title: summary, id: d.ID, recordOnly: d.RecordOnly})
 			e.outcomes.Set(next)
 			return
 		}

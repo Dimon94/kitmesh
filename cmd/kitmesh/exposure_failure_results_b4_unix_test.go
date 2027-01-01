@@ -1400,7 +1400,7 @@ func TestBatch4ReviewFR4ExitRowOutcomesMatrixAndRepros(t *testing.T) {
 				case "one":
 					clickAll(t, v, "alpha · Codex")
 				case "release":
-					clickAll(t, v, "更多 alpha", "解除管理")
+					clickAll(t, v, "更多 alpha", "移除")
 				default:
 					clickAll(t, v, "更多 alpha", "全部停用")
 				}

@@ -91,7 +91,7 @@ func TestUsageB5Feedback(t *testing.T) {
 					t.Fatal(v.Texts())
 				}
 			case "解除管理", "重新接管":
-				clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用", "更多 alpha", "解除管理", "确认解除管理")
+				clickAll(t, v, "交给 KitMesh 接管", "Codex", "确认接管并启用", "更多 alpha", "移除", "确认解除管理")
 				require("已解除 alpha 的管理 · 原文件已保留在 "+filepath.Join(l.Home, "alpha"), "这是最后一个已管理技能。现在没有由 KitMesh 管理的技能。", "之前的启动和近 30 天历史仍按当时用法计算，不会被清除。")
 				if scenario == "解除管理" {
 					clickAll(t, v, "知道了")
@@ -206,7 +206,7 @@ func TestUsageB5History(t *testing.T) {
 			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 640)
 			defer v.Close()
 			if scenario == "历史损坏解除最后一项" {
-				clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+				clickAll(t, v, "更多 alpha", "移除", "确认解除管理")
 				if len(a.Model().Records.Managed) != 0 || !v.HasText("已解除 alpha 的管理") {
 					t.Fatal(v.Texts())
 				}
@@ -270,7 +270,7 @@ func TestUsageB5Reinstall(t *testing.T) {
 			state := newWindowState(a)
 			v := ui.NewTester(func() { mainWindow(a, l, state) }, 860, 594)
 			defer v.Close()
-			clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+			clickAll(t, v, "更多 alpha", "移除", "确认解除管理")
 			a.Rescan()
 			v.Advance(time.Second)
 			if !v.HasText("现在没有由 KitMesh 管理的技能") {
@@ -609,10 +609,10 @@ func TestUsageB5ExitSaving(t *testing.T) {
 				case "全停":
 					clickAll(t, v, "更多 alpha", "全部停用")
 				case "解除":
-					clickAll(t, v, "更多 alpha", "解除管理")
+					clickAll(t, v, "更多 alpha", "移除")
 					confirm = "确认解除管理"
 				case "仅移除记录":
-					clickAll(t, v, "解除管理")
+					clickAll(t, v, "更多 alpha", "移除")
 					confirm = "确认仅移除记录"
 				}
 				if result == "失败" {
@@ -742,12 +742,12 @@ func TestUsageB5ReleaseNote(t *testing.T) {
 				}
 				a.Rescan()
 				v.Advance(time.Second)
-				clickAll(t, v, "解除管理", "确认仅移除记录")
+				clickAll(t, v, "更多 alpha", "移除", "确认仅移除记录")
 			} else {
 				if scenario == "统计失败" {
 					testkit.Write(t, filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "load-history.json"), "bad")
 				}
-				clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+				clickAll(t, v, "更多 alpha", "移除", "确认解除管理")
 			}
 			title := "已解除 alpha 的管理 · 原文件已保留在 " + filepath.Join(l.Home, "alpha")
 			if only {
@@ -898,7 +898,7 @@ func TestUsageB5ExitRecheck(t *testing.T) {
 			case "解除":
 				action = app.ExitRelease
 				confirm = "确认解除管理"
-				clickAll(t, v, "更多 alpha", "解除管理")
+				clickAll(t, v, "更多 alpha", "移除")
 			default:
 				clickAll(t, v, "更多 alpha", "全部停用")
 			}

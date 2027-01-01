@@ -504,14 +504,14 @@ func TestLoadReportS26LastReleaseEmptyAndBlocked(t *testing.T) {
 		v := ui.NewTester(func() { mainWindow(a, l, newWindowState(a)) }, 860, 640)
 		defer v.Close()
 
-		clickAll(t, v, "更多 solo", "解除管理", "确认解除管理")
+		clickAll(t, v, "更多 solo", "移除", "确认解除管理", "知道了")
 		afterRelease := time.Now().UTC().Truncate(time.Second)
 		testkit.Write(t, filepath.Join(l.Home, ".claude/projects/demo/after.jsonl"),
 			fmt.Sprintf(`{"type":"attachment","attachment":{"type":"skill_listing","isInitial":true},"timestamp":%q}`, afterRelease.Format(time.RFC3339)))
 		a.RecheckExposure()
 		v.Frame()
 
-		clickAll(t, v, "近 30 天少加载约 990 token")
+		clickAll(t, v, "关闭", "近 30 天少加载约 990 token")
 		requireTexts(t, v, "Claude Code", "0 → 0", "近 30 天，AI 启动时少加载约 990 token")
 
 		snaps, err := h.Load()

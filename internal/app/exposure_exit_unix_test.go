@@ -537,3 +537,64 @@ func TestExitFailurePreservesAllSharedReaders(t *testing.T) {
 		t.Fatal("撤回失败后磁盘或登记与报告不符")
 	}
 }
+
+func TestRemoveManagedSkillReadback(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "antigravity")
+	_, other, _ := batch1InstallPersonal(t, l, "other", map[p.Host]p.ExposureLevel{p.Antigravity: p.Indexed})
+	rule := filepath.Join(l.Home, ".gemini", "GEMINI.md")
+	table := filepath.Join(l.Home, ".gemini/config/skills/kitmesh-skill-index/catalog.tsv")
+	keptTable := readFile(t, table)
+	_, sk, orig := batch1InstallPersonal(t, l, "alpha", map[p.Host]p.ExposureLevel{p.Codex: p.Indexed, p.Antigravity: p.Indexed})
+	file := filepath.Join(string(orig.Path), "SKILL.md")
+	keptFile, keptRule := readFile(t, file), readFile(t, rule)
+	reg := filepath.Join(support(l), "registry.json")
+	link := filepath.Join(l.Home, ".agents/skills/alpha")
+	testkit.Write(t, reg, strings.Replace(string(readFile(t, reg)), `"directorySlug":"alpha"`, fmt.Sprintf(`"directorySlug":"alpha","confirmedSharedLinks":[{"path":%q,"device":1,"inode":1,"creationSeconds":1,"creationNanoseconds":0}]`, link), 1))
+	before := readFile(t, reg)
+	a := app.Open(l)
+	preview := func() *app.ExposureConfirm {
+		t.Helper()
+		c := a.PreviewExit("alpha", sk.ID, app.ExitRelease, "")
+		if c.ID == 0 || c.Err != nil {
+			t.Fatalf("移除预览失败：%+v", c)
+		}
+		return c
+	}
+	stale := preview()
+	a.Rescan()
+	c := preview()
+	if err := a.ConfirmExposurePlan(stale.ID); err != nil || a.Model().ExposurePreview != c || !bytes.Equal(before, readFile(t, reg)) {
+		t.Fatal("重扫前的确认影响了新预览或登记")
+	}
+	check := func(items []app.ExitItem, status app.ExitStatus) {
+		t.Helper()
+		for kind, path := range map[app.ExitItemKind]string{
+			app.ExitEntry:    filepath.Join(l.Home, ".codex/skills/alpha"),
+			app.ExitIndex:    filepath.Join(l.Home, ".codex/skills/kitmesh-skill-index/catalog.tsv"),
+			app.ExitRegistry: reg, app.ExitAuthorization: link,
+		} {
+			if !slices.ContainsFunc(items, func(i app.ExitItem) bool { return i.Kind == kind && i.Path == path && i.Status == status }) {
+				t.Fatalf("缺少 %s %s %s：%+v", kind, status, path, items)
+			}
+		}
+		exitItem(t, items, app.ExitPreserved, "", string(orig.Path))
+	}
+	check(c.Exit.Items, app.ExitNotRun)
+	if err := a.ConfirmExposurePlan(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	report := a.Model().ExposureReport
+	if report == nil || report.Exit == nil || report.Exit.Stage != app.ExitComplete {
+		t.Fatalf("移除未核实：%+v", report)
+	}
+	check(report.Exit.Items, app.ExitRemoved)
+	after := readFile(t, reg)
+	if err := a.ConfirmExposurePlan(c.ID); err != nil || a.Model().ExposureReport != report || !bytes.Equal(after, readFile(t, reg)) {
+		t.Fatal("重复消费了移除确认")
+	}
+	records := app.Open(l).Model().Records
+	if len(records.Managed) != 1 || records.Managed[0].ID != other.ID || len(records.Claims) != 1 || records.Claims[0].ID != other.ID || !bytes.Equal(keptTable, readFile(t, table)) || !bytes.Equal(keptRule, readFile(t, rule)) || !bytes.Equal(keptFile, readFile(t, file)) {
+		t.Fatal("移除影响其他受管技能、索引、规则或原件")
+	}
+}

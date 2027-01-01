@@ -134,16 +134,20 @@ def build(work):
                    env=dict(os.environ, GOFLAGS=f"-overlay={overlay}"), cwd=ROOT, check=True)
     binary = work / "kitmesh"
     shutil.copy2(ROOT / ".build/desktop/darwin/arm64/automation/kitmesh", binary)
+    build_seed(work)
+    source = work / "monitor.swift"
+    source.write_text(MONITOR)
+    subprocess.run(["swiftc", source, "-o", work / "monitor"], check=True)
+    return binary
+
+
+def build_seed(work):
     source = work / "seed.go"
     source.write_text(SEED)
     overlay = work / "seed.json"
     save(overlay, {"Replace": {str(ROOT / "cmd/fixture/main.go"): str(source)}})
     subprocess.run(["go", "build", "-overlay", overlay, "-o", work / "seed", "./cmd/fixture"],
                    cwd=ROOT, check=True)
-    source = work / "monitor.swift"
-    source.write_text(MONITOR)
-    subprocess.run(["swiftc", source, "-o", work / "monitor"], check=True)
-    return binary
 
 
 def git(root, *args):

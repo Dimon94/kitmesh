@@ -60,6 +60,7 @@ type ExitItem struct {
 	Status     ExitStatus
 	Kind       ExitItemKind
 	Path       string
+	IndexRow   string // 撤行时对应的技能入口，Path 仍指向索引表。
 	FailedPath string
 	Reason     string
 	RawErr     string
@@ -205,8 +206,8 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 			}
 			d.Items = append(d.Items, item)
 			for _, table := range t.Work.IndexFiles {
-				item.Path, item.Kind, item.Status = table, ExitIndex, ExitNotRun
-				d.Items = append(d.Items, item)
+				d.Items = append(d.Items, ExitItem{Host: t.Claim.Host, Dir: d.Original, Path: table, Kind: ExitIndex, Status: ExitNotRun,
+					IndexRow: filepath.Join(t.Path, "SKILL.md")})
 			}
 			switch {
 			case t.Work.AppendRule:

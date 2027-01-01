@@ -213,7 +213,7 @@ func TestBatch3S7EndToEndStopHostStopAllReleaseAndReTakeover(t *testing.T) {
 	beforeIdx := mustBytes(codexIdx)
 	beforeAlphaCodex := mustBytes(filepath.Join(l.Home, ".codex/skills/alpha/SKILL.md"))
 	clickAll(t, v, "alpha · Codex")
-	for _, want := range []string{"停用 alpha 在 Codex 上的入口", "单个停用", "独立旧入口仍可能被调用", "不标彻底停用", "将要撤", "确认停用"} {
+	for _, want := range []string{"停用 alpha 在 Codex 上的入口", "单个停用", "独立旧入口仍可能被调用", "不标彻底停用", "将撤回", "确认停用"} {
 		if !has(want) {
 			t.Fatalf("单停披露缺少 %q：%v", want, v.Texts())
 		}
@@ -225,6 +225,9 @@ func TestBatch3S7EndToEndStopHostStopAllReleaseAndReTakeover(t *testing.T) {
 	assertPreserved("单停取消")
 
 	clickAll(t, v, "alpha · Codex", "确认停用")
+	if !has("已更新专属入口") || !has("共享入口仍可读") || has("已彻底停用") {
+		t.Errorf("停用结果未说明共享入口仍可读：%v", v.Texts())
+	}
 	if _, err := os.Stat(filepath.Join(l.Home, ".codex/skills/alpha")); !os.IsNotExist(err) {
 		t.Fatalf("单停 Codex 后受管入口仍在：%v", err)
 	}
@@ -761,10 +764,10 @@ func TestBatch3S7ExitDisclosureRenderAndStale(t *testing.T) {
 			"停用 alpha 在 Codex 上的入口",
 			"单个停用",
 			"仍由 KitMesh 管理，保留列表条目和原文件。",
-			"先撤回 KitMesh 创建的入口和索引，再保存停用。",
+			"先撤回受管入口和本技能的索引行，再保存停用。",
 			"独立旧入口仍可能被调用",
 			"不改共享入口，不标彻底停用。",
-			"将要撤",
+			"将撤回",
 			"保留",
 			"已缺失",
 			"确认停用",
@@ -774,7 +777,7 @@ func TestBatch3S7ExitDisclosureRenderAndStale(t *testing.T) {
 			}
 		}
 		if strings.Contains(joined, "未执行") {
-			t.Fatalf("预览中的 ExitNotRun 必须显示“将要撤”而非“未执行”：%v", v.Texts())
+			t.Fatalf("预览中的 ExitNotRun 必须显示“将撤回”而非“未执行”：%v", v.Texts())
 		}
 		clickAll(t, v, "取消")
 		assertSameDigests(t, "取消单停零写入", before, treeDigests(t, l.Home, l.ConfigDir))
@@ -974,8 +977,8 @@ func TestBatch3S9ExitReportFiveCategoriesRisksAndReadOnlyRecheck(t *testing.T) {
 					t.Fatalf("阶段 %s 缺少 %q：%v", tc.stage, want, v.Texts())
 				}
 			}
-			if strings.Contains(joined, "将要撤") {
-				t.Fatalf("结果中的 ExitNotRun 必须显示“未执行”而非“将要撤”：%v", v.Texts())
+			if strings.Contains(joined, "将撤回") {
+				t.Fatalf("结果中的 ExitNotRun 必须显示“未执行”而非“将撤回”：%v", v.Texts())
 			}
 			for _, replay := range []string{"重试", "继续执行", "重新执行", "再次执行"} {
 				if _, ok := v.AccessNamed(replay); ok {

@@ -178,6 +178,7 @@ type IndexHealth struct {
 	FirstTurn, OnDemand Count
 	SuggestCLI          bool
 	Protected           bool
+	ToolUnavailable     bool // 应用自带的查询工具不可用，重建索引无法恢复。
 	TablePath           string
 	Issues              []Issue
 }

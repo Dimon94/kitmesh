@@ -2,6 +2,9 @@ package projection
 
 import (
 	"cmp"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
@@ -28,6 +31,14 @@ func (s *Projection) ApplyIndexAction(host p.Host, records p.Records) (skipped [
 	rows, rowErr := s.wantedRows(t, records)
 	skipped = indexSkips(host, rowErr)
 	if err := s.writeIndexRows(t, rows, rowErr == nil, true); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			dir := t.IndexPath
+			var path *os.PathError
+			if errors.As(err, &path) && path.Op == "mkdir" {
+				dir = filepath.Dir(path.Path)
+			}
+			return skipped, []p.Issue{{Path: dir, Reason: "无法写入索引。请恢复 " + dir + " 的写入权限。", RawErr: err.Error()}}
+		}
 		return skipped, flatten(err)
 	}
 	if len(rows) == 0 && len(skipped) != 0 {

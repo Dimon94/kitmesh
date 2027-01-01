@@ -438,7 +438,12 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 			})
 			continue
 		}
-		const retained = "仍保留在列表中；以后可直接从这里恢复用法。"
+		retained := "仍保留在列表中；以后可直接从这里恢复用法。"
+		if o.stoppedAll && !slices.ContainsFunc(a.Model().Catalog.Skills, func(skill p.Skill) bool {
+			return skill.Workspace == "" && skill.ID == o.id
+		}) {
+			retained = "仍保留在列表中。请先恢复原文件，再重新启用。"
+		}
 		if o.stoppedAll && o.exitSummary != "" {
 			o.exitSummary += retained
 		}

@@ -894,6 +894,16 @@ func batchTargetLine(m app.SkillReadModel, t p.InstallTarget) (title, detail str
 		}
 	}
 	title = name + " · " + host
+	if oldLevel == t.Claim.Level {
+		work := "补齐入口"
+		switch oldLevel {
+		case p.Indexed:
+			work += "和索引"
+		case p.Disabled:
+			work = "撤回残留入口"
+		}
+		return title, fmt.Sprintf("档位不变（%s），%s　%s", levelNames[oldLevel], work, t.Path)
+	}
 	if t.Claim.Level == p.Disabled {
 		detail = fmt.Sprintf("%s → 停用 · 撤回 %s，仍保留在 KitMesh 中管理", levelNames[oldLevel], t.Path)
 		return title, detail
@@ -989,7 +999,7 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 			}
 			renderBatchConflictCount(c.Impact.Targets)
 			if c.HasSharedReadable {
-				ui.Text("共享入口仍可读 · 不会彻底停用").Style(s.FontWeight(s.Semibold))
+				ui.Text(sharedExposureNote(c)).Style(s.FontWeight(s.Semibold))
 			}
 
 			// 跳过项高亮块（仅因手改、冲突等真实原因跳过才显示原因与处理提示；不同原因按 AI 分组）

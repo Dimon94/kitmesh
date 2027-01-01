@@ -66,6 +66,13 @@ func TestBatch3ExitPreservesOtherIndexBytes(t *testing.T) {
 				status = app.ExitNotRun
 			}
 			exitItem(t, c.Exit.Items, status, "", filepath.Join(support(l), "registry.json"))
+			for _, path := range []string{table, cli} {
+				if !slices.ContainsFunc(c.Exit.Items, func(i app.ExitItem) bool {
+					return i.Kind == app.ExitIndex && i.Path == path && i.Status == app.ExitNotRun && i.IndexRow == alpha
+				}) {
+					t.Errorf("未披露具体撤行范围：%+v", c.Exit.Items)
+				}
+			}
 			testkit.Write(t, table, header+selected+other)
 			testkit.Write(t, cli, withTarget)
 			if err := a.ConfirmExposurePlan(c.ID); err != nil {

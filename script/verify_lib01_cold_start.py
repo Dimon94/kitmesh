@@ -7,7 +7,21 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import time
+
+
+MACOS_PRIVATE_ROOTS = ("/private/var", "/private/tmp", "/private/etc")
+
+
+def standardize_path(path):
+    resolved = Path(path).expanduser().resolve()
+    if sys.platform == "darwin":
+        text = str(resolved)
+        for prefix in MACOS_PRIVATE_ROOTS:
+            if text == prefix or text.startswith(f"{prefix}/"):
+                return Path(text.removeprefix("/private"))
+    return resolved
 
 
 def skill(path, name, description, body):
@@ -27,7 +41,11 @@ def load_rows(path, mode):
 
 
 def start_and_read(app, home, log, index, mode, witness):
-    binary = str(app / "Contents/MacOS/KitMesh")
+    app = Path(app)
+    binaries = {
+        str(app / "Contents/MacOS/KitMesh"),
+        str(app.resolve() / "Contents/MacOS/KitMesh"),
+    }
     proc = subprocess.Popen([
         "/usr/bin/open", "-n", "-W", "--env", f"HOME={home}", "--env", f"CFFIXED_USER_HOME={home}",
         "--stdout", str(log), "--stderr", str(log), app,
@@ -40,7 +58,7 @@ def start_and_read(app, home, log, index, mode, witness):
                 running = subprocess.check_output(["/bin/ps", "-axo", "pid=,comm="], text=True)
                 for line in running.splitlines():
                     process_id, command = line.strip().split(maxsplit=1)
-                    if command == binary:
+                    if command in binaries:
                         pid = int(process_id)
                         break
             if pid is not None and index.is_file():
@@ -59,6 +77,7 @@ def start_and_read(app, home, log, index, mode, witness):
 
 
 def run_case(app, home, mode, install_a):
+    home = standardize_path(home)
     originals = home / "originals"
     originals.mkdir(parents=True)
     registry = home / "Library/Application Support/com.dimon.kitmesh/registry.json"
@@ -139,7 +158,7 @@ def main():
     parser = argparse.ArgumentParser(description="用独立 KitMesh 进程重开隔离 S10 家目录。")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    output = args.output.resolve()
+    output = standardize_path(args.output)
     output.mkdir(parents=True)
     built = Path(".build/DerivedData/Build/Products/Debug/KitMesh.app").resolve(strict=True)
     bundle = output / "KitMesh.app"

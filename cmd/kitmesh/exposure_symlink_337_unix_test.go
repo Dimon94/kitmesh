@@ -73,6 +73,10 @@ func TestExposure337ReopenWithLinkedEntryAfterStop(t *testing.T) {
 	if !bytes.Equal(saved, registryBytes(t, l)) {
 		t.Fatal("重开或使用检查改写了停用登记")
 	}
+	reopened.click("关闭")
+	if !reopened.view.HasExactText(linkedRootAlert337) {
+		t.Fatal("关闭使用检查后主窗丢失目录告警")
+	}
 	t.Log("重开主窗告警，使用检查显示 Codex 仍可读到入口，登记字节和原入口都保留")
 
 	requireExposure337(t, os.Remove(root))

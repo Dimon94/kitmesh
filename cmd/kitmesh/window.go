@@ -504,7 +504,7 @@ func usageNotices(a *app.App, window *windowState, edit editExposure) {
 			return
 		}
 		var linkedRoots []string
-		if m.ActiveScope() == app.Personal {
+		if m.ActiveScope() == app.Personal && m.Inspection == nil {
 			for _, root := range m.Roots {
 				if root.LinkedHostRoot {
 					linkedRoots = append(linkedRoots, root.Path)

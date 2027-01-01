@@ -468,6 +468,7 @@ func (t *Takeover) Restore(d p.Distribution) error {
 		if err := checkTree(string(d.OriginalSourcePath), d.OriginalContentSHA256); err != nil {
 			return err
 		}
+		partialOriginal = d.OriginalSourcePath
 	case exists:
 		if row.OffHere || len(row.Agents) == 0 {
 			return fmt.Errorf("%s：库中名单无法核实为部分恢复", d.SkillName)
@@ -602,12 +603,20 @@ func (t *Takeover) verifyRestored(d p.Distribution, row magpieSkill) error {
 	if err := checkTree(string(original.Path), d.OriginalContentSHA256); err != nil {
 		return err
 	}
+	if !d.WasRemovedFromMagpie && original.Path != d.OriginalSourcePath {
+		return fmt.Errorf("%s：原分发路径已变化。请核对保留的原件", path)
+	}
 	for _, host := range d.RevokedHosts {
 		paths := t.hostPaths(host, row.Name)
-		if !slices.ContainsFunc(paths, func(entry string) bool {
-			_, known := t.ownedPlacement(row, entry, original.Path)
-			return known
-		}) {
+		var verified bool
+		for _, entry := range paths {
+			exists, known := t.ownedPlacement(row, entry, original.Path)
+			if exists && !known {
+				return fmt.Errorf("%s：无法核实为恢复的原入口。请保留现场", entry)
+			}
+			verified = verified || known
+		}
+		if !verified {
 			return fmt.Errorf("%s：恢复名单后仍无法核实入口 %s", path, paths[0])
 		}
 	}

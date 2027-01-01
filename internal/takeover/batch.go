@@ -14,14 +14,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/registry"
 )
 
-type batchEntry interface {
-	Start(p.MagpieScope) (p.Batch, error)
-	Current() (p.Batch, error)
-	Resume(p.BatchID) (p.Batch, error)
-	SelectSource(p.GroupID, p.CanonicalPath) (p.Batch, error)
-}
-
-var _ batchEntry = (*Takeover)(nil)
+var _ p.MagpieTakeover = (*Takeover)(nil)
 
 // HistoryError 同批次结果一起返回。批次已完成，可继续查看结果。
 type HistoryError struct{ Err error }
@@ -59,6 +52,7 @@ func (t *Takeover) Details(id p.BatchID) (BatchDetails, error) {
 
 func (j *journal) details() BatchDetails {
 	out := BatchDetails{TakeoverSummary: p.TakeoverSummary{ToolName: j.ToolName, BackupPath: j.BackupDirectory}}
+	out.IsUndo = j.Status == p.BatchUndoing || j.Status == p.BatchUndone
 	for _, d := range j.Skills {
 		row := j.Disclosures[d.SkillName]
 		switch {
@@ -66,6 +60,12 @@ func (j *journal) details() BatchDetails {
 			out.Disabled++
 		case row.Unselected:
 			out.Unselected++
+		case out.IsUndo:
+			if d.Phase == p.PhaseUndone {
+				out.SucceededCount++
+			} else if j.Status == p.BatchUndoing && d.FailureReason != "" && len(d.RevokedHosts) != 0 {
+				out.FailedCount++
+			}
 		case d.Phase == p.PhaseCompleted:
 			out.SucceededCount++
 		default:

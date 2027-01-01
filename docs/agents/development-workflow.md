@@ -75,7 +75,7 @@
 
 ## 6. 验证
 
-运行当前变更适用的 canonical 命令和仓库规定检查。命令从配置和 CI 发现，不自行发明变体；本机验收入口保留根 repo://AGENTS.md `<project>` 的 `script/build_and_run.sh --verify` 与 `xcodebuild test`。按受影响边界选择必要检查：
+运行当前变更适用的 canonical 命令和仓库规定检查。命令从配置和 CI 发现，不自行发明变体；本机验收入口遵循根 repo://AGENTS.md `<project>`（当前基线为 `script/build_desktop.sh darwin/arm64`、`go vet ./...` 与 `go test -skip '^TestDesktopTray$' ./...`；仅在涉及托盘或窗口退出生命周期时于有图形桌面的 macOS 单独运行 `TestDesktopTray`；`KitMesh/` 旧版 SwiftUI 工程仅作对照参照）。按受影响边界选择必要检查：
 
 1. 受影响链路的端到端测试。
 2. 受影响的隔离测试。

@@ -20,22 +20,34 @@ KitMesh 在 Mac 上统一管理 Codex、Claude Code、Pi 和 Antigravity 的 Ski
 
 ## 本地运行
 
-要求 macOS 14+、Xcode 26 或兼容的 Swift 6 工具链。
+当前桌面应用基于 Go（版本见 `go.mod`）与 MyGo Native UI（`cmd/kitmesh/`、`internal/`），配套技能搜索 CLI 位于 `cmd/skill-search/`。
+
+构建桌面应用（输出至 `.build/desktop/<目标>/kitmesh`，Windows 为 `kitmesh.exe`）：
 
 ```bash
-./script/build_and_run.sh --verify
+script/build_desktop.sh darwin/arm64
 ```
+
+另支持 `windows/amd64` 与 `linux/amd64` 目标；构建完成后运行输出的二进制启动应用。
 
 ## 验证
 
+日常代码检查与整包测试（跳过会打开真实 macOS 窗口的 `TestDesktopTray`）：
+
 ```bash
-xcodebuild test \
-  -project KitMesh.xcodeproj \
-  -scheme KitMesh \
-  -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath .build/DerivedData \
-  CODE_SIGNING_ALLOWED=NO
+go vet ./...
+go test -skip '^TestDesktopTray$' ./...
 ```
+
+`cmd/kitmesh/desktop_test.go` 中的 `TestDesktopTray` 会启动真实 macOS 窗口并驱动系统状态栏菜单，日常整包测试须用 `-skip '^TestDesktopTray$'` 跳过；仅在改动托盘、窗口隐藏/恢复或退出生命周期时，于有图形桌面的 macOS 单独运行：
+
+```bash
+go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh
+```
+
+### 旧版 SwiftUI 对照代码
+
+仓内保留的 `KitMesh/`、`KitMesh.xcodeproj` 与 `script/build_and_run.sh` 为第一版 macOS SwiftUI 实现，当前仅作对照参照，不再作为功能开发基线。如需对照运行或验证旧版工程，要求 macOS 14+ 与兼容的 Swift 6 / Xcode 工具链，入口见 `script/build_and_run.sh` 与 `.github/workflows/ci.yml`。
 
 ### 本地钩子与卫生检查
 
@@ -64,4 +76,4 @@ MIT
 
 ## 远程状态
 
-代码、Issues 与 GitHub Actions（`.github/workflows/ci.yml`、`.github/workflows/comment-lint.yml`、`.github/workflows/hygiene.yml`）托管于公开仓库 `Dimon94/kitmesh`。
+代码、Issues 与 GitHub Actions（`.github/workflows/desktop.yml`、`.github/workflows/mcp.yml`、`.github/workflows/mcp-panel.yml`、`.github/workflows/comment-lint.yml`、`.github/workflows/hygiene.yml`，以及旧版 Swift 对照的 `.github/workflows/ci.yml`）托管于公开仓库 `Dimon94/kitmesh`。

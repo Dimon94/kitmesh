@@ -46,9 +46,12 @@ Blocked by: #12 #15
 
 仓库在 GitHub Actions 上执行以下 workflow：
 
-- repo://.github/workflows/ci.yml：在 `macos-15` 上运行 `xcodebuild test`。
+- repo://.github/workflows/desktop.yml：在 `windows-2025` 与 `ubuntu-24.04` 上通过 `script/build_desktop.sh <target> --automation` 构建 Go 桌面应用并运行 `script/verify_desktop.py`。
+- repo://.github/workflows/mcp.yml：在 `macos-15` 上对 `internal/mcp/transport`、`internal/mcp/run`、`internal/mcp/router` 运行 `go test -count=1 -race -v`。
+- repo://.github/workflows/mcp-panel.yml：手动触发（`workflow_dispatch`），在 `windows-2025` 与 `ubuntu-24.04` 上构建 `--automation` 产物并运行 `script/verify_mcp.py`。
 - repo://.github/workflows/comment-lint.yml：在 `ubuntu-latest` 上运行 `tools/comment-lint/check.py`。
 - repo://.github/workflows/hygiene.yml：在 `ubuntu-latest` 上执行 `git diff --check`、shell 语法与工具单元测试、`tools/check-git.sh`（PR / merge_group 含 `--check-wip`）、`tools/check-governance.py` 与 `tools/check-structure.sh`。
+- repo://.github/workflows/ci.yml：仅当旧版 SwiftUI 对照代码（`KitMesh/`、`KitMeshTests/`、`KitMesh.xcodeproj`）变更时触发，在 `macos-15` 上运行 `xcodebuild` 构建与测试。
 
 本地启用 pre-commit 钩子与复现卫生检查：
 

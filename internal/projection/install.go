@@ -91,46 +91,50 @@ func (s *Projection) InstallContext(ctx context.Context, approved p.Impact, comm
 	}
 	for _, host := range hosts {
 		group := byHost[host]
-		t := results[group[0]].Target
-		var wanted []indexRow
-		writeIndex := false
-		for _, i := range group {
-			target := results[i].Target
-			if target.Work.AddIndexRow {
-				wanted = append(wanted, rows[i])
-			}
-			if target.Work.AddIndexRow || len(target.Work.IndexFiles) > 0 {
-				t, writeIndex = target, true
-			}
-		}
-		disk, err := s.checkedIndex(t, committed)
-		if err == nil && writeIndex {
-			disk, err = s.addIndexRows(t, wanted, disk)
-		}
-		ruleDone := false
-		var ruleErr error
-		for _, i := range group {
-			r := &results[i]
-			checkIndex(r, rows[i], disk, err)
-			if r.Target.RulePath == "" {
-				continue
-			}
-			if r.Index != p.Verified {
-				checkRule(r, nil)
-				continue
-			}
-			if !ruleDone {
-				if r.Target.Work.AppendRule {
-					ruleErr = updateRule(r.Target)
-				} else {
-					ruleErr = inspectRule(r.Target)
-				}
-				ruleDone = true
-			}
-			checkRule(r, ruleErr)
-		}
+		s.installIndex(group, results, rows, committed)
 	}
 	return results
+}
+
+func (s *Projection) installIndex(group []int, results []p.Readback, rows []indexRow, committed p.Records) {
+	t := results[group[0]].Target
+	var wanted []indexRow
+	writeIndex := false
+	for _, i := range group {
+		target := results[i].Target
+		if target.Work.AddIndexRow {
+			wanted = append(wanted, rows[i])
+		}
+		if target.Work.AddIndexRow || len(target.Work.IndexFiles) > 0 {
+			t, writeIndex = target, true
+		}
+	}
+	disk, err := s.checkedIndex(t, committed)
+	if err == nil && writeIndex {
+		disk, err = s.addIndexRows(t, wanted, disk)
+	}
+	ruleDone := false
+	var ruleErr error
+	for _, i := range group {
+		r := &results[i]
+		checkIndex(r, rows[i], disk, err)
+		if r.Target.RulePath == "" {
+			continue
+		}
+		if r.Index != p.Verified {
+			checkRule(r, nil)
+			continue
+		}
+		if !ruleDone {
+			if r.Target.Work.AppendRule {
+				ruleErr = updateRule(r.Target)
+			} else {
+				ruleErr = inspectRule(r.Target)
+			}
+			ruleDone = true
+		}
+		checkRule(r, ruleErr)
+	}
 }
 
 func (s *Projection) installTarget(t p.InstallTarget, records p.Records, profiles map[p.Host]p.Profile, scan p.ScanResult, origins *sources) (p.Entry, error) {
@@ -144,23 +148,27 @@ func (s *Projection) installTarget(t p.InstallTarget, records p.Records, profile
 	if _, err := entrances(t, entry.Name, profiles[t.Claim.Host], scan, p.Catalog{}, false); err != nil {
 		return entry, err
 	}
+	return entry, installMissing(t, entry)
+}
+
+func installMissing(t p.InstallTarget, entry p.Entry) error {
 	files, err := filesFor(t, entry)
 	if err != nil {
-		return entry, err
+		return err
 	}
 	missing, err := files.inspect(t, true)
 	if err != nil || len(missing) == 0 {
-		return entry, err
+		return err
 	}
 	for _, file := range missing {
 		if !slices.Contains(t.Work.EntryFiles, file.path) {
-			return entry, unconfirmedGap(file.path)
+			return unconfirmedGap(file.path)
 		}
 	}
 	if err := installEntry(t.Path, missing); err != nil {
-		return entry, err
+		return err
 	}
-	return entry, entryReadback(t, files)
+	return entryReadback(t, files)
 }
 
 func unconfirmedGap(path string) error {

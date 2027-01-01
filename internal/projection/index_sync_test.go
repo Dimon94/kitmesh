@@ -330,21 +330,39 @@ func TestS12S7AntigravityRuleSegment(t *testing.T) {
 	if !maps.Equal(before, snapshot(t, index)) {
 		t.Fatalf("段冲突时索引不应变化")
 	}
-	testkit.Write(t, rule, text)
-	if err := os.Chmod(rule, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	const suffix = "\r\n# 用户后续追加\r\n保留末尾空格  "
+	testkit.Write(t, rule, text+suffix)
 
 	h := f.projector.SyncIndex(p.Antigravity, withLevel(f.records, p.Antigravity, p.Direct))
 	if h.State != p.IndexNotGenerated || len(h.Issues) != 0 {
 		t.Fatalf("最后一项退出应撤回：%+v", h)
 	}
-	equal(t, rule, personal)
+	equal(t, rule, personal+suffix)
 	after, err := os.Stat(rule)
-	if err != nil || !os.SameFile(prior, after) || after.Mode().Perm() != 0o600 {
-		t.Fatalf("应原地保留规则文件元数据：%v %v", after.Mode(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(prior, after) || after.Mode() != prior.Mode() {
+		t.Fatalf("应保留原规则文件及权限 %v，实际 %v", prior.Mode(), after.Mode())
 	}
 	absent(t, index)
+}
+
+func TestS12AntigravityRuleKeepsPreexistingEmptyFile(t *testing.T) {
+	l := testkit.New(t)
+	f := newFixture(t, l, "", "antigravity")
+	rule := filepath.Join(l.Home, ".gemini", "GEMINI.md")
+	testkit.Write(t, rule, "")
+	ids := f.installIndexed(map[p.Host]p.ExposureLevel{p.Antigravity: p.Indexed}, "alpha")
+	if text := read(t, rule); !strings.Contains(text, "<!-- kitmesh:skill-discovery:appended:0 -->") {
+		t.Fatalf("原有空文件应追加受管段：%q", text)
+	}
+
+	f.commit(registry.SetExposure([]p.Claim{{ID: ids[0], Host: p.Antigravity, Level: p.Direct}}))
+	if h := f.projector.SyncIndex(p.Antigravity, f.records); h.State != p.IndexNotGenerated || len(h.Issues) != 0 {
+		t.Fatalf("末项退出应撤回索引：%+v", h)
+	}
+	equal(t, rule, "")
 }
 
 func TestS12AntigravityRuleLinkedIsKept(t *testing.T) {

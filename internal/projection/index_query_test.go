@@ -83,6 +83,51 @@ func TestIndexQueryRealChineseTopFive(t *testing.T) {
 	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.IndexQueryMismatch, first, "正文")
 }
 
+func TestS14CLIIndexShrinksAndReopens(t *testing.T) {
+	l := testkit.New(t)
+	helper := testkit.SkillSearch(t, filepath.Join(l.Home, "app"))
+	f := newFixture(t, l, helper, "claude")
+	const total = 100
+	var dirs []string
+	for i := range total {
+		dirs = append(dirs, fmt.Sprintf("sample-%03d", i))
+	}
+	levels := map[p.Host]p.ExposureLevel{p.Claude: p.Indexed}
+	ids := f.installIndexed(levels, dirs...)
+	index := commitCLI(f, total)
+	assertSearch := func(names ...string) {
+		t.Helper()
+		var want strings.Builder
+		for _, name := range names {
+			fmt.Fprintln(&want, filepath.Join(filepath.Dir(index), name, "SKILL.md"))
+		}
+		if out, code := search(t, index, "sample-"); code != 0 || out != want.String() {
+			t.Fatalf("./search sample- 返回 %q，退出码 %d，预期 %q", out, code, want.String())
+		}
+	}
+	assertSearch(dirs[:5]...)
+
+	var moveToDirect []p.Claim
+	for _, id := range ids {
+		moveToDirect = append(moveToDirect, p.Claim{ID: id, Host: p.Claude, Level: p.Direct})
+	}
+	f.commit(registry.SetExposure(moveToDirect[:50]))
+	healthy(t, f.projector.SyncIndex(p.Claude, f.records), p.CLIIndex, 50)
+	assertSearch(dirs[50:55]...)
+
+	f.commit(registry.SetExposure(moveToDirect[50:]))
+	if h := f.projector.SyncIndex(p.Claude, f.records); h.State != p.IndexNotGenerated || h.Rows != (p.Count{Known: true}) || len(h.Issues) != 0 {
+		t.Fatalf("零条按需应撤回索引：%+v", h)
+	}
+	absent(t, index)
+	queryResult(t, f.projector.VerifyIndexQuery(t.Context(), p.Claude), p.NotApplicable, index, "零条")
+
+	f = newFixture(t, l, helper, "claude")
+	f.installIndexed(levels, "sample-reopened")
+	healthy(t, f.projector.InspectIndex(p.Claude, p.CLIIndex), p.CLIIndex, 1)
+	assertSearch("sample-reopened")
+}
+
 func TestIndexQuerySelectsUsableName(t *testing.T) {
 	l := testkit.New(t)
 	f := newFixture(t, l, testkit.SkillSearch(t, filepath.Join(l.Home, "app")), "claude")

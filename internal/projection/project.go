@@ -735,7 +735,7 @@ func replaceFileWithHook(path string, before []byte, existed bool, data []byte, 
 	return commit()
 }
 
-// piExtensionSource 是用户级 Pi 扩展，只注册 before_agent_start 与 input 两个钩子。
+// piExtensionSource 的首轮过滤、索引注入和停用拦截只作用于当前工作区。
 const piExtensionSource = `// KitMesh managed Pi extension for project-scoped skill exposure (schema v1).
 import fs from "node:fs";
 import path from "node:path";
@@ -759,10 +759,10 @@ export default function (pi: any) {
       return path.resolve(p);
     }
   }
-
   function inside(cwd: string, root: string): boolean {
+    if (typeof cwd !== "string" || typeof root !== "string" || !cwd.trim() || !root.trim()) return false;
     const r = real(root);
-    return cwd === r || cwd.startsWith(r + path.sep);
+    return cwd === r || cwd.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
   }
 
   pi.on("before_agent_start", async (event: any, ctx: any) => {
@@ -773,7 +773,8 @@ export default function (pi: any) {
     const hidden = new Set<string>();
     for (const [skillPath, level] of Object.entries(cfg.skills || {})) {
       if (level === "indexed" || level === "manualOnly" || level === "disabled") {
-        hidden.add(real(skillPath));
+        const meta = (cfg.skillMeta || {})[skillPath];
+        if (meta && inside(cwd, meta.projectRoot)) hidden.add(real(skillPath));
       }
     }
     opts.skills = opts.skills.filter((s: any) => !hidden.has(real(s.filePath || "")));

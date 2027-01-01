@@ -112,6 +112,9 @@ func (s *Projection) piProjectReader(expected *PiConfigSnapshot) func(ProjectTar
 		meta := cfg.SkillMeta[file]
 		switch level {
 		case p.ManualOnly:
+			if meta.ProjectRoot != string(target.Workspace) {
+				return projectConfigGap(path, "仅手动设置的工作区不符")
+			}
 		case p.Disabled:
 			if meta.ProjectRoot != string(target.Workspace) || meta.Name != name {
 				return projectConfigGap(path, "停用设置的工作区或技能名不符")

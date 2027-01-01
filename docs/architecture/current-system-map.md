@@ -6,12 +6,12 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 ## 当前事实
 
-- 产品：KitMesh，本地 macOS Agent Skill 管理与安全同步应用。
-- 当前阶段：扫描五个个人根与已注册项目根，覆盖 Claude Code、Codex、Pi 与 Antigravity。主窗口提供逐检出 Git 状态、手动 Check Run、安全 Update Run、来源映射、受限恢复与审计历史。接管、切档和旧版维护均经 AppModel intent，阅读器从 AppModel 按需取文件。
-- 技术栈：原生 Xcode macOS App、SwiftUI、Swift 6、macOS 14+。
-- 运行入口：`KitMesh/App/KitMeshApp.swift`；稳定本地入口为 `script/build_and_run.sh`。
+- 产品：KitMesh，面向 Codex、Claude Code、Pi 与 Antigravity 的本地 Agent Skill 与 MCP 管理及安全同步桌面应用。
+- 当前阶段：Go 桌面应用扫描五个个人根与已注册项目根，覆盖 Claude Code、Codex、Pi 与 Antigravity，并在同一主窗口提供「技能」与「MCP」分区；技能侧覆盖逐检出 Git 状态、手动 Check Run、安全 Update Run、来源映射、受限恢复、一键接管与审计历史，MCP 侧覆盖四宿主个人配置资源库与分配。
+- 技术栈：Go（版本见 `go.mod`）与 MyGo Native UI 桌面应用（`cmd/kitmesh/`、`internal/`）及配套 Go CLI（`cmd/skill-search/`），支持 macOS、Windows 与 Linux。
+- 运行入口：`cmd/kitmesh/main.go`；稳定构建入口为 repo://script/build_desktop.sh（如 `script/build_desktop.sh darwin/arm64`）。仓内保留的 `KitMesh/`、`KitMesh.xcodeproj` 与 repo://script/build_and_run.sh 为旧版第一版 macOS SwiftUI 实现，仅作对照参照。
 - 分发：本地构建；App Sandbox 关闭。签名、公证和 GitHub Releases 尚未实现。
-- 持久状态：Persistence actor 读写 `~/Library/Application Support/com.dimon.kitmesh/registry.json` 与独立的 `audit-history.json`。Registry v3 持有扫描根、所选本地原件的物理锚点、来源映射、逐检出观察、接管记录及可选的 Magpie 交接事实、四档主张与逐宿主索引偏好。v1/v2 校验后保留一次迁移前原字节并原子写入 v3，迁移时接管记录为空。运行、确认计划和当次检出选择为瞬态。
+- 持久状态：当前 Go 桌面应用由 `internal/registry` 与 `internal/audit` 读写系统用户配置目录下的 `com.dimon.kitmesh/registry.json` 与独立的 `audit-history.json`（macOS 下位于 `~/Library/Application Support/com.dimon.kitmesh/`；旧版 SwiftUI 对照代码由 `Persistence actor` 负责同路径读写）。Registry v3 持有扫描根、所选本地原件的物理锚点、来源映射、逐检出观察、接管记录及可选的 Magpie 交接事实、四档主张与逐宿主索引偏好。v1/v2 校验后保留一次迁移前原字节并原子写入 v3，迁移时接管记录为空。运行、确认计划和当次检出选择为瞬态。
 - 外部系统：通过唯一 Git seam 调用本机 `git`，全部命令非交互、屏蔽仓库 hooks，本地命令默认 3 秒超时、联网命令（`fetch`、`stagePublicRepository`）使用独立 30 秒超时；Check Run 只顺序 fetch，Update Run 只 fetch 单 upstream 并对被选工作树执行 `merge --ff-only <精确 SHA>`。App 退出时通过同一 seam 尽力终止在途 Git 子进程；重启不恢复 run。公开 GitHub 来源头像匿名拉取并本地缓存 7 天，私有与非 GitHub 来源零请求。公开 GitHub 仓库只用于 Issues；本地代码尚未推送。
 
 - 旧版迁移：首次启动前使用 repo://script/migrate_to_kitmesh.py，默认只读，显式传入 `--apply` 后迁移旧登记库、接管目录和受管宿主入口。常规启动只读取 KitMesh 数据目录。
@@ -30,7 +30,7 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 ## Go 桌面 MCP 个人配置
 
-repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
+repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `panel.ViewWith(loc, state.ctrl)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
 
 - repo://internal/mcp/panel/ 按服务器 ID 和宿主展示期望分配、配置读回及未完成动作。编辑窗用 `definition.Render` 回填，用 `Convert` 切换表单和单台 JSON。界面保留当前输入、所见登记和确认。提交只走 `Panel.Submit`，重新核对走 `Reload`。
 - repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。表单与单定义 JSON 共用 repo://internal/mcp/definition/，保存一个 stdio、HTTP 或 SSE 分支。Library 在交付意图落盘前核对受影响宿主的表达能力。技能登记保持独立。
@@ -41,7 +41,7 @@ repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。
 
 repo://internal/app/surface.go 按本轮目录采集 HostProfile 读者、工作区能力与 Projection 失联残留。repo://internal/readmodel/surface.go 按实际目录保留独立入口和原见路径，按宿主与工作区并列同名歧义和遮蔽。个人残留只关联登记检出，不进入项目核对。登记受限时 App 清空旧核对和会话证据。
 
-`go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test ./...` 核对版本与样本。样本通过只证明隔离目录和本地 Git 历史可用。
+`go.mod` 和 `go.sum` 锁定共享模块和 MyGo 依赖。跨包签名与隔离样本见 repo://internal/AGENTS.md。运行 `go version`、`go list -m github.com/egoist/mygo` 和 `go test -skip '^TestDesktopTray$' ./...` 核对版本与样本（跳过会打开真实 macOS 窗口的 `TestDesktopTray`）。样本通过只证明隔离目录和本地 Git 历史可用。
 
 repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://internal/app/app.go 持有会话内唯一可提交的 Registry、范围、查询、展开项和扫描模型。打开与重扫先加载登记，合并个人与项目发现后统一归因。repo://cmd/kitmesh/settings.go 通过 App 增删手动项目，成功后用返回的登记刷新，失败指出未保存的动作，放弃后按盘面重读。Discovery 和 Identity 共用 repo://internal/pathmatch/directory.go 核对登记、库和接管进度中的目录拼写。repo://internal/readmodel/browse.go 从同一份 Catalog 派生个人来源和项目代表分组。repo://cmd/kitmesh/window.go 订阅同一份 Signal，浏览时按范围展示，搜索时分层计数，按行 ID 打开实际文件。
 
@@ -104,6 +104,17 @@ python3 -B script/verify_desktop.py "$binary" "$(mktemp -d)"
 
 ## 当前链路
 
+Go 桌面应用主链路：
+
+    shell / IDE
+      -> script/build_desktop.sh <target>
+      -> .build/desktop/<target>/kitmesh
+      -> cmd/kitmesh/main.go（MyGo Native UI 主窗口与系统托盘）
+      -> 技能分区：internal/app.Open(loc) -> internal/registry / discovery / identity / git / eligibility / projection / checkrun / updaterun / takeover / audit -> internal/readmodel -> cmd/kitmesh 视图
+      -> MCP 分区：internal/mcp/panel.ViewWith(loc, state.ctrl) -> internal/mcp/library / projection / definition / transport / run / router
+
+旧版 SwiftUI 对照链路（`KitMesh/`，仅作对照参照）：
+
     Codex Run / shell
       -> script/build_and_run.sh
       -> xcodebuild
@@ -145,6 +156,12 @@ python3 -B script/verify_desktop.py "$binary" "$(mktemp -d)"
       -> 技能名称 → 居中只读文件阅读器；MenuBarView 打开主窗口
 
 ## 当前模块
+
+当前 Go 桌面应用与 CLI 的核心模块归属：`cmd/kitmesh/`（主窗口、托盘与交互视图）、`internal/app/`（技能业务编排与 Signal 状态）、`internal/registry/`（登记持久化与受限重置）、`internal/audit/`（操作记录）、`internal/readmodel/`（只读展示模型）、`internal/discovery/` / `internal/identity/` / `internal/git/` / `internal/eligibility/` / `internal/projection/` / `internal/checkrun/` / `internal/updaterun/` / `internal/takeover/` / `internal/hostprofile/` / `internal/legacyresidue/` / `internal/loadreport/`、`internal/mcp/*`（MCP 资源库、投影、传输、路由与面板）以及 `cmd/skill-search/`（独立技能索引 CLI），具体合同与验证入口见上方各 Go 节、repo://internal/AGENTS.md 与 repo://internal/mcp/AGENTS.md。
+
+### 旧版 SwiftUI 对照模块（`KitMesh/`，仅作对照参照）
+
+以下 LIB 段落与模块表记录第一版 macOS SwiftUI 实现（`KitMeshApp`、`AppModel`、`Persistence actor` 及 `script/build_and_run.sh` 等），仅作对照参照，不再作为当前功能开发职责分配。
 
 LIB-01 使用 AppModel 保存一次性来源确认。Git 通过同一非交互 runner 在 Application Support 暂存匿名 HTTPS 检出，确认后无覆盖地移入 `Sources`。Registry 只登记所选目录。安装限定实际来源、物理检出、宿主和入口，索引根据完整主张保留可核实的旧行。索引损失风险阻断整表替换。确认区可选 Magpie 库，AppModel 用 MagpieImport 的范围内事实补充已见入口的分发披露。普通启动、重扫和限定安装共用正文生成摘要判定。回读分开记录投影、索引和个人规则。隔离验收入口是 `python3 script/verify_lib01.py S1 --output .build/lib01-s1`，原生宿主新会话另行取证。
 
@@ -204,18 +221,17 @@ LIB-09 退出由 AppModel 串起同轮完整调用面盘点、确认复核、限
 
 ## 验证
 
-``bash
-xcodebuild test \
-  -project KitMesh.xcodeproj \
-  -scheme KitMesh \
-  -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath .build/DerivedData \
-  CODE_SIGNING_ALLOWED=NO
+Go 桌面应用与 CLI 基线验证：
 
-./script/build_and_run.sh --verify
-``
+```bash
+script/build_desktop.sh darwin/arm64
+go vet ./...
+go test -skip '^TestDesktopTray$' ./...
+```
 
-`.github/workflows/ci.yml` 已配置相同测试入口。已读回的通过证据是 head `7807b98e6740f14ffbc248a30c06cd62b89b4822`、CI run `50732504330`，执行 388 项测试且 0 失败；当前 main head `6a80083caaf4b7f31a25b9bfa115eb7da1b43066` 的 CI run `50780158346` 仍排队，后续提交按对应 head 读回。Comment lint 与 Hygiene 的结果同样按对应提交读取。
+`cmd/kitmesh/desktop_test.go` 中的 `TestDesktopTray` 会打开真实 macOS 桌面窗口并驱动系统状态栏菜单，日常整包测试须用 `-skip '^TestDesktopTray$'` 跳过；仅在改动托盘、窗口隐藏/恢复或退出生命周期时，于有图形桌面的 macOS 单独运行 `go test -v -tags mygo_nowebview -run '^TestDesktopTray$' ./cmd/kitmesh`。跨端窗口验收与 MCP 测试入口见 repo://.github/workflows/desktop.yml、repo://.github/workflows/mcp.yml 与 repo://.github/workflows/mcp-panel.yml，注释与卫生门禁见 repo://.github/workflows/comment-lint.yml 与 repo://.github/workflows/hygiene.yml。
+
+旧版 SwiftUI 对照代码（`KitMesh/`、`KitMesh.xcodeproj`）仅在对照历史实现时使用 repo://script/build_and_run.sh 与 repo://.github/workflows/ci.yml。
 
 ## PROTOCOL
 

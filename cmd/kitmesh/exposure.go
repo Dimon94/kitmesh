@@ -1019,6 +1019,7 @@ func exposureDialog(a *app.App) editExposure {
 					showErrors()
 					renderProjectExposure(a, c)
 				} else if len(c.Impact.Targets) > 0 {
+					renderConflicts(c.Impact.Targets)
 					renderExitGuidance(c.ExitGuidance)
 					renderPreservedIndexRows(c.Impact.PreservedIndexRows)
 					installImpact(&app.InstallReview{Impact: c.Impact, Version: c.Version, MigrationPath: c.MigrationPath})

@@ -34,8 +34,10 @@ func validIndexPath(path string) bool {
 	return filepath.IsAbs(path) && !strings.ContainsAny(path, lineBreaks+"\t") && filepath.Clean(path) == path
 }
 
+const invalidIndexPathReason = "技能路径无法写入索引。请重选不含制表符或换行的安装位置。"
+
 func invalidIndexPath(path string) error {
-	return blocked(path, "技能路径无法写入索引。请重选不含制表符或换行的安装位置。")
+	return blocked(path, invalidIndexPathReason)
 }
 
 func rowFor(t p.InstallTarget, entry p.Entry) indexRow {

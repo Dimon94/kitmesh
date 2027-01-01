@@ -7,6 +7,7 @@ import (
 
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
 )
 
 // SurfaceDetail 仅保留原选择在当前工作区的入口。名称只用于提供线索或提示冲突，不能给同名技能归属。
@@ -25,6 +26,10 @@ type SurfaceDetail struct {
 	// Unread 逐条给出原因和路径，已由 Blocked 说明的问题不再列入。
 	EntryUnread bool
 	Unread      []p.Issue
+	// Withdrawn 仅在当前宿主已停用时存在，列出残留。Readable 是残留之外仍会读到本技能的入口。
+	// 停用时读不到的位置都进 Unread，不用 Gaps。
+	Withdrawn *projection.HostResidue
+	Readable  []p.Installation
 }
 
 // EntryPlaces 是所选宿主在当前范围读取的技能根、本技能的入口名和本轮扫描的问题。
@@ -32,6 +37,8 @@ type EntryPlaces struct {
 	Roots  []string
 	Name   string
 	Issues []p.Issue
+	// Withdrawn 是停用后的残留核对结果，未停用时为空。
+	Withdrawn *projection.HostResidue
 }
 
 type SurfaceStatus int
@@ -41,6 +48,7 @@ const (
 	SurfaceUnverified
 	SurfaceConflict
 	SurfacePresent
+	SurfaceDisabled
 )
 
 func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.Issue, places EntryPlaces) SurfaceDetail {
@@ -48,13 +56,17 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	d := SurfaceDetail{Host: SurfaceHost{Host: scope.Host}}
 	var id p.RowID
 	d.Name = row.Name
-	for _, s := range c.Skills {
-		if s.Dir == row.Dir && s.Workspace == scope.Workspace {
-			id, d.Name = s.RowID, s.Name
-			d.Checkouts = s.Checkouts
-			if scope.Workspace == "" {
-				d.Original = s.Dir
-			}
+	selected := slices.IndexFunc(c.Skills, func(s p.Skill) bool { return s.Dir == row.Dir && s.Workspace == scope.Workspace })
+	if selected < 0 && row.Workspace == "" && scope.Workspace == "" {
+		// 同源多检出合成一行，行目录可能是另一份检出。受管检出按行编号认回这一行。
+		selected = slices.IndexFunc(c.Skills, func(s p.Skill) bool { return s.Workspace == "" && s.RowID == row.RowID })
+	}
+	if selected >= 0 {
+		s := c.Skills[selected]
+		id, d.Name = s.RowID, s.Name
+		d.Checkouts = s.Checkouts
+		if scope.Workspace == "" {
+			d.Original = row.Dir
 		}
 	}
 	for _, s := range c.Unattributed {
@@ -108,7 +120,11 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 		if (scope.Workspace == row.Workspace && (issue.Path == string(row.Dir) || filepath.Dir(issue.Path) == string(row.Dir))) || slices.ContainsFunc(d.Entries, func(e p.Installation) bool {
 			return slices.Contains(e.Hosts, scope.Host) && (e.AsFound == issue.Path || e.Root == issue.Path)
 		}) {
-			d.Gaps = append(d.Gaps, issue.Path)
+			if places.Withdrawn != nil {
+				d.Unread = append(d.Unread, issue)
+			} else {
+				d.Gaps = append(d.Gaps, issue.Path)
+			}
 		}
 	}
 	if id != "" || len(d.Entries) > 0 {
@@ -118,10 +134,15 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	if b := d.Host.Readback; b != nil && b.Entry == p.VerificationFailed {
 		d.Gaps = append(d.Gaps, b.Target.Path)
 	}
-	if d.CommandDir == "" {
+	if d.CommandDir == "" || places.Withdrawn != nil {
 		d.findUnread(places)
 	}
+	if places.Withdrawn != nil {
+		d.describeWithdrawn(places.Withdrawn)
+	}
 	switch {
+	case d.Withdrawn != nil:
+		d.Status = SurfaceDisabled
 	case d.EntryUnread || len(d.Gaps) > 0:
 		d.Status = SurfaceUnverified
 	case len(d.Conflicts) > 0:
@@ -132,7 +153,32 @@ func DescribeSurface(row p.Row, c p.Catalog, r SurfaceReport, projectIssues []p.
 	return d
 }
 
-// findUnread 只在当前宿主没有入口时调用。同一问题已由 Blocked 或 Unread 说明时，不再重复列出。
+// describeWithdrawn 把残留、仍可读的入口和读不到的位置分开。残留入口不再算作可读入口。
+func (d *SurfaceDetail) describeWithdrawn(h *projection.HostResidue) {
+	d.Withdrawn = h
+	residue := func(e p.Installation) bool { return h.Entry != "" && e.AsFound == h.Entry }
+	for _, e := range d.Entries {
+		if slices.Contains(e.Hosts, d.Host.Host) && !residue(e) {
+			d.Readable = append(d.Readable, e)
+		}
+	}
+	d.Conflicts = slices.DeleteFunc(d.Conflicts, residue)
+	d.SameNameHints = slices.DeleteFunc(d.SameNameHints, residue)
+	for _, gap := range h.Gaps {
+		if !d.rootUnread(gap.Path) && !slices.ContainsFunc(d.Unread, func(u p.Issue) bool { return within(u.Path, gap.Path) }) {
+			d.Unread = append(d.Unread, gap)
+		}
+	}
+	d.EntryUnread = d.EntryUnread || len(d.Unread) > 0 || len(h.Gaps) > 0
+}
+
+// rootUnread 判断该路径读不到的原因是否已由 Blocked 说明。
+func (d *SurfaceDetail) rootUnread(path string) bool {
+	b := d.Blocked
+	return b != nil && (b.Reason == hostprofile.RootUnreadable || b.Reason == hostprofile.RootNotDirectory) && within(b.Path, path)
+}
+
+// findUnread 只在当前宿主没有入口或已停用时调用。同一问题已由 Blocked 或 Unread 说明时，不再重复列出。
 func (d *SurfaceDetail) findUnread(places EntryPlaces) {
 	var paths []string
 	for _, issue := range places.Issues {
@@ -142,7 +188,7 @@ func (d *SurfaceDetail) findUnread(places EntryPlaces) {
 		}
 		d.EntryUnread = true
 		paths = append(paths, place)
-		if b := d.Blocked; b != nil && (b.Reason == hostprofile.RootUnreadable || b.Reason == hostprofile.RootNotDirectory) && within(b.Path, issue.Path) {
+		if d.rootUnread(issue.Path) {
 			continue
 		}
 		if !slices.Contains(d.Unread, issue) {

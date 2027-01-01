@@ -43,6 +43,64 @@ func (s *Projection) ExitResidue(records p.Records, m p.ManagedSkill) []HostResi
 	return s.exitResidue(records, m, false)
 }
 
+// WithdrawnResidue 核对停用后所选宿主的残留。Entry 只列能确认归属的入口，归属不清的留在 Gaps。
+// 链接和没有受管标记的目录不是 KitMesh 的入口，不算残留或缺口。
+// 路径写法无效的索引行，规整后指向本技能的算残留，其余与本技能无关。
+func (s *Projection) WithdrawnResidue(records p.Records, m p.ManagedSkill, host p.Host) HostResidue {
+	all := s.ExitResidue(records, m)
+	h := all[slices.IndexFunc(all, func(h HostResidue) bool { return h.Host == host })]
+	h.Gaps = slices.DeleteFunc(h.Gaps, func(gap p.Issue) bool {
+		if gap.Reason == invalidIndexPathReason {
+			return true
+		}
+		if filepath.Base(gap.Path) == markerName {
+			h.Entry = ""
+			_, err := os.Lstat(gap.Path)
+			return errors.Is(err, os.ErrNotExist)
+		}
+		info, err := os.Lstat(gap.Path)
+		return filepath.Base(gap.Path) == m.DirectorySlug && err == nil && info.Mode()&os.ModeSymlink != 0
+	})
+	h.Rows = append(h.Rows, s.irregularRows(m, host)...)
+	return h
+}
+
+// irregularRows 找出路径写法无效、规整后指向本技能的索引行。只供使用检查显示，不参与撤回和修复的归属判断。
+func (s *Projection) irregularRows(m p.ManagedSkill, host p.Host) []ResidueRow {
+	source := filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir), "SKILL.md")
+	owned := []string{source}
+	var dir string
+	for _, profile := range hostprofile.Routes(s.locations.Home) {
+		owned = append(owned, filepath.Join(profile.Root, m.DirectorySlug, "SKILL.md"))
+		if profile.Host == host {
+			dir = filepath.Join(profile.Root, indexName)
+		}
+	}
+	var out []ResidueRow
+	for _, mode := range presentModes(dir) {
+		file, _ := dataFiles(string(mode))
+		path := filepath.Join(dir, file)
+		data, err := readRegular(path)
+		if err != nil {
+			continue // ExitResidue 已把整表读不到列为缺口。
+		}
+		rows, err := parsedRows(&indexDisk{file: path, data: data}, string(mode))
+		if err != nil {
+			continue // 同上。
+		}
+		for i, row := range rows {
+			clean := filepath.Clean(row.Path)
+			if validIndexPath(row.Path) || !slices.Contains(owned, clean) {
+				continue
+			}
+			if _, err := os.Stat(clean); !errors.Is(err, os.ErrNotExist) {
+				out = append(out, ResidueRow{File: path, Row: i + 1, Path: row.Path, Ambiguous: clean != source})
+			}
+		}
+	}
+	return out
+}
+
 func (s *Projection) exitResidue(records p.Records, m p.ManagedSkill, reportMissingIndex bool) []HostResidue {
 	source := filepath.Join(string(m.CheckoutRoot), filepath.FromSlash(m.ID.RelativeDir), "SKILL.md")
 	profiles := hostprofile.Routes(s.locations.Home)

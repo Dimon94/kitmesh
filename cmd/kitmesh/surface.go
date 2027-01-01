@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -196,6 +198,8 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 		if scope.Workspace != "" && listed {
 			hint = "在" + area + "未找到该宿主的入口，请核对项目路径。"
 		}
+	case readmodel.SurfaceDisabled:
+		headline, hint, status, icon = disabledSummary(d, host)
 	}
 	// 宿主受限时原因直接列在摘要下方，提示先处理它再重查。没有入口按受限写，已有入口保留找到的事实。
 	if b := d.Blocked; b != nil {
@@ -229,6 +233,17 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 	if d.Status == readmodel.SurfaceUnverified && len(d.Conflicts) > 0 {
 		hint += "检测到同名入口，请在技术详情中核对。"
 	}
+	stopped := false
+	if u := d.Host.ProjectUse; u != nil && (u.Expected() == p.Disabled || u.Level == p.Disabled) {
+		stopped = true
+		title, note, state, mark := projectStopSummary(*u, host)
+		// 受限、同名和未核实的说明接在停用后面；只是找到入口时由停用说明取代。
+		if d.Status != readmodel.SurfacePresent || d.Blocked != nil {
+			note += hint
+			state += "；" + status
+		}
+		headline, hint, status, icon = title, note, state, mark
+	}
 	ui.Column().Style(card, s.Padding(13), s.Gap(11)).Children(func() {
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text(icon).Style(s.AlignSelf(s.Start), s.Width(20), s.Height(20), s.TextAlign(s.Center), s.Background(s.Palette.TextMuted), s.TextColor(s.Palette.Background), s.Radius(10), s.FontSize(15))
@@ -237,6 +252,9 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 				ui.Text(hint).Style(s.FontSize(10)).Selectable()
 			})
 		})
+		if stopped || d.Status == readmodel.SurfaceDisabled {
+			return
+		}
 		ui.Row().Style(line, s.Padding(7, 12), s.Height(52), s.Background(inset()), s.Radius(8)).Children(func() {
 			command, note := d.Command, "仅复制命令。请在 "+host+" 新对话里核对实际调用。"
 			if command == "" {
@@ -270,6 +288,14 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 	}
 	if b := d.Blocked; b != nil {
 		add(b.Issue)
+	}
+	if d.Status == readmodel.SurfaceDisabled {
+		for _, issue := range disabledPlaces(d, host) {
+			add(issue)
+		}
+	}
+	if stopped && d.Host.ProjectUse.Level == p.Unselected {
+		add(d.Host.ProjectUse.Gap)
 	}
 	for _, issue := range d.Unread {
 		add(issue)
@@ -316,6 +342,88 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			projectConfigText(readmodel.ProjectUse{}, "实际配置：未知（所选目标缺少配置证据）")
 		}
 	})
+}
+
+// projectStopSummary 按登记和实际档位写项目停用。两者不一致时不断言已停用。
+func projectStopSummary(u readmodel.ProjectUse, host string) (headline, hint, status, icon string) {
+	switch {
+	case u.Expected() != p.Disabled:
+		return "实际配置已停用，" + host + " 当前不会加载", "登记与实际配置不一致。请回主列表重新选择用法。", "登记与实际配置不一致", "!"
+	case u.Level == p.Unselected:
+		return "无法确认是否已在 " + host + " 停用", "登记为停用，但读不到实际配置。请先按下方提示处理，再点「重查」。", "未知（读不到实际配置）", "?"
+	case u.Level != p.Disabled:
+		return "登记为停用，但 " + host + " 仍可能读取", "登记与实际配置不一致。请回主列表重新选择用法。", "登记与实际配置不一致", "!"
+	}
+	return "已在 " + host + " 停用", "项目文件仍保留，需要时可回主列表重新启用。", "已停用", "−"
+}
+
+// disabledSummary 写停用后的摘要。标题只写最要紧的一项，说明和状态列全。
+func disabledSummary(d readmodel.SurfaceDetail, host string) (headline, hint, status, icon string) {
+	h := d.Withdrawn
+	var facts, notes []string
+	if h.Entry != "" || h.Rule != "" || len(h.Rows) > 0 {
+		facts = append(facts, "仍有残留")
+		notes = append(notes, "KitMesh 的内容没有全部撤回。")
+	}
+	if len(d.Readable) > 0 {
+		facts = append(facts, "仍可读到这个技能")
+		notes = append(notes, host+" 还能从其他位置读到它。")
+	}
+	if len(d.Conflicts)+len(d.SameNameHints) > 0 {
+		facts = append(facts, "仍可读到同名技能")
+		notes = append(notes, host+" 还能读到同名技能。")
+	}
+	if d.EntryUnread {
+		facts = append(facts, "部分位置无法确认")
+		notes = append(notes, "有位置读不到，不能确认是否已全部撤回。")
+	}
+	headline, icon = "已在 "+host+" 停用", "−"
+	if len(facts) == 0 {
+		hint = "KitMesh 的入口已撤回。需要时可关闭弹窗，回主列表重新启用。"
+		status = "已停用（入口已撤回）"
+		if d.Blocked != nil {
+			hint = "KitMesh 的入口已撤回。要重新启用，请先按下方提示处理，再点「重查」。"
+		}
+	} else {
+		headline += "，但" + facts[0]
+		hint = strings.Join(notes, "") + "请按下方提示处理，再点「重查」。"
+		status = "已停用（" + strings.Join(facts, "、") + "）"
+		icon = "!"
+	}
+	if d.Blocked != nil {
+		status += "，" + host + " 受限"
+	}
+	return headline, hint, status, icon
+}
+
+// disabledPlaces 列出停用后的残留和仍可读的位置，以及各自的下一步。
+func disabledPlaces(d readmodel.SurfaceDetail, host string) []p.Issue {
+	h := d.Withdrawn
+	var out []p.Issue
+	if h.Entry != "" {
+		out = append(out, p.Issue{Path: h.Entry, Reason: "KitMesh 的入口仍在这里。请移走这个目录，再点「重查」。"})
+	}
+	for _, row := range h.Rows {
+		out = append(out, p.Issue{Path: row.File, Reason: fmt.Sprintf("索引里仍有这条记录：第 %d 条，路径 %s。请删除这条记录，再点「重查」。", row.Row, row.Path)})
+	}
+	if h.Rule != "" {
+		out = append(out, p.Issue{Path: h.Rule, Reason: "KitMesh 的短指引仍在这里。请删除 KitMesh 标记及其中的指引，再点「重查」。"})
+	}
+	for _, e := range d.Readable {
+		reason := host + " 仍会读取这里。不需要时请移走这个入口，再点「重查」。"
+		others := slices.DeleteFunc(slices.Clone(e.Hosts), func(h p.Host) bool { return h == d.Host.Host })
+		if len(others) > 0 {
+			reason = host + " 仍会读取这里。" + hostNames(others) + " 也从这里读取，移走会影响它们。确认都不需要后再移走这个入口，然后点「重查」。"
+		}
+		if e.AsFound == string(d.Original) {
+			reason = "这里是技能原件，" + host + " 仍会读取这里。移走原件会影响其他 AI，请先确认不再需要。"
+		}
+		out = append(out, p.Issue{Path: e.AsFound, Reason: reason})
+	}
+	for _, e := range slices.Concat(d.Conflicts, d.SameNameHints) {
+		out = append(out, p.Issue{Path: e.AsFound, Reason: host + " 仍会读取这里的同名技能。请核对是否需要保留。"})
+	}
+	return out
 }
 
 func surfaceCopy(label, value string) {

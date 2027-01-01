@@ -142,13 +142,7 @@ func installImpact(plan *app.InstallReview) {
 				return
 			}
 			readable("安装位置　" + target.Path)
-			for _, path := range target.Work.EntryFiles {
-				if target.Claim.Level == p.Disabled {
-					readable("待撤下入口或资源　" + path)
-				} else {
-					readable("待写入入口或资源　" + path)
-				}
-			}
+			renderEntryFiles(target)
 			if target.Claim.Level == p.Indexed {
 				readable("按需索引　" + indexFile(target))
 				if target.Work.AddIndexRow {
@@ -171,10 +165,7 @@ func installImpact(plan *app.InstallReview) {
 				readable(target.Guidance)
 				readable(target.Undo)
 			}
-			if classifyTargetConflict(target) == targetBlockedBeforeCommit {
-				ui.Text("需先处理以下冲突（不会保存登记，处理前不执行）：").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
-			}
-			renderTargetIssues(target)
+			renderPreservedRuleNotice(target)
 			for _, entry := range target.Preserved {
 				label := "保留个人入口"
 				if entry.Workspace != "" {
@@ -185,6 +176,7 @@ func installImpact(plan *app.InstallReview) {
 			}
 		})
 	}
+	renderIndexCuts(plan.Impact.Targets)
 }
 
 func installResults(a *app.App, result *app.InstallResult) {

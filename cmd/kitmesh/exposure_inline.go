@@ -85,9 +85,6 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 				}
 				ui.Row().Style(line, s.Wrap(true)).Children(func() {
 					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1))
-					if c.HasSharedReadable {
-						ui.Text("共享入口仍可读 · 不会彻底停用").Style(muted)
-					}
 				})
 				for _, line := range confirmErrLines(c) {
 					readable(line)
@@ -457,9 +454,16 @@ func staleBanner(c *app.ExposureConfirm) {
 	})
 }
 
+func sharedExposureNote(c *app.ExposureConfirm) string {
+	if slices.ContainsFunc(c.Impact.Targets, func(t p.InstallTarget) bool { return t.Claim.Level == p.Disabled }) {
+		return "只改专属入口，共享入口仍可读，不会彻底停用。"
+	}
+	return "只改专属入口，共享入口仍可读。"
+}
+
 func renderExposureDetails(c *app.ExposureConfirm) {
 	if c.HasSharedReadable {
-		ui.Text("共享入口仍可读 · 不会彻底停用").Style(s.FontWeight(s.Semibold))
+		ui.Text(sharedExposureNote(c)).Style(s.FontWeight(s.Semibold))
 	}
 	if len(c.Impact.Targets) > 0 {
 		ui.Text("本次改动的位置").Style(s.FontWeight(s.Semibold))
@@ -491,17 +495,19 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 	}
 	renderPreservedIndexRows(c.Impact.PreservedIndexRows)
 	if len(c.SharedReaders) > 0 {
-		ui.Text("关联的共享入口与项目入口（本次均不改动）").Style(s.FontWeight(s.Semibold))
+		ui.Text("关联入口（本次均不改动）").Style(s.FontWeight(s.Semibold))
 		for _, r := range c.SharedReaders {
-			kind := "个人共享目录"
-			if r.Workspace != "" {
+			kind := "个人目录"
+			switch {
+			case r.Workspace != "":
 				kind = "项目 " + filepath.Base(string(r.Workspace))
+			case len(r.Hosts) > 1:
+				kind = "个人共享目录"
+			case len(r.Hosts) == 1:
+				kind = hostNames(r.Hosts) + " 个人目录"
 			}
 			readable(kind + "　" + r.AsFound + "　读取方：" + hostNames(r.Hosts))
 		}
-	}
-	if c.HasSharedReadable {
-		ui.Text("因为共享入口仍存在，完成后只会提示已更新专属入口，不会提示已彻底停用。").Style(muted)
 	}
 }
 

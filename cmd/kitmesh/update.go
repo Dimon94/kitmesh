@@ -172,7 +172,7 @@ func keptUpdateEntries(impact p.Impact) {
 		}
 	}
 	for _, skip := range impact.Skipped {
-		updateLine("保留　" + hostNames([]p.Host{skip.Host}) + "　" + skip.Path + "　" + skip.Detail())
+		updateLine(strings.Join(nonEmpty("保留", hostNames([]p.Host{skip.Host}), skip.Path, skip.Detail()), "　"))
 	}
 }
 

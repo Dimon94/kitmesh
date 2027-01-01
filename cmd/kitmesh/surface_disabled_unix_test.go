@@ -398,7 +398,7 @@ func TestSurfaceDisabledCounterexamples(t *testing.T) {
 	w.pick(p.Claude)
 	w.expect([]string{"检查受阻", "入口未核实"}, []string{"停用"})
 	w.pick(p.Pi)
-	w.expect([]string{"尚未安装到 Pi"}, []string{"停用"})
+	w.expect([]string{"尚未安装到 Pi"}, []string{"停用", "命令格式", "再按此格式输入", "复制命令"})
 	w.pick(p.Codex)
 	enableAlpha(t, w.a, p.Codex)
 	w.view.Advance(time.Second)

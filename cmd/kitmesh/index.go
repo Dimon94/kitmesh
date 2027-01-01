@@ -185,6 +185,8 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 				} else {
 					exitBadge("实际查询通过", greenFg, greenBg, greenBd)
 				}
+			case h.ToolUnavailable:
+				exitBadge("CLI 不可用", redFg, redBg, redBd)
 			case unhealthy && h.Protected:
 				exitBadge("包含未知内容 · 已保留原文件", redFg, redBg, redBd)
 			case unhealthy && h.Selected == p.CLIIndex && h.Command == p.VerificationFailed:
@@ -233,7 +235,7 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 							Disabled(busy).
 							OnClick(func() { _ = a.RecheckIndexQuery(h.Host) })
 					}
-					if unhealthy || hasWriteFailure || hasQueryFailure || hasSkipped {
+					if !h.ToolUnavailable && (unhealthy || hasWriteFailure || hasQueryFailure || hasSkipped) {
 						repairLabel := indexRepairButtonLabel(h.Protected, hasWriteFailure, hasQueryFailure, hasSkipped, result != nil && result.WriteSucceeded)
 						primary := !(h.Protected && !hasWriteFailure)
 						pill(repairLabel, primary).
@@ -266,7 +268,7 @@ func indexHostCard(a *app.App, h p.IndexHealth, preview *app.IndexActionPreview,
 
 		// 盘面既有问题（当前无新的操作结果覆盖时展示）
 		if len(h.Issues) > 0 && (result == nil || result.Saving || result.Verifying) {
-			if h.Protected {
+			if h.Protected && !h.ToolUnavailable {
 				ui.Column().Style(s.Gap(4), s.Padding(8, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(amberBd), s.Background(amberBg)).Children(func() {
 					ui.Text("已保留原索引表和外部文件，不会直接覆盖").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(amberFg))
 					if strings.TrimSpace(h.TablePath) != "" {
@@ -462,13 +464,9 @@ func renderIndexResult(
 				renderIndexIssueBlock(iss)
 			}
 			ui.Text(fmt.Sprintf("保留内容：保留你的「%s」选择与当前失败原因，不会静默切回。", indexModeLabel(h.Selected))).Style(s.FontSize(12))
-			next := "下一步：移走占位文件或处理异常后点「重新检查并修复」"
-			if h.Selected == p.CLIIndex {
-				next += "，或主动点击「切回静态」。"
-			} else {
-				next += "。"
+			if !h.ToolUnavailable {
+				ui.Text("下一步：按上方提示处理后点「重新检查并修复」。").Style(muted, s.FontSize(11))
 			}
-			ui.Text(next).Style(muted, s.FontSize(11))
 		})
 
 	case result.WriteSucceeded && result.QueryResult.Outcome == p.Verified:

@@ -426,7 +426,7 @@ func TestDisclosureUnchangedGroup(t *testing.T) {
 	a.Rescan()
 	w := openDisclosure(t, l, a, 640)
 	clickAll(t, w.Tester, "展开 alpha", "alpha · Codex 档位 常驻自动", "按需搜索")
-	changes, unchanged, ok := strings.Cut(w.shown(), "关联的共享入口与项目入口（本次均不改动）")
+	changes, unchanged, ok := strings.Cut(w.shown(), "关联入口（本次均不改动）")
 	if !ok {
 		t.Fatalf("缺少不改动分组：%v", w.Texts())
 	}

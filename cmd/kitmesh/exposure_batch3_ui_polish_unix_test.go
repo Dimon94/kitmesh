@@ -496,8 +496,8 @@ func TestBatch3S7StopPreviewRegistryPreserved(t *testing.T) {
 			clickAll(t, v, tc.steps...)
 			texts := v.Texts()
 			for i := 0; i+1 < len(texts); i++ {
-				if texts[i] == "将要撤" && strings.HasPrefix(texts[i+1], "管理记录") {
-					t.Fatalf("%s预览不得出现“将要撤 管理记录”：%v", tc.name, texts)
+				if texts[i] == "将撤回" && strings.HasPrefix(texts[i+1], "管理记录") {
+					t.Fatalf("%s预览不得出现“将撤回 管理记录”：%v", tc.name, texts)
 				}
 			}
 		})

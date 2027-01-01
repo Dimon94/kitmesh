@@ -225,3 +225,30 @@ repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSel
 | S18 | 无窗检查行内、勾选、全部、共享、部分失败和检查进度。三端实窗另验 | `go test -v ./cmd/kitmesh -run 'TestUpdate(Window|Filter|Busy)|TestFault(GitResults|SixRoots|OnlyCopies|CopyFailures|Kept)'` |
 | S8、S13、S18 | 无窗检查场景清单、入口内容与失败监控 | `python3 -m unittest -v script/test_verify_update.py` |
 | S8、S13、S18 | 取得 #190 单窗锁后在 Apple Silicon Mac 串行运行，逐景留存截图、语义树、登记与磁盘证据 | `out=$(mktemp -d) && python3 script/verify_update.py --theme light --out "$out" --background && python3 script/verify_update.py --theme dark --out "$out" --background` |
+
+## M09 按原分发名核对交接、续办与撤销
+
+repo://internal/personal/magpie.go 定义 #268 共享签名。#261 的 Selection、Scope 在 personal 包中分别叫 `MagpieSelection`、`MagpieScope`，避开已有改档和检查类型。App 保留自己的 PreviewID。原分发用 DistributionID，组内选择用 GroupID 和 CanonicalPath。MagpieOption 的 Directory 核实候选实物。原名单、停发标识、目标宿主与共享读者分列。批次和登记顺序见 repo://docs/adr/0015-magpie-takeover-recovery.md。
+
+repo://internal/testkit/magpie.go 的 `NewMagpie(t)` 设置临时 Home、配置与独立 PATH。repo://internal/testkit/testdata/magpie.go 编译为隔离替身，只提供样本涉及的 `magpie library` 技能列表和 `library skill agents <name> <a,b|none>`、`rm <name>`、`take-over <name>`。完整名单读 Manifest，变更调用读 Calls。每次用新样本调用 `Checkpoint(t, phase)`，依次可选 planned、originalSecured、legacyRevoked、projectionInstalled。completed 样本已进入 undoing。Journal、备份、入口和 registry.json 均在测试临时目录。
+
+运行 `go test -count=1 -v ./internal/personal ./internal/testkit -run Magpie`。下表列 #261 行为票的公开入口。末列是 #268 可重跑的输入或签名检查，取对应名称替换命令中的 Magpie。行为结果、官方进程和三端实窗需另验。
+
+| 场景 | 公开入口与行为读回 | 合同检查 |
+| --- | --- | --- |
+| S1 | PreviewMagpie、CancelPreview、Model 对照三处入口与过期选择 | TestMagpieSignatures |
+| S2 | ConfirmMagpie、Load、InspectInstallation 对照剩余名单与专属链接 | TestMagpieCLI |
+| S3 | PreviewMagpie、Available、Readers、Load 对照 offHere 和旧档 | TestMagpieInventory |
+| S4 | Start、Undo、History 对照原名、名单、备份与规则 | TestMagpieCLI |
+| S5 | Current、ResumeMagpie 对照共享读者和旧链目标 | TestMagpieCLI |
+| S6 | Preview、Start、SelectSource、Undo 对照组内目标与各自原名 | TestMagpieInventory |
+| S7 | SelectMagpieSource、Model、Load 对照保留候选与占位 | TestMagpieInventory |
+| S8 | Start、Model、History 按原记录核对部分完成 | TestMagpieSignatures |
+| S9 | Open、Current、Resume 对照四个检查点、命令次数与实物 | TestMagpieCheckpoints |
+| S10 | Commit、Reconcile、InspectInstallation、Undo 对照缺件与登记 | TestMagpieCheckpoints |
+| S11 | UndoMagpie、Open、Current、History 核对续撤与原名单 | TestMagpieCheckpoints |
+| S12 | Undo、Withdraw、Load 核对暂存、占位、备份与副本 | TestMagpieCheckpoints |
+| S13 | Open、Search、Browse 核对共享路径、计数与阅读目标 | TestMagpieInventory |
+| S14 | ReadEvidence、Load、CompareCopies 对照本地 Git 与副本 | TestMagpieInventory |
+| S15 | RecordOneClickTakeover、History 对照方向、计数与备份 | TestMagpieSignatures |
+| S16 | 三端正式主窗逐端确认、重开、续办、撤销，留存路径和权限证据 | TestMagpieSignatures |

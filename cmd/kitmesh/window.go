@@ -503,6 +503,14 @@ func usageNotices(a *app.App, window *windowState, edit editExposure) {
 		if !m.Loaded || m.Blocked != nil {
 			return
 		}
+		var linkedRoots []string
+		if m.ActiveScope() == app.Personal && m.Inspection == nil {
+			for _, root := range m.Roots {
+				if root.LinkedHostRoot {
+					linkedRoots = append(linkedRoots, root.Path)
+				}
+			}
+		}
 		if m.ActiveScope() == app.Personal && usageFailed(m) {
 			ui.Text("用法统计未能更新。"+m.Load.Err.Error()).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
 		}
@@ -533,17 +541,27 @@ func usageNotices(a *app.App, window *windowState, edit editExposure) {
 				pill("知道了", false).Style(s.AlignSelf(s.End)).Key("dismiss-release").OnClick(func() { edit.release.Set(releaseNotice{}) })
 			})
 		}
-		if issues := restrictedRoots(m); len(issues) > 0 {
+		if issues := restrictedRoots(m); len(issues) > 0 || len(linkedRoots) > 0 {
 			ui.Row().Style(card, line, s.Padding(12, 14), s.Background(tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))), s.BorderColor(tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d")))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
-					ui.Text("个人技能目录读取受限").Role(ui.RoleAlert).Style(s.TextColor(tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))), s.FontWeight(s.Semibold))
-					for _, issue := range issues {
-						ui.Text(issue.Path + "　" + issue.Detail()).Style(s.BreakAll(true)).Selectable()
+					alert := s.Of(s.TextColor(tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))), s.FontWeight(s.Semibold))
+					if len(linkedRoots) > 0 {
+						ui.Text("个人技能目录为符号链接").Role(ui.RoleAlert).Style(alert)
+						for _, path := range linkedRoots {
+							ui.Text(path).Style(s.BreakAll(true)).Selectable()
+						}
+						ui.Text("登记可能与实际入口不一致。恢复实际目录后，请检查仍可读的入口，再点右侧「重新检查」。").Style(muted)
 					}
-					if !usageFailed(m) {
-						ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
+					if len(issues) > 0 {
+						ui.Text("个人技能目录读取受限").Role(ui.RoleAlert).Style(alert)
+						for _, issue := range issues {
+							ui.Text(issue.Path + "　" + issue.Detail()).Style(s.BreakAll(true)).Selectable()
+						}
+						if !usageFailed(m) {
+							ui.Text("无法核实入口的 AI 沿用上次用法记录，其他 AI 单独计算。").Style(muted)
+						}
+						ui.Text("恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
 					}
-					ui.Text("恢复该目录及其上级目录的读取权限后，点右侧「重新检查」刷新当前状态。").Style(muted)
 				})
 				pill("重新检查", true).Disabled(func() bool { return a.Model().Loading }).OnClick(a.Rescan)
 			})

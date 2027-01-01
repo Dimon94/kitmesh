@@ -436,10 +436,14 @@ func (e entryPlan) digest() string {
 	return bodyHash(b.Bytes())
 }
 
-// removeEntry 核对标记、正文摘要、资源链接与隔离策略，以摘要一致的正文头末行判断是否常驻。
+// removeEntry 先核对入口所在目录，拒绝沿宿主技能目录的链接撤回。再核对入口标记、正文、资源链接与隔离策略。
 // apply 为假时只返回待删路径。先撤资源和 agents，再撤正文，最后撤标记，供中断后核实档位与归属。
 func removeEntry(t p.InstallTarget, apply bool) ([]string, error) {
-	exists, err := directory(t.Path)
+	exists, err := directory(filepath.Dir(t.Path))
+	if err != nil || !exists {
+		return nil, err
+	}
+	exists, err = directory(t.Path)
 	if err != nil || !exists {
 		return nil, err
 	}

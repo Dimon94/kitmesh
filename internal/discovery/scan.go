@@ -49,7 +49,8 @@ func ScanContext(ctx context.Context, roots personal.PersonalRoots, originals []
 	for _, root := range roots {
 		info, err := os.Lstat(root.Path)
 		missing := errors.Is(err, os.ErrNotExist)
-		s.Roots = append(s.Roots, personal.RootReport{Path: root.Path, Missing: missing})
+		linked := err == nil && len(root.Hosts) == 1 && info.Mode()&os.ModeSymlink != 0
+		s.Roots = append(s.Roots, personal.RootReport{Path: root.Path, Missing: missing, LinkedHostRoot: linked})
 		if missing {
 			continue
 		}

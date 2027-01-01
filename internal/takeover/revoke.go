@@ -217,6 +217,11 @@ func sameAgents(a, b []string) bool {
 
 // Revoke 只写获准名单差集。回调保存 legacyRevoked 后再核实入口，且可模拟命令与保存之间的中断。
 func (t *Takeover) Revoke(item p.MagpieItem, checkpoint func(p.Distribution) error) (p.Distribution, error) {
+	return t.revoke(item, disclosure{}, checkpoint, t.verifyRevocation)
+}
+
+func (t *Takeover) revoke(item p.MagpieItem, approved disclosure, checkpoint func(p.Distribution) error,
+	verify func(p.Distribution, magpieLibrary, magpieSkill, []placement) error) (p.Distribution, error) {
 	d := item.Distribution
 	if d.Phase != p.PhaseOriginalSecured && d.Phase != p.PhaseLegacyRevoked {
 		return d, fmt.Errorf("%s：请先保全并核实原件", d.SkillName)
@@ -237,8 +242,14 @@ func (t *Takeover) Revoke(item p.MagpieItem, checkpoint func(p.Distribution) err
 		row = magpieSkill{Name: string(d.SkillName), Agents: d.RemainingAgents}
 	}
 	facts := t.placements(lib, row)
-	kept := preserved(facts, d.RevokedHosts)
+	kept := approved.kept(facts, d.RevokedHosts)
+	if approved.Retained != "" && approved.Retained != placementDigest(kept) {
+		return d, fmt.Errorf("%s：保留入口或项目已变化。请核对原位置", d.SkillName)
+	}
 	if !already {
+		if approved.Placements != "" && approved.Placements != placementDigest(facts) {
+			return d, fmt.Errorf("%s：原入口或读者已变化。请核对原位置", d.SkillName)
+		}
 		approved := slices.DeleteFunc(slices.Clone(item.Readers), func(r p.Reach) bool { return r.Kind == p.ReachCandidate })
 		current := slices.DeleteFunc(readers(hostprofile.Routes(t.locations.Home), facts), func(r p.Reach) bool { return r.Kind == p.ReachCandidate })
 		if item.Readers != nil && !slices.Equal(approved, current) {
@@ -281,7 +292,7 @@ func (t *Takeover) Revoke(item p.MagpieItem, checkpoint func(p.Distribution) err
 			}
 		}
 	}
-	return d, errors.Join(err, t.verifyRevocation(d, lib, row, kept))
+	return d, errors.Join(err, verify(d, lib, row, kept))
 }
 
 func validateDifference(d p.Distribution) error {
@@ -338,7 +349,13 @@ func (t *Takeover) checkBeforeRevoke(item p.MagpieItem, lib magpieLibrary, row m
 }
 
 func (t *Takeover) verifyRevocation(d p.Distribution, lib magpieLibrary, row magpieSkill, kept []placement) error {
-	after := preserved(t.placements(lib, row), d.RevokedHosts)
+	if err := t.verifyRetained(d, kept, preserved(t.placements(lib, row), d.RevokedHosts)); err != nil {
+		return err
+	}
+	return t.clearRevokedLinks(d, func(path string) bool { return t.verifiedProjection(d, path) })
+}
+
+func (t *Takeover) verifyRetained(d p.Distribution, kept, after []placement) error {
 	if placementDigest(kept) != placementDigest(after) {
 		return fmt.Errorf("%s：停发后保留入口或项目已变化。请核对原分发", d.SkillName)
 	}
@@ -355,6 +372,10 @@ func (t *Takeover) verifyRevocation(d p.Distribution, lib magpieLibrary, row mag
 			return err
 		}
 	}
+	return nil
+}
+
+func (t *Takeover) clearRevokedLinks(d p.Distribution, verified func(string) bool) error {
 	var residual []string
 	for _, host := range d.RevokedHosts {
 		for _, path := range t.hostPaths(host, string(d.SkillName)) {
@@ -362,7 +383,7 @@ func (t *Takeover) verifyRevocation(d p.Distribution, lib magpieLibrary, row mag
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			if t.verifiedProjection(d, path) {
+			if verified(path) {
 				continue
 			}
 			if err != nil || !t.residualLink(d, path) {

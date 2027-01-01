@@ -10,7 +10,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/Dimon94/kitmesh/internal/audit"
 	"github.com/Dimon94/kitmesh/internal/discovery"
 	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
@@ -24,10 +26,12 @@ type Takeover struct {
 	cli        p.MagpieCLI
 	registry   p.Registry
 	projection *projection.Projection
+	audit      *audit.Audit
+	operation  sync.Mutex
 }
 
-// New 接入同一 Registry 与 Projection。批次编排方负责持久化每个检查点。
-func New(locations p.Locations, supportDir string, cli p.MagpieCLI, register p.Registry, project *projection.Projection) *Takeover {
+// New 接入会话的 Registry 和 Projection。可传入同一个 Audit 追加操作记录。
+func New(locations p.Locations, supportDir string, cli p.MagpieCLI, register p.Registry, project *projection.Projection, history ...*audit.Audit) *Takeover {
 	if cli == nil {
 		cli = MagpieCLI{Locations: locations}
 	}
@@ -37,7 +41,14 @@ func New(locations p.Locations, supportDir string, cli p.MagpieCLI, register p.R
 	if project == nil {
 		project = projection.New(locations, "")
 	}
-	return &Takeover{locations: locations, supportDir: supportDir, cli: cli, registry: register, projection: project}
+	var recorder *audit.Audit
+	if len(history) > 0 {
+		recorder = history[0]
+	}
+	if recorder == nil {
+		recorder = audit.New(locations)
+	}
+	return &Takeover{locations: locations, supportDir: supportDir, cli: cli, registry: register, projection: project, audit: recorder}
 }
 
 func (t *Takeover) libraryRoot() string { return filepath.Join(magpieConfig(t.locations), "magpie") }

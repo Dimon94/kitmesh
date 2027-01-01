@@ -11,7 +11,7 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 - 技术栈：Go（版本见 `go.mod`）与 MyGo Native UI 桌面应用（`cmd/kitmesh/`、`internal/`）及配套 Go CLI（`cmd/skill-search/`），支持 macOS、Windows 与 Linux。
 - 运行入口：`cmd/kitmesh/main.go`；稳定构建入口为 repo://script/build_desktop.sh（如 `script/build_desktop.sh darwin/arm64`）。仓内保留的 `KitMesh/`、`KitMesh.xcodeproj` 与 repo://script/build_and_run.sh 为旧版第一版 macOS SwiftUI 实现，仅作对照参照。
 - 分发：本地构建；App Sandbox 关闭。签名、公证和 GitHub Releases 尚未实现。
-- 持久状态：Persistence actor 读写 `~/Library/Application Support/com.dimon.kitmesh/registry.json` 与独立的 `audit-history.json`。Registry v3 持有扫描根、所选本地原件的物理锚点、来源映射、逐检出观察、接管记录及可选的 Magpie 交接事实、四档主张与逐宿主索引偏好。v1/v2 校验后保留一次迁移前原字节并原子写入 v3，迁移时接管记录为空。运行、确认计划和当次检出选择为瞬态。
+- 持久状态：当前 Go 桌面应用由 `internal/registry` 与 `internal/audit` 读写系统用户配置目录下的 `com.dimon.kitmesh/registry.json` 与独立的 `audit-history.json`（macOS 下位于 `~/Library/Application Support/com.dimon.kitmesh/`；旧版 SwiftUI 对照代码由 `Persistence actor` 负责同路径读写）。Registry v3 持有扫描根、所选本地原件的物理锚点、来源映射、逐检出观察、接管记录及可选的 Magpie 交接事实、四档主张与逐宿主索引偏好。v1/v2 校验后保留一次迁移前原字节并原子写入 v3，迁移时接管记录为空。运行、确认计划和当次检出选择为瞬态。
 - 外部系统：通过唯一 Git seam 调用本机 `git`，全部命令非交互、屏蔽仓库 hooks，本地命令默认 3 秒超时、联网命令（`fetch`、`stagePublicRepository`）使用独立 30 秒超时；Check Run 只顺序 fetch，Update Run 只 fetch 单 upstream 并对被选工作树执行 `merge --ff-only <精确 SHA>`。App 退出时通过同一 seam 尽力终止在途 Git 子进程；重启不恢复 run。公开 GitHub 来源头像匿名拉取并本地缓存 7 天，私有与非 GitHub 来源零请求。公开 GitHub 仓库只用于 Issues；本地代码尚未推送。
 
 - 旧版迁移：首次启动前使用 repo://script/migrate_to_kitmesh.py，默认只读，显式传入 `--apply` 后迁移旧登记库、接管目录和受管宿主入口。常规启动只读取 KitMesh 数据目录。
@@ -30,7 +30,7 @@ Status: 主窗口采用按来源分组的极简单一列表，支持顶部「个
 
 ## Go 桌面 MCP 个人配置
 
-repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `View(loc)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
+repo://cmd/kitmesh/window.go 在同一主窗口切换「技能」和「MCP」。MCP 分区调用 repo://internal/mcp/panel/view.go 的 `panel.ViewWith(loc, state.ctrl)`，与技能的 `app.Open(loc)` 共用个人目录。技能登记受限时仍可切换到 MCP。面板、公共窗口接线与各宿主新会话调用分别验收。
 
 - repo://internal/mcp/panel/ 按服务器 ID 和宿主展示期望分配、配置读回及未完成动作。编辑窗用 `definition.Render` 回填，用 `Convert` 切换表单和单台 JSON。界面保留当前输入、所见登记和确认。提交只走 `Panel.Submit`，重新核对走 `Reload`。
 - repo://internal/mcp/library/ 保存同一 ID 的定义、总开关、分配、版本、逐宿主待办和关联登记，决定可用动作。表单与单定义 JSON 共用 repo://internal/mcp/definition/，保存一个 stdio、HTTP 或 SSE 分支。Library 在交付意图落盘前核对受影响宿主的表达能力。技能登记保持独立。
@@ -111,7 +111,7 @@ Go 桌面应用主链路：
       -> .build/desktop/<target>/kitmesh
       -> cmd/kitmesh/main.go（MyGo Native UI 主窗口与系统托盘）
       -> 技能分区：internal/app.Open(loc) -> internal/registry / discovery / identity / git / eligibility / projection / checkrun / updaterun / takeover / audit -> internal/readmodel -> cmd/kitmesh 视图
-      -> MCP 分区：internal/mcp/panel.View(loc) -> internal/mcp/library / projection / definition / transport / run / router
+      -> MCP 分区：internal/mcp/panel.ViewWith(loc, state.ctrl) -> internal/mcp/library / projection / definition / transport / run / router
 
 旧版 SwiftUI 对照链路（`KitMesh/`，仅作对照参照）：
 
@@ -156,6 +156,12 @@ Go 桌面应用主链路：
       -> 技能名称 → 居中只读文件阅读器；MenuBarView 打开主窗口
 
 ## 当前模块
+
+当前 Go 桌面应用与 CLI 的核心模块归属：`cmd/kitmesh/`（主窗口、托盘与交互视图）、`internal/app/`（技能业务编排与 Signal 状态）、`internal/registry/`（登记持久化与受限重置）、`internal/audit/`（操作记录）、`internal/readmodel/`（只读展示模型）、`internal/discovery/` / `internal/identity/` / `internal/git/` / `internal/eligibility/` / `internal/projection/` / `internal/checkrun/` / `internal/updaterun/` / `internal/takeover/` / `internal/hostprofile/` / `internal/legacyresidue/` / `internal/loadreport/`、`internal/mcp/*`（MCP 资源库、投影、传输、路由与面板）以及 `cmd/skill-search/`（独立技能索引 CLI），具体合同与验证入口见上方各 Go 节、repo://internal/AGENTS.md 与 repo://internal/mcp/AGENTS.md。
+
+### 旧版 SwiftUI 对照模块（`KitMesh/`，仅作对照参照）
+
+以下 LIB 段落与模块表记录第一版 macOS SwiftUI 实现（`KitMeshApp`、`AppModel`、`Persistence actor` 及 `script/build_and_run.sh` 等），仅作对照参照，不再作为当前功能开发职责分配。
 
 LIB-01 使用 AppModel 保存一次性来源确认。Git 通过同一非交互 runner 在 Application Support 暂存匿名 HTTPS 检出，确认后无覆盖地移入 `Sources`。Registry 只登记所选目录。安装限定实际来源、物理检出、宿主和入口，索引根据完整主张保留可核实的旧行。索引损失风险阻断整表替换。确认区可选 Magpie 库，AppModel 用 MagpieImport 的范围内事实补充已见入口的分发披露。普通启动、重扫和限定安装共用正文生成摘要判定。回读分开记录投影、索引和个人规则。隔离验收入口是 `python3 script/verify_lib01.py S1 --output .build/lib01-s1`，原生宿主新会话另行取证。
 

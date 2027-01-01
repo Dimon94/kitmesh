@@ -15,7 +15,10 @@ MACOS_PRIVATE_ROOTS = ("/private/var", "/private/tmp", "/private/etc")
 
 
 def standardize_path(path):
-    resolved = Path(path).expanduser().resolve()
+    normalized = Path(os.path.abspath(os.path.expanduser(str(path))))
+    if not normalized.exists():
+        return normalized
+    resolved = normalized.resolve()
     if sys.platform == "darwin":
         text = str(resolved)
         for prefix in MACOS_PRIVATE_ROOTS:
@@ -77,6 +80,8 @@ def start_and_read(app, home, log, index, mode, witness):
 
 
 def run_case(app, home, mode, install_a):
+    home = Path(os.path.abspath(os.path.expanduser(str(home))))
+    home.mkdir(parents=True, exist_ok=True)
     home = standardize_path(home)
     originals = home / "originals"
     originals.mkdir(parents=True)
@@ -158,8 +163,9 @@ def main():
     parser = argparse.ArgumentParser(description="用独立 KitMesh 进程重开隔离 S10 家目录。")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    output = standardize_path(args.output)
+    output = Path(os.path.abspath(os.path.expanduser(str(args.output))))
     output.mkdir(parents=True)
+    output = standardize_path(output)
     built = Path(".build/DerivedData/Build/Products/Debug/KitMesh.app").resolve(strict=True)
     bundle = output / "KitMesh.app"
     shutil.copytree(built, bundle, symlinks=True)

@@ -14,65 +14,80 @@ from unittest import mock
 from script import verify_lib01_cold_start as runner
 
 
-def foundation_standardizing_path(path):
+def foundation_paths(paths):
     code = (
         "import Foundation; "
-        "print((CommandLine.arguments[1] as NSString).standardizingPath)"
+        "for arg in CommandLine.arguments.dropFirst() { "
+        "let ns = arg as NSString; "
+        "print(ns.standardizingPath + \"\\t\" + ns.resolvingSymlinksInPath) "
+        "}"
     )
-    return subprocess.check_output(
-        ["swift", "-e", code, str(path)], text=True
-    ).strip()
+    output = subprocess.check_output(
+        ["swift", "-e", code, *(str(p) for p in paths)], text=True
+    )
+    return [tuple(line.split("\t", 1)) for line in output.splitlines()]
 
 
 class ColdStartScriptTest(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin", "macOS /var -> /private/var behavior")
+    @unittest.skipUnless(sys.platform == "darwin", "macOS /var and /tmp symlink behavior")
     def test_standardize_path_matches_foundation_on_macos(self):
-        with tempfile.TemporaryDirectory() as directory:
-            temp_root = Path(directory)
-            resolved_root = temp_root.resolve()
-            self.assertTrue(str(resolved_root).startswith("/private/var/"))
+        has_swift = shutil.which("swift") is not None
+        for base in ("/var/tmp", "/tmp"):
+            with self.subTest(base=base), tempfile.TemporaryDirectory(dir=base) as directory:
+                temp_root = Path(directory)
+                resolved_root = temp_root.resolve()
+                self.assertTrue(str(resolved_root).startswith(f"/private{base}/"))
 
-            standardized_from_var = runner.standardize_path(temp_root)
-            standardized_from_private = runner.standardize_path(resolved_root)
-            self.assertEqual(standardized_from_var, standardized_from_private)
-            self.assertTrue(str(standardized_from_var).startswith("/var/"))
-            self.assertFalse(str(standardized_from_var).startswith("/private/"))
+                standardized_from_link = runner.standardize_path(temp_root)
+                standardized_from_private = runner.standardize_path(resolved_root)
+                self.assertEqual(standardized_from_link, standardized_from_private)
+                self.assertTrue(str(standardized_from_link).startswith(f"{base}/"))
+                self.assertFalse(str(standardized_from_link).startswith("/private/"))
 
-            target = temp_root / "real-dir"
-            target.mkdir()
-            alias = temp_root / "link-dir"
-            alias.symlink_to(target)
-            standardized_alias = runner.standardize_path(alias)
-            self.assertEqual(standardized_alias, standardized_from_var / "real-dir")
+                target = temp_root / "real-dir"
+                target.mkdir()
+                alias = temp_root / "link-dir"
+                alias.symlink_to(target)
+                standardized_alias = runner.standardize_path(alias)
+                self.assertEqual(standardized_alias, standardized_from_link / "real-dir")
 
-            if shutil.which("swift"):
-                expected = foundation_standardizing_path(resolved_root)
-                self.assertEqual(str(standardized_from_private), expected)
-                self.assertEqual(
-                    foundation_standardizing_path(standardized_from_private),
-                    str(standardized_from_private),
-                )
-                self.assertEqual(
-                    foundation_standardizing_path(standardized_alias),
-                    str(standardized_alias),
-                )
+                missing_via_link = temp_root / "missing"
+                missing_via_private = resolved_root / "missing"
+                self.assertEqual(runner.standardize_path(missing_via_link), missing_via_link)
+                self.assertEqual(runner.standardize_path(missing_via_private), missing_via_private)
 
-            self.assertEqual(
-                runner.standardize_path(Path("/private/tmp/kitmesh-cold-start")),
-                Path("/tmp/kitmesh-cold-start"),
-            )
-            self.assertEqual(
-                runner.standardize_path(Path("/tmp/kitmesh-cold-start")),
-                Path("/tmp/kitmesh-cold-start"),
-            )
-            self.assertEqual(
-                runner.standardize_path(Path("/private/etc/hosts")),
-                Path("/etc/hosts"),
-            )
-            self.assertEqual(
-                runner.standardize_path(Path("/private/variable/not-stripped")),
-                Path("/private/variable/not-stripped"),
-            )
+                if has_swift:
+                    direct_samples = (
+                        temp_root,
+                        resolved_root,
+                        missing_via_link,
+                        missing_via_private,
+                    )
+                    direct_got = [str(runner.standardize_path(sample)) for sample in direct_samples]
+                    foundation_direct = foundation_paths(direct_samples)
+                    foundation_idempotent = foundation_paths([*direct_got, str(standardized_alias)])
+                    for got, (std_expected, _) in zip(direct_got, foundation_direct):
+                        self.assertEqual(got, std_expected)
+                    for got, (std_again, _) in zip(
+                        [*direct_got, str(standardized_alias)], foundation_idempotent
+                    ):
+                        self.assertEqual(std_again, got)
+                    _, resolved_alias_expected = foundation_paths([alias])[0]
+                    self.assertEqual(str(standardized_alias), resolved_alias_expected)
+
+        self.assertEqual(
+            runner.standardize_path(Path("/private/etc/hosts")),
+            Path("/etc/hosts"),
+        )
+        missing_etc = Path("/private/etc/kitmesh-missing-fixture")
+        self.assertEqual(runner.standardize_path(missing_etc), missing_etc)
+        if has_swift:
+            std_etc, _ = foundation_paths([missing_etc])[0]
+            self.assertEqual(str(runner.standardize_path(missing_etc)), std_etc)
+        self.assertEqual(
+            runner.standardize_path(Path("/private/variable/not-stripped")),
+            Path("/private/variable/not-stripped"),
+        )
 
     def test_run_case_four_combinations_write_standardized_registry(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -93,7 +108,7 @@ class ColdStartScriptTest(unittest.TestCase):
                         ):
                             calls.append((passed_app, passed_home, log, index, passed_mode, witness))
                             self.assertEqual(passed_home, expected_home)
-                            self.assertFalse(str(passed_home).startswith("/private/var/"))
+                            self.assertFalse(str(passed_home).startswith("/private/"))
 
                             registry_path = (
                                 passed_home

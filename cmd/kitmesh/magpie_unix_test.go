@@ -106,6 +106,23 @@ func TestMagpieWindowS1S6S13(t *testing.T) {
 			t.Fatal(dir, want, err)
 		}
 	}
+	if err := os.Remove(x.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	v.Frame()
+	if v.HasExactText("Magpie 正在分发个人技能") {
+		t.Error("已撤销且清单已移除，仍显示分发提示")
+	}
+	clickAll(t, v, "范围：个人", "管理项目文件夹…")
+	if btn, ok := v.AccessNamed("查看接管进度"); !ok || btn.Disabled {
+		t.Fatal("设置中无法查看已撤销的批次")
+	}
+	a.InspectSurface(p.SurfaceScope{})
+	v.Frame()
+	if btn, ok := v.AccessNamed("查看接管进度"); !ok || !btn.Disabled {
+		t.Fatal("检查技能索引时仍可打开接管进度")
+	}
 }
 
 func TestMagpieWindowS3S4(t *testing.T) {

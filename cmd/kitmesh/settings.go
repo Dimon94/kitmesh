@@ -62,7 +62,7 @@ func projectSettings(a *app.App, done func()) {
 		ui.Row().Style(line, card, s.Padding(12)).Children(func() {
 			ui.Text("Magpie").Style(s.Grow(1), s.FontWeight(s.Semibold))
 			if m.Magpie.BatchID != "" {
-				ui.Button("查看接管进度").Key("magpie-progress").OnClick(func() { a.ShowMagpieResult(); done() })
+				ui.Button("查看接管进度").Key("magpie-progress").Disabled(func() bool { return !a.Model().CanOpenMagpie() }).OnClick(func() { a.ShowMagpieResult(); done() })
 			}
 			ui.Button("接管其他工具的技能").Key("magpie-settings").Disabled(func() bool { return !a.Model().CanOpenMagpie() }).OnClick(func() { a.PreviewMagpie(p.MagpieSelection{}); done() })
 		})

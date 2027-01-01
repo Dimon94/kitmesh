@@ -14,6 +14,15 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
+func TestMagpieCustomConfigDir(t *testing.T) {
+	l := testkit.New(t)
+	l.ConfigDir = filepath.Join(l.Home, "custom-config")
+	testkit.Write(t, filepath.Join(l.ConfigDir, "magpie", "library.json"), `{"skills":[]}`)
+	if !app.Open(l).Model().Magpie.Detected {
+		t.Fatal("未检测到自定义配置目录下的 Magpie 清单")
+	}
+}
+
 func TestMagpieS1S2S3S15(t *testing.T) {
 	x := testkit.NewMagpie(t)
 	dir := filepath.Dir(x.Journal)
@@ -29,6 +38,33 @@ func TestMagpieS1S2S3S15(t *testing.T) {
 	if r.ID == 0 || r.OffHere != 1 || len(r.Impact.Targets) != 1 || r.Items[0].Claims[0].PreviousLevel != p.ManualOnly || !strings.Contains(r.Items[2].FailureReason, "归属") {
 		t.Fatal(r)
 	}
+	a.PreviewMagpie(p.MagpieSelection{Hosts: map[p.DistributionID][]p.Host{"manual": {p.Claude}}})
+	r2 := a.Model().MagpiePane.Review
+	if r2.ID == 0 || r2.ID == r.ID {
+		t.Fatal("改选后未获得新的有效确认")
+	}
+	a.ConfirmMagpie(r.ID)
+	pane := a.Model().MagpiePane
+	if pane == nil || pane.Err != nil || pane.Review == nil || pane.Review.ID != r2.ID {
+		t.Fatal("旧确认消费了新选择", pane)
+	}
+	history := filepath.Join(dir, "audit-history.json")
+	assertUnwritten := func(backup string) {
+		t.Helper()
+		if string(readFile(t, x.Manifest)) != raw || string(readFile(t, reg)) != data {
+			t.Fatal("无效确认改写了原名单或登记")
+		}
+		entry := filepath.Join(x.Locations.Home, ".claude/skills/manual")
+		if target, err := filepath.EvalSymlinks(entry); err != nil || target != filepath.Join(filepath.Dir(x.First), "manual") {
+			t.Fatal("无效确认改变了原分发入口", target, err)
+		}
+		for _, file := range []string{x.Journal, x.Calls, history, backup, filepath.Join(dir, "TakeoverSources")} {
+			if _, err := os.Lstat(file); !os.IsNotExist(err) {
+				t.Fatal(file, err)
+			}
+		}
+	}
+	assertUnwritten(r2.BackupDirectory)
 	a.PreviewMagpie(p.MagpieSelection{Hosts: map[p.DistributionID][]p.Host{}})
 	if a.Model().MagpiePane.Review.ID != 0 {
 		t.Fatal("空选择可以提交")
@@ -52,15 +88,10 @@ func TestMagpieS1S2S3S15(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.ConfirmMagpie(id)
-	if a.Model().MagpiePane.Err == nil || !strings.Contains(a.Model().MagpiePane.Err.Error(), "读者") || string(readFile(t, x.Manifest)) != raw || string(readFile(t, reg)) != data {
-		t.Fatal("读者变化未拒绝或登记和名单被写入")
+	if a.Model().MagpiePane.Err == nil || !strings.Contains(a.Model().MagpiePane.Err.Error(), "读者") {
+		t.Fatal("读者变化未拒绝")
 	}
-	history := filepath.Join(dir, "audit-history.json")
-	for _, file := range []string{x.Journal, x.Calls, history, r.BackupDirectory, filepath.Join(dir, "TakeoverSources")} {
-		if _, err := os.Lstat(file); !os.IsNotExist(err) {
-			t.Fatal(file, err)
-		}
-	}
+	assertUnwritten(r.BackupDirectory)
 	if err := os.Mkdir(history, 0755); err != nil {
 		t.Fatal(err)
 	}

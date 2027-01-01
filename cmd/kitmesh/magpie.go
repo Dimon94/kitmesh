@@ -21,7 +21,7 @@ func magpieNotice(a *app.App, state *windowState) {
 	ui.Dynamic(func() {
 		m := a.Model()
 		b := m.Magpie
-		if m.ActiveScope() != app.Personal && m.Query == "" || m.MagpieDismissed || !b.Detected && b.BatchID == "" && b.Err == nil {
+		if m.ActiveScope() != app.Personal && m.Query == "" || m.MagpieDismissed || !b.Detected && (b.BatchID == "" || b.Status == p.BatchUndone) && b.Err == nil {
 			return
 		}
 		title, action := "Magpie 正在分发个人技能", "查看接管范围"

@@ -228,7 +228,7 @@ repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSel
 
 ## M09 按原分发名核对交接、续办与撤销
 
-#277 由 repo://internal/app/magpie.go 通过 `Model().Magpie` 发布批次、排除原因、历史错误与备份位置，`MagpiePane` 持有当次预览或操作状态。三个入口调用 `PreviewMagpie`。首次打开按原名单预选支持的宿主，显式空表不选任何宿主。改选和 `CancelPreview` 使旧 ID 失效。合格目标非空且同名来源唯一时，`ConfirmMagpie` 才能消费一次确认。执行后重扫当前查询。待继续的原批可继续或撤销，撤销中断只接受同批续撤。切源限定在本批保全的候选目录。操作记录只按备份目录和方向定位。
+#277 由 repo://internal/app/magpie.go 通过 `Model().Magpie` 发布批次、排除原因、历史错误与备份位置，`MagpiePane` 持有当次预览或操作状态。清单检测和预览共用 repo://internal/takeover/cli.go 的路径。`Takeover.Detected` 只检查清单是否存在。清单移除且已撤销时隐藏顶部提示，设置仍可查看原批。三个入口调用 `PreviewMagpie`。首次打开按原名单预选支持的宿主，显式空表不选任何宿主。改选和 `CancelPreview` 使旧 ID 失效。合格目标非空且同名来源唯一时，`ConfirmMagpie` 才能消费一次确认。执行后重扫当前查询。待继续的原批可继续或撤销，撤销中断只接受同批续撤。切源限定在本批保全的候选目录。操作记录只按备份目录和方向定位。
 
 - repo://cmd/kitmesh/magpie.go 承接顶部提示、逐项披露、选择与结果，repo://cmd/kitmesh/exposure_inline.go 和 repo://cmd/kitmesh/settings.go 接入直链和设置。repo://cmd/kitmesh/window.go 与 repo://cmd/kitmesh/load_report.go 让接管详情和其他模态互斥。
 - 无窗运行 `go test -count=1 -v -run Magpie ./internal/app ./internal/readmodel ./cmd/kitmesh`。repo://internal/app/magpie_test.go 覆盖旧确认、操作槽和历史写失败。repo://internal/readmodel/magpie_test.go 核对跨层搜索、切源、实际撤销和阅读目标。repo://cmd/kitmesh/magpie_unix_test.go 用 MyGo Tester 核对三入口、五种中断、失败与续撤。

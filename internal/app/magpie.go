@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -45,12 +43,10 @@ type MagpieReview struct {
 
 func (a *App) magpieProgress() MagpieProgress {
 	b, err := a.magpie.Current()
-	v := MagpieProgress{Batch: b, Err: err}
+	v := MagpieProgress{Batch: b, Err: err, Detected: a.magpie.Detected()}
 	if b.BatchID != "" {
 		v.Details, v.Err = a.magpie.Details(b.BatchID)
 	}
-	_, err = os.Stat(filepath.Join(a.locations.Home, ".config", "magpie", "library.json"))
-	v.Detected = err == nil
 	return v
 }
 

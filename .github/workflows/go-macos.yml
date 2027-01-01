@@ -5,23 +5,38 @@ name: Go macOS 全量测试
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 jobs:
-  go-tests:
+  internal:
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
-        id: setup-go
         with:
           go-version-file: go.mod
           cache: false
       - name: 运行全部 internal 测试
         run: time go test ./internal/...
+
+  cmd-kitmesh:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: 测试 cmd/kitmesh（仅跳过会打开真实窗口的 TestDesktopTray）
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
         run: time go test -skip '^TestDesktopTray$' ./cmd/kitmesh

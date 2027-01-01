@@ -109,4 +109,21 @@ func TestS20AntigravityRequest(t *testing.T) {
 			t.Fatalf("%s 应为 Unknown 并说明 %q：%+v", name, want, got)
 		}
 	}
+
+	t.Run("changed-during-read", func(t *testing.T) {
+		bin := t.TempDir()
+		t.Setenv("KITMESH_TEST_SQLITE", sqlite)
+		t.Setenv("KITMESH_TEST_DB", db)
+		// 查询成功后、sqlite3 返回前写入新表，让两次状态读取之间的文件变化可复现。
+		testkit.Script(t, filepath.Join(bin, "sqlite3"), `set -e
+"$KITMESH_TEST_SQLITE" "$@"
+"$KITMESH_TEST_SQLITE" "$KITMESH_TEST_DB" 'CREATE TABLE changed_during_read (value TEXT);'`)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		got := projector.ObserveAntigravityRequest(db)
+		if got.Source != db || got.Issue == nil || got.Issue.Path != db || !strings.Contains(got.Issue.Reason, "记录在读取期间发生变化") ||
+			got.Rule != p.Unknown || got.Index != "" || got.Request != 0 || !got.At.IsZero() {
+			t.Fatalf("读取期间修改应返回 Unknown 并丢弃本次观察：%+v", got)
+		}
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -31,7 +32,7 @@ func newProjectFixture(t *testing.T) projectFixture {
 	x := testkit.NewExposure(t)
 	f := projectFixture{l: x.Locations, proj: projection.New(x.Locations, x.Helper),
 		a: filepath.Join(x.Locations.Home, "work", "atlas"), b: filepath.Join(x.Locations.Home, "work", "borealis")}
-	for _, name := range []string{"alpha", "beta", "gamma", "delta"} {
+	for _, name := range []string{"alpha", "beta", "gamma", "delta", "foo"} {
 		testkit.Write(t, filepath.Join(f.a, ".agents", "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: A 项目的 "+name+"\n---\n正文。\n")
 	}
 	testkit.Write(t, filepath.Join(f.a, "README.md"), "atlas\n")
@@ -39,6 +40,7 @@ func newProjectFixture(t *testing.T) projectFixture {
 	testkit.Write(t, filepath.Join(f.a, "README.md"), "atlas 未提交\n")
 	testkit.Write(t, filepath.Join(f.a, "scratch.txt"), "未跟踪\n")
 	testkit.Write(t, filepath.Join(f.b, ".agents", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: B 项目的同名技能\n---\n正文。\n")
+	testkit.Write(t, filepath.Join(f.b, ".agents", "skills", "foo", "SKILL.md"), "---\nname: foo\ndescription: B 项目的同名技能\n---\n正文。\n")
 	testkit.Repository(t, f.b, "")
 	projects, err := json.Marshal(map[string]any{"projects": map[string]any{f.a: map[string]any{}, f.b: map[string]any{}}})
 	if err != nil {
@@ -184,11 +186,11 @@ func changed(before, after map[string]string) []string {
 }
 
 func TestApplyProjectPiFourLevelsLeaveProjectsAndPersonalUntouched(t *testing.T) {
+	node, nodeErr := exec.LookPath("node")
 	f := newProjectFixture(t)
 	status := testkit.Git(t, f.a, "status", "--porcelain")
 	before := tree(t, f.l.Home, f.l.ConfigDir)
-
-	impact := f.impact(f.a, p.Pi, map[string]p.ExposureLevel{"alpha": p.Indexed, "beta": p.ManualOnly, "gamma": p.Disabled, "delta": p.Direct})
+	impact := f.impact(f.a, p.Pi, map[string]p.ExposureLevel{"alpha": p.Indexed, "beta": p.ManualOnly, "foo": p.Disabled, "delta": p.Direct})
 	got := f.proj.ApplyProject(impact, p.Records{})
 	allVerified(t, got, 4)
 	for _, r := range got {
@@ -222,23 +224,45 @@ func TestApplyProjectPiFourLevelsLeaveProjectsAndPersonalUntouched(t *testing.T)
 		t.Fatal(err)
 	}
 	md := func(root, name string) string { return filepath.Join(f.skill(root, name), "SKILL.md") }
-	if !maps.Equal(cfg.Skills, map[string]string{md(f.a, "alpha"): "indexed", md(f.a, "beta"): "manualOnly", md(f.a, "gamma"): "disabled"}) {
+	if !maps.Equal(cfg.Skills, map[string]string{md(f.a, "alpha"): "indexed", md(f.a, "beta"): "manualOnly", md(f.a, "foo"): "disabled"}) {
 		t.Fatalf("Pi 档位：%v", cfg.Skills)
 	}
-	if m := cfg.SkillMeta[md(f.a, "gamma")]; m.Name != "gamma" || m.ProjectRoot != f.a {
+	if m := cfg.SkillMeta[md(f.a, "foo")]; m.Name != "foo" || m.ProjectRoot != f.a {
 		t.Fatalf("停用技能的点名拦截信息：%+v", m)
 	}
 	if idx := cfg.ProjectIndexes[f.a]; idx.Name != "kitmesh-project-index" || len(cfg.ProjectIndexes) != 1 {
 		t.Fatalf("项目索引：%+v", cfg.ProjectIndexes)
 	}
-	catalog := read(t, filepath.Join(indexDir, "catalog.tsv"))
-	if catalog != "name\tdescription\tskill_md_path\nalpha\tA 项目的 alpha\t"+md(f.a, "alpha")+"\n" {
+	if catalog := read(t, filepath.Join(indexDir, "catalog.tsv")); catalog != "name\tdescription\tskill_md_path\nalpha\tA 项目的 alpha\t"+md(f.a, "alpha")+"\n" {
 		t.Fatalf("静态索引只应列出 indexed 技能：%q", catalog)
 	}
-	ext := read(t, extPath)
-	if strings.Count(ext, "pi.on(") != 2 || !strings.Contains(ext, `"before_agent_start"`) || !strings.Contains(ext, `"input"`) {
-		t.Fatalf("Pi 扩展钩子不符：%s", ext)
-	}
+	t.Run("scope-hooks", func(t *testing.T) {
+		if nodeErr != nil {
+			t.Fatal(nodeErr)
+		}
+		cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval", `
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+const [ext, a, b, outside, index, ...files] = process.argv.slice(1);
+const hooks = {};
+(await import(pathToFileURL(ext))).default({ on: (name, run) => { hooks[name] = run; } });
+for (const [scope, cwd, expected, action] of [
+  ['project-A', a, [...files.slice(3), index], 'handled'],
+  ['project-B', b, files, 'continue'],
+  ['outside', outside, files, 'continue'],
+]) test(scope, async () => {
+  const systemPromptOptions = { cwd, skills: files.map(filePath => ({ filePath })) };
+  await hooks.before_agent_start({ systemPromptOptions }, { cwd });
+  assert.equal((await hooks.input({ text: '/skill:foo' }, { cwd })).action, action);
+  assert.deepEqual(systemPromptOptions.skills.map(s => s.filePath), expected);
+});`, extPath, filepath.Join(f.a, ".agents"), f.b, f.l.Home, filepath.Join(indexDir, "SKILL.md"),
+			md(f.a, "alpha"), md(f.a, "beta"), md(f.a, "foo"), md(f.a, "delta"), md(f.b, "foo"))
+		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+filepath.Dir(cfgPath))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Pi 钩子执行失败：%v\n%s", err, out)
+		}
+	})
 	if !legacyresidue.Inspect(f.l.Home).Empty() {
 		t.Fatalf("新产物被识别为旧版残留：%+v", legacyresidue.Inspect(f.l.Home))
 	}
@@ -257,7 +281,7 @@ func TestApplyProjectPiFourLevelsLeaveProjectsAndPersonalUntouched(t *testing.T)
 	if err := json.Unmarshal([]byte(read(t, cfgPath)), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if !maps.Equal(cfg.Skills, map[string]string{md(f.a, "beta"): "manualOnly", md(f.a, "gamma"): "disabled"}) || len(cfg.ProjectIndexes) != 0 {
+	if !maps.Equal(cfg.Skills, map[string]string{md(f.a, "beta"): "manualOnly", md(f.a, "foo"): "disabled"}) || len(cfg.ProjectIndexes) != 0 {
 		t.Fatalf("恢复后 Pi 配置：%+v", cfg)
 	}
 	records = f.commit(t, restore)

@@ -599,10 +599,34 @@ func sourceCard(a *app.App, window *windowState, edit editExposure, current func
 			if len(g.targets) > 1 {
 				for _, target := range g.targets {
 					hairline()
+					var targetOpen *ui.Signal[bool]
+					if target.direct {
+						targetOpen = window.disclosure("update-target:"+string(target.path), false)
+					}
 					ui.Row().Style(line, s.Padding(7, 10)).Children(func() {
+						if targetOpen != nil {
+							toggleTarget := func() { targetOpen.Set(!targetOpen.Peek()) }
+							ui.ButtonBase().Label(func() string {
+								if targetOpen.Get() {
+									return "收起 " + string(target.path)
+								}
+								return "展开 " + string(target.path)
+							}).Expanded(targetOpen).Key("disclose-update:" + string(target.path)).Style(s.Width(22), s.Height(28)).OnClick(toggleTarget).Children(func() {
+								ui.Show(targetOpen, func() { symbol("chevron-down", 16) }, func() { symbol("chevron-right", 16) })
+							})
+						}
 						ui.Text(string(target.path)).Style(muted, s.Grow(1), s.Basis(0), s.BreakAll(true)).Selectable()
-						updateControls(a, target, nil)
+						updateControls(a, target, targetOpen)
 					})
+					if targetOpen != nil {
+						ui.Show(targetOpen, func() {
+							ui.Column().Style(s.Padding(14, 16), s.Gap(6)).Children(func() {
+								ui.Text("本次更新范围 · 核对一致才直接更新").Style(s.FontWeight(s.Semibold))
+								checkoutDisclosure(a.Model(), target.plan, true)
+								ui.Text("只更新这份检出。其他目录、入口和项目设置保持原样。").Style(muted)
+							})
+						})
+					}
 				}
 			}
 			if len(g.targets) == 1 && open != nil && g.targets[0].direct {

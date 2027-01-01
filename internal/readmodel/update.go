@@ -13,7 +13,7 @@ func HiddenUpdates(c p.Catalog, selected p.UpdateSelection, visible map[p.RowID]
 	for _, root := range selected.Roots {
 		if !slices.ContainsFunc(c.Skills, func(s p.Skill) bool {
 			return visible[s.RowID] && slices.Contains(s.Checkouts, p.Checkout{Root: root, Source: s.ID.Source}) &&
-				((!searching && s.Workspace == "") || string(s.Dir) == filepath.Join(string(root), s.ID.RelativeDir))
+				((!searching && s.Workspace == "") || string(s.Dir) == filepath.Join(string(root), filepath.FromSlash(s.ID.RelativeDir)))
 		}) {
 			hidden.Roots = append(hidden.Roots, root)
 		}

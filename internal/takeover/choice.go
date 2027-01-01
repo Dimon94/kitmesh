@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -58,6 +59,7 @@ func (t *Takeover) SelectSource(group p.GroupID, source p.CanonicalPath) (p.Batc
 	if err != nil {
 		return before, err
 	}
+	legacyBodies := make(map[string][]byte)
 	originals := make(map[int]p.Original, len(unit))
 	lib, err := t.library()
 	if err != nil {
@@ -74,7 +76,18 @@ func (t *Takeover) SelectSource(group p.GroupID, source p.CanonicalPath) (p.Batc
 			return before, err
 		}
 		if err := t.secured(*d); err != nil {
-			return before, err
+			dir := string(d.RelocatedSourcePath)
+			if j.Approval != "" || before.Skills[i].GroupName != "" || !inside(filepath.Join(canonical(t.supportDir), "TakeoverSources"), canonical(dir)) {
+				return before, err
+			}
+			if rawErr := t.secured(before.Skills[i]); rawErr != nil {
+				return before, rawErr
+			}
+			body, bodyErr := aliasBody(*d)
+			if bodyErr != nil || body == nil {
+				return before, err
+			}
+			legacyBodies[dir] = body
 		}
 		d.GroupHosts = nil
 		d.ManagedSourceKey, d.ManagedRelativePath = "", nil
@@ -100,6 +113,11 @@ func (t *Takeover) SelectSource(group p.GroupID, source p.CanonicalPath) (p.Batc
 	}
 	if exit.ID.Source == p.SourceKey(source) && before.Skills[selected].Phase == p.PhaseCompleted && len(before.Skills[selected].GroupHosts) > 0 {
 		return before, nil
+	}
+	for dir, body := range legacyBodies {
+		if err := restoreAlias(dir, body); err != nil {
+			return before, err
+		}
 	}
 	j.Status = p.BatchRunning
 	if err = t.saveJournal(&j); err != nil {

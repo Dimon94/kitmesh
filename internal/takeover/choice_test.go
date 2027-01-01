@@ -13,6 +13,7 @@ import (
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/projection"
 	"github.com/Dimon94/kitmesh/internal/registry"
+	"github.com/Dimon94/kitmesh/internal/takeover"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
@@ -175,13 +176,19 @@ func TestChoiceS7Legacy(t *testing.T) {
 func TestChoiceS7Pending(t *testing.T) {
 	x := sample(t, nil)
 	ok(t, os.Remove(filepath.Join(filepath.Dir(x.Journal), "registry.json")))
+	x.manifest(func(rows []map[string]any) []map[string]any {
+		rows[1]["source"].(map[string]any)["repo"] = "other/tools"
+		return rows
+	})
+	const rawAlias = "---\nname: sample-other # keep\ndescription: second\n---\nname: sample-other\n"
+	testkit.Write(t, filepath.Join(x.Second, "SKILL.md"), rawAlias)
 	s, err := x.Preview(p.MagpieSelection{Hosts: map[p.DistributionID][]p.Host{"sample": {p.Codex}, "sample-other": {p.Claude}}})
 	ok(t, err)
 	now := time.Now().UTC()
 	b := p.Batch{BatchID: "old", ToolName: "Magpie", CreatedAt: now, UpdatedAt: now, Status: p.BatchInterrupted, BackupDirectory: filepath.Join(s.BackupDirectory, "test")}
 	for _, item := range s.Items[:2] {
+		item.GroupName = ""
 		d := x.revoke(x.secure(s, item))
-		d.GroupName = ""
 		b.Skills = append(b.Skills, d)
 	}
 	raw, err := json.Marshal(b)
@@ -193,6 +200,10 @@ func TestChoiceS7Pending(t *testing.T) {
 	got, err := reopened(x).SelectSource("sample", b.Skills[1].RelocatedSourcePath)
 	ok(t, err)
 	assertInstalled(t, x.Locations, named(t, got, "sample-other"), p.Claude, p.Codex)
+	d := got.Skills[1]
+	if string(bytesAt(t, filepath.Join(string(d.RelocatedSourcePath), "SKILL.md"))) != strings.Replace(rawAlias, "sample-other", "sample", 1) || string(bytesAt(t, filepath.Join(d.BackupSourcePath, "SKILL.md"))) != rawAlias {
+		t.Fatal("旧别名还原或备份不符")
+	}
 }
 
 func TestChoiceS6SingleAlias(t *testing.T) {
@@ -212,4 +223,74 @@ func TestChoiceS6SingleAlias(t *testing.T) {
 		t.Fatal(active)
 	}
 	assertInstalled(t, x.Locations, active, p.Claude)
+}
+
+func TestChoiceResidualAlias(t *testing.T) {
+	var x fixture
+	var entry string
+	x = sample(t, func(cli takeover.MagpieCLI) p.MagpieCLI {
+		return cliFault{cli, func(name string, agents []string) error {
+			ok(t, cli.SetAgents(name, agents))
+			link(t, x.Second, entry)
+			return nil
+		}}
+	})
+	entry = filepath.Join(x.Locations.Home, ".claude", "skills", "sample-other")
+	ok(t, os.Remove(filepath.Join(filepath.Dir(x.Journal), "registry.json")))
+	x.manifest(func(rows []map[string]any) []map[string]any {
+		rows[1]["source"].(map[string]any)["repo"] = "other/tools"
+		rows[1]["agents"] = []string{"claude", "cursor"}
+		return rows[1:]
+	})
+	testkit.Write(t, filepath.Join(x.Second, "SKILL.md"), "---\nname: sample-other\ndescription: second\n---\n")
+	s, _ := x.preview("sample-other", p.Claude)
+	got, err := x.Start(s)
+	ok(t, err)
+	d := named(t, got, "sample-other")
+	if d.Phase != p.PhaseCompleted || d.WasRemovedFromMagpie {
+		t.Fatal(d)
+	}
+	absent(t, entry)
+	assertInstalled(t, x.Locations, d, p.Claude)
+}
+
+func TestChoiceCaseAndLevels(t *testing.T) {
+	x := sample(t, nil)
+	ok(t, os.Remove(filepath.Join(filepath.Dir(x.Journal), "registry.json")))
+	testkit.Write(t, filepath.Join(x.First, "SKILL.md"), "---\nname: Sample\ndescription: first\ndisable-model-invocation: true\n---\n")
+	s, err := x.Preview(p.MagpieSelection{Hosts: map[p.DistributionID][]p.Host{"sample": {p.Codex}, "sample-other": {p.Claude}}, Sources: map[p.GroupID]p.CanonicalPath{"sample": p.CanonicalPath(x.Second)}})
+	ok(t, err)
+	if s.Items[0].Group != "sample" || len(s.Items[1].Options) != 2 {
+		t.Fatal("大小写拆分同名组")
+	}
+	b, err := x.Start(s)
+	ok(t, err)
+	next, err := reopened(x).SelectSource("sample", named(t, b, "sample").RelocatedSourcePath)
+	ok(t, err)
+	active := named(t, next, "sample")
+	assertInstalled(t, x.Locations, active, p.Codex, p.Claude)
+	reg := registry.New(x.Locations)
+	records, err := reg.Load()
+	ok(t, err)
+	m := records.Managed[0]
+	if !slices.Contains(records.Claims, p.Claim{ID: m.ID, Host: p.Codex, Level: p.ManualOnly}) {
+		t.Fatal(records.Claims)
+	}
+	project := projection.New(x.Locations, "")
+	scope := p.ExitScope{ID: m.ID, Claims: records.Claims}
+	for _, o := range records.Originals {
+		if o.Path == m.CheckoutRoot {
+			scope.Targets = project.PreviewPersonalExit(scope, records, m, o).Targets
+		}
+	}
+	_, err = reg.Commit(registry.FinishExit(scope, project.Withdraw(scope)))
+	ok(t, err)
+	file := filepath.Join(filepath.Dir(x.Journal), "registry.json")
+	before, journal := bytesAt(t, file), bytesAt(t, x.Journal)
+	_, err = reopened(x).SelectSource("sample", named(t, b, "sample-other").RelocatedSourcePath)
+	if err == nil || !strings.Contains(err.Error(), "均已停用") || !slices.Equal(before, bytesAt(t, file)) || !slices.Equal(journal, bytesAt(t, x.Journal)) {
+		t.Fatal("全停用仍切换", err)
+	}
+	absent(t, x.Target)
+	absent(t, filepath.Join(x.Locations.Home, ".claude", "skills", "sample"))
 }

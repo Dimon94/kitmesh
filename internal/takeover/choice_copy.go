@@ -1,8 +1,10 @@
 package takeover
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,7 +18,7 @@ func repositoryName(d p.Distribution) (string, bool) {
 	if !ok || !distributionName(owner) || !distributionName(repo) || !strings.HasSuffix(d.GitHubFile, "/SKILL.md") {
 		return "", false
 	}
-	name := filepath.Base(filepath.Dir(d.GitHubFile))
+	name := path.Base(path.Dir(d.GitHubFile))
 	if !distributionName(name) {
 		return "", false
 	}
@@ -113,4 +115,25 @@ func checkCandidate(d p.Distribution, path string) error {
 		return fmt.Errorf("%s：无法核实原名副本：%w", path, err)
 	}
 	return checkTree(path, want)
+}
+
+// 旧批次逐字节复制别名。仅迁移原摘要仍匹配的受管副本，保留目录锚点。
+func restoreAlias(dir string, body []byte) error {
+	file := filepath.Join(dir, "SKILL.md")
+	info, err := os.Stat(file)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".magpie-name-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(body); err == nil {
+		err = f.Chmod(info.Mode().Perm())
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return replaceJournal(f.Name(), file)
 }

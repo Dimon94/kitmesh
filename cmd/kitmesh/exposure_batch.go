@@ -916,6 +916,24 @@ func renderBatchTargetRow(m app.SkillReadModel, t p.InstallTarget) {
 	})
 }
 
+// renderBatchConflictCount 在首屏写明冲突数和涉及的 AI。行数多时，行内明细会落在首屏外。
+func renderBatchConflictCount(targets []p.InstallTarget) {
+	var hosts []p.Host
+	count := 0
+	for _, t := range targets {
+		if len(targetIssueLines(t)) == 0 {
+			continue
+		}
+		count++
+		if !slices.Contains(hosts, t.Claim.Host) {
+			hosts = append(hosts, t.Claim.Host)
+		}
+	}
+	if count > 0 {
+		ui.Text(fmt.Sprintf("%d 处改动有冲突 · 涉及 %s。原因和后果见下方对应条目。", count, hostNames(hosts))).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+	}
+}
+
 func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.ExposureConfirm) {
 	if c == nil {
 		return
@@ -969,6 +987,7 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 			if c.Stale {
 				staleBanner(c)
 			}
+			renderBatchConflictCount(c.Impact.Targets)
 			if c.HasSharedReadable {
 				ui.Text("共享入口仍可读 · 不会彻底停用").Style(s.FontWeight(s.Semibold))
 			}
@@ -1098,10 +1117,12 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 					ui.Text("全部路径详情").Style(s.FontSize(12), s.FontWeight(s.Semibold))
 					for _, t := range c.Impact.Targets {
 						readable(hostNames([]p.Host{t.Claim.Host}) + "　" + t.Path)
+						renderEntryFiles(t)
 						if t.Claim.Level == p.Indexed {
 							readable("按需索引　" + indexFile(t))
 						}
 					}
+					renderIndexCuts(c.Impact.Targets)
 					for _, t := range c.Impact.Targets {
 						for _, kept := range t.Preserved {
 							if kept.AsFound == "" || targetPaths[kept.AsFound] || seenPreserved[kept.AsFound] {

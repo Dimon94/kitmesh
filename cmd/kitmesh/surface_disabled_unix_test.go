@@ -618,3 +618,44 @@ func TestSurfaceDisabledIrregularRowKeepsExit(t *testing.T) {
 		})
 	}
 }
+
+// 同源另有一份检出且排在前面时，从停用结果打开仍按受管的那一份核对。
+func TestSurfaceDisabledOtherCheckout(t *testing.T) {
+	l := testkit.New(t)
+	hold := filepath.Join(l.Home, "hold")
+	managed := filepath.Join(l.Home, ".codex", "skills", "one")
+	for _, root := range []string{managed, hold} {
+		testkit.Write(t, filepath.Join(root, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: alpha 技能\n---\n正文\n")
+		testkit.Repository(t, root, "https://github.com/Demo/one.git")
+	}
+	sourceHostsWithGitCmd(t, l, "codex", "claude", "pi")
+	a := app.Open(l)
+	row := a.Model().Catalog.Skills[0]
+	a.PreviewTakeover("disabled-inspect", row.RowID)
+	plan := a.SelectTakeover(row.Dir, map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+	if plan.ID == 0 || plan.Err != nil {
+		t.Fatalf("接管预览失败 %+v", plan)
+	}
+	if err := a.ConfirmExposurePlan(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	stopAlpha(t, a, p.Pi)
+	first := filepath.Join(l.Home, ".claude", "skills", "one")
+	if err := os.MkdirAll(filepath.Dir(first), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(hold, first); err != nil {
+		t.Fatal(err)
+	}
+	a.Rescan()
+	if s := a.Model().Catalog.Skills; len(s) != 1 || len(s[0].Checkouts) != 2 || string(s[0].Dir) != filepath.Join(first, "alpha") {
+		t.Fatalf("夹具应为两份检出、未受管的在前：%+v", s)
+	}
+	w := openSurfaceWindow(t, a, l)
+	target, scope := resolveInspectTarget(a.Model(), row.ID, row.Dir, "", p.Pi, "alpha")
+	a.InspectSkill(target, scope)
+	w.view.Frame()
+	if shown := strings.Join(w.view.Texts(), " "); !strings.Contains(shown, "已在 Pi 停用") || strings.Contains(shown, "尚未安装") {
+		t.Fatalf("应按受管检出显示已停用：%v", w.view.Texts())
+	}
+}

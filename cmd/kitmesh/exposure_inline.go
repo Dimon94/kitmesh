@@ -91,6 +91,7 @@ func inlineSharedExposureCard(a *app.App, edit editExposure, r member) {
 					staleBanner(c)
 				}
 				ui.ScrollView().Style(s.MaxHeight(300), s.Gap(6)).Children(func() {
+					renderConflicts(c.Impact.Targets)
 					renderExposureDetails(c)
 					for _, skip := range c.Impact.Skipped {
 						readable(skipSummaryLine(skip))
@@ -161,31 +162,86 @@ func hasExecutableTargets(c *app.ExposureConfirm) bool {
 	return false
 }
 
-func renderTargetIssues(t p.InstallTarget) {
-	kind := classifyTargetConflict(t)
-	seen := map[string]bool{}
-	renderAlert := func(iss *p.Issue) {
+// targetIssueLines 返回目标的冲突说明。「保留共用指引」不影响生效，不算冲突。
+func targetIssueLines(t p.InstallTarget) []string {
+	issues := []*p.Issue{t.Work.ExitIssue, t.Work.IndexIssue}
+	if !isPreservedRuleNotice(t) {
+		issues = append(issues, t.Work.RuleIssue)
+	}
+	var lines []string
+	for _, iss := range issues {
 		if iss == nil {
-			return
+			continue
 		}
-		text := strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")
-		if text == "" || seen[text] {
-			return
-		}
-		seen[text] = true
-		ui.Text(text).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
-	}
-	renderAlert(t.Work.ExitIssue)
-	renderAlert(t.Work.IndexIssue)
-	if iss := t.Work.RuleIssue; iss != nil {
-		if isPreservedRuleNotice(t) {
-			ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")).Style(muted, s.BreakAll(true)).Selectable()
-		} else {
-			renderAlert(iss)
+		if text := strings.Join(nonEmpty(iss.Path, iss.Detail()), "："); text != "" && !slices.Contains(lines, text) {
+			lines = append(lines, text)
 		}
 	}
-	if kind == targetSavesClaimUnverified {
-		ui.Text("确认后会保存登记，但处理冲突前不会生效。").Style(muted, s.BreakAll(true)).Selectable()
+	return lines
+}
+
+func renderIssueLine(text string) {
+	ui.Text(text).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
+}
+
+func renderUnverifiedNote() {
+	ui.Text("确认后会保存登记，但处理冲突前不会生效。").Style(muted, s.BreakAll(true)).Selectable()
+}
+
+func renderPreservedRuleNotice(t p.InstallTarget) {
+	if iss := t.Work.RuleIssue; isPreservedRuleNotice(t) {
+		ui.Text("保留共用指引　"+strings.Join(nonEmpty(iss.Path, iss.Detail()), "：")).Style(muted, s.BreakAll(true)).Selectable()
+	}
+}
+
+func renderTargetIssues(t p.InstallTarget) {
+	for _, text := range targetIssueLines(t) {
+		renderIssueLine(text)
+	}
+	renderPreservedRuleNotice(t)
+	if classifyTargetConflict(t) == targetSavesClaimUnverified {
+		renderUnverifiedNote()
+	}
+}
+
+// renderConflicts 在影响清单之前按 AI 写明冲突和后果，同一 AI 的相同冲突只写一次。
+func renderConflicts(targets []p.InstallTarget) {
+	type conflict struct {
+		host  p.Host
+		kind  targetConflictKind
+		lines []string
+	}
+	var found []conflict
+	for _, t := range targets {
+		lines := targetIssueLines(t)
+		if len(lines) == 0 {
+			continue
+		}
+		kind := classifyTargetConflict(t)
+		i := slices.IndexFunc(found, func(c conflict) bool { return c.host == t.Claim.Host && c.kind == kind })
+		if i < 0 {
+			i = len(found)
+			found = append(found, conflict{host: t.Claim.Host, kind: kind})
+		}
+		for _, text := range lines {
+			if !slices.Contains(found[i].lines, text) {
+				found[i].lines = append(found[i].lines, text)
+			}
+		}
+	}
+	for _, c := range found {
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(hostNames([]p.Host{c.host})+" 有冲突").Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+			if c.kind == targetBlockedBeforeCommit {
+				ui.Text("需先处理以下冲突（不会保存登记，处理前不执行）：").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+			}
+			for _, text := range c.lines {
+				renderIssueLine(text)
+			}
+			if c.kind == targetSavesClaimUnverified {
+				renderUnverifiedNote()
+			}
+		})
 	}
 }
 
@@ -261,6 +317,7 @@ func inlineTakeoverCard(a *app.App, r member) {
 					}
 				})
 				ui.ScrollView().Style(s.MaxHeight(320), s.Gap(8)).Children(func() {
+					renderConflicts(c.Impact.Targets)
 					if multi {
 						ui.Text("系统不会替你二选一。请选定一份原件，再选择目标 AI 与档位。").Style(muted)
 						selectedIdx := slices.IndexFunc(c.Candidates, func(cand app.TakeoverCandidate) bool {
@@ -399,6 +456,35 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 	if c.HasSharedReadable {
 		ui.Text("共享入口仍可读 · 不会彻底停用").Style(s.FontWeight(s.Semibold))
 	}
+	if len(c.Impact.Targets) > 0 {
+		ui.Text("本次改动的位置").Style(s.FontWeight(s.Semibold))
+	}
+	for _, t := range c.Impact.Targets {
+		if c.Impact.Operation == p.ProjectLevel {
+			readable("项目技能　" + t.Path)
+			continue
+		}
+		readable("安装位置　" + t.Path)
+		renderEntryFiles(t)
+		if t.Claim.Level == p.Indexed {
+			readable("按需索引　" + indexFile(t))
+		}
+		renderPreservedRuleNotice(t)
+	}
+	renderIndexCuts(c.Impact.Targets)
+	for _, t := range c.FirstGuidance {
+		ui.Text("首次为 " + hostNames([]p.Host{t.Claim.Host}) + " 启用按需搜索 · 个人指引").Style(s.FontWeight(s.Semibold))
+		readable("写入文件　" + t.RulePath)
+		readable(t.Guidance)
+		readable(t.Undo)
+	}
+	renderExitGuidance(c.ExitGuidance)
+	if c.MigrationPath != "" {
+		ui.Text("需要同步升级本机记录格式（只提交一次）").Style(s.FontWeight(s.Semibold))
+		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。旧版记录文件只保留一份原备份，不会重复升级。", c.Version))
+		readable(c.MigrationPath)
+	}
+	renderPreservedIndexRows(c.Impact.PreservedIndexRows)
 	if len(c.SharedReaders) > 0 {
 		ui.Text("关联的共享入口与项目入口（本次均不改动）").Style(s.FontWeight(s.Semibold))
 		for _, r := range c.SharedReaders {
@@ -408,35 +494,6 @@ func renderExposureDetails(c *app.ExposureConfirm) {
 			}
 			readable(kind + "　" + r.AsFound + "　读取方：" + hostNames(r.Hosts))
 		}
-	}
-	if len(c.FirstGuidance) > 0 {
-		for _, t := range c.FirstGuidance {
-			ui.Text("首次为 " + hostNames([]p.Host{t.Claim.Host}) + " 启用按需搜索 · 个人指引").Style(s.FontWeight(s.Semibold))
-			readable("写入文件　" + t.RulePath)
-			readable(t.Guidance)
-			readable(t.Undo)
-		}
-	}
-	renderExitGuidance(c.ExitGuidance)
-	renderPreservedIndexRows(c.Impact.PreservedIndexRows)
-	if c.MigrationPath != "" {
-		ui.Text("需要同步升级本机记录格式（只提交一次）").Style(s.FontWeight(s.Semibold))
-		readable(fmt.Sprintf("登记将从 v%d 升级到 v3。旧版记录文件只保留一份原备份，不会重复升级。", c.Version))
-		readable(c.MigrationPath)
-	}
-	for _, t := range c.Impact.Targets {
-		if c.Impact.Operation == p.ProjectLevel {
-			readable("项目技能　" + t.Path)
-			continue
-		}
-		readable("安装位置　" + t.Path)
-		if t.Claim.Level == p.Indexed {
-			readable("按需索引　" + indexFile(t))
-		}
-		if classifyTargetConflict(t) == targetBlockedBeforeCommit {
-			ui.Text("需先处理以下冲突（不会保存登记，处理前不执行）：").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
-		}
-		renderTargetIssues(t)
 	}
 	if c.HasSharedReadable {
 		ui.Text("因为共享入口仍存在，完成后只会提示已更新专属入口，不会提示已彻底停用。").Style(muted)
@@ -525,45 +582,45 @@ func renderUnverifiedReportBannerForReport(a *app.App, window *windowState, rep 
 		if showUnlistedInReportBanner(rep, window) {
 			renderUnlistedErrors(rep.UnlistedErr, "copy-report-unlisted")
 		}
-				for _, o := range rep.Outcomes {
-					if !(o.AppliedProject && o.RegistryPending) {
-						continue
-					}
-					titleSuffix := "设置已写入，个人记录未保存"
-					regLineSuffix := " · 未写入本次例外"
-					if o.Readback.RegistryUnknown {
-						titleSuffix = "设置已写入，个人记录状态未知"
-						regLineSuffix = " · 登记状态未知，请重新读取后核对"
-					}
-					ui.Row().Style(line).Children(func() {
-						ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" "+titleSuffix).Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
-						ui.Text("未核实 · 不报成功").Style(muted)
-					})
-					readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
-					readable("KitMesh 记录　" + o.RegistryPath + regLineSuffix)
-					if len(o.Readback.Issues) > 0 {
-						for _, iss := range o.Readback.Issues {
-							readable(iss.Detail())
-						}
-					} else if o.Err != nil {
-						for _, f := range unlistedFailures(o.Err) {
-							readable(f.reason + f.rawErr)
-						}
-					}
-					nextStep := "处理上述异常后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
-					switch {
-					case o.Readback.RegistryUnknown:
-						nextStep = "请重新读取登记后核对当前设置，再点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
-					case errors.Is(o.Err, fs.ErrPermission):
-						nextStep = "解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
-					}
-					ui.Text(nextStep).Style(muted)
-				ui.Row().Style(line, s.Justify(s.End)).Children(func() {
-					inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
-					ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
-				})
+		for _, o := range rep.Outcomes {
+			if !(o.AppliedProject && o.RegistryPending) {
+				continue
 			}
-		})
+			titleSuffix := "设置已写入，个人记录未保存"
+			regLineSuffix := " · 未写入本次例外"
+			if o.Readback.RegistryUnknown {
+				titleSuffix = "设置已写入，个人记录状态未知"
+				regLineSuffix = " · 登记状态未知，请重新读取后核对"
+			}
+			ui.Row().Style(line).Children(func() {
+				ui.Text("状态待核实："+o.Name+" 的 "+hostNames([]p.Host{o.Host})+" "+titleSuffix).Role(ui.RoleAlert).Style(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.Grow(1))
+				ui.Text("未核实 · 不报成功").Style(muted)
+			})
+			readable("项目本机设置　" + o.ProjectConfigPath + " · 已写入「" + levelNames[o.Level] + "」")
+			readable("KitMesh 记录　" + o.RegistryPath + regLineSuffix)
+			if len(o.Readback.Issues) > 0 {
+				for _, iss := range o.Readback.Issues {
+					readable(iss.Detail())
+				}
+			} else if o.Err != nil {
+				for _, f := range unlistedFailures(o.Err) {
+					readable(f.reason + f.rawErr)
+				}
+			}
+			nextStep := "处理上述异常后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+			switch {
+			case o.Readback.RegistryUnknown:
+				nextStep = "请重新读取登记后核对当前设置，再点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+			case errors.Is(o.Err, fs.ErrPermission):
+				nextStep = "解除记录目录限制后点「重新检查」；重查只读取差异，不会自动覆盖项目或记录。"
+			}
+			ui.Text(nextStep).Style(muted)
+			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
+				inspectResultButton(a, "inspect-discrepancy:"+string(o.Workspace)+":"+string(o.Host)+":"+string(o.Dir), o.ID, o.Dir, o.Workspace, o.Host, o.Name)
+				ui.PrimaryButton("重新检查").Key("recheck-discrepancy").Disabled(func() bool { return a.Model().ExposureRechecking }).OnClick(a.RecheckExposure)
+			})
+		}
+	})
 }
 
 func unmanagedCandidateCount(m app.SkillReadModel, r member) int {

@@ -70,6 +70,7 @@ func sourceView(a *app.App) {
 						sourceCandidates(a, v)
 						installChoices(a, v)
 						if v.Review != nil {
+							renderConflicts(v.Review.Impact.Targets)
 							installImpact(v.Review)
 						}
 					}

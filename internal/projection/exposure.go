@@ -259,6 +259,7 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 		return t, indexRow{}, err
 	}
 	t.Work.EntryFiles = plan.paths()
+	t.Work.RemoveEntryFiles = plan.remove
 	t.Work.EntryDigest = plan.digest()
 	return t, rowFor(t, entry), nil
 }

@@ -8,6 +8,7 @@
 
 - [ADR-0012 统一受管投影与逐宿主技能索引](0012-unified-managed-projection-and-static-skill-index.md)
 - [ADR-0013 一次确认多份检出的安全更新](0013-batch-update-confirmation-and-reconciliation.md)
+- [ADR-0015 Magpie 按原分发记录交接与恢复](0015-magpie-takeover-recovery.md)
 
 ## 命名
 

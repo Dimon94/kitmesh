@@ -15,8 +15,172 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
+	"github.com/Dimon94/kitmesh/internal/uimotion"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestInitialSkillListFade(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, reduce := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dark=%t/reduce=%t", dark, reduce), func(t *testing.T) {
+				loc := testkit.New(t)
+				for _, name := range []string{"alpha", "beta"} {
+					testkit.Write(t, filepath.Join(loc.Home, ".agents", "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: 示例\n---\n正文")
+				}
+				posted := make(chan func(), 8)
+				a := app.OpenWithPost(loc, func(fn func()) { posted <- fn })
+				defer a.TerminateInFlight()
+				v := ui.NewTesterWith(func() {
+					setTheme()
+					windowContent(a, loc, newWindowState(a), ui.NewSignal(false))
+				}, 860, 640,
+					ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: reduce}})
+				defer v.Close()
+				const skeleton = "正在读取技能…"
+				if _, ok := v.AccessByRole(ui.RoleStatus, skeleton); ok {
+					t.Fatal("等待刚开始就显示骨架")
+				}
+				blank := v.Image()
+				v.Advance(uimotion.DelayShow)
+				placeholder := sampleFrame(v)
+				placeholderTime := v.Now()
+				skeletonBounds := placeholder.rect(t, skeleton)
+				v.Advance(uimotion.MinDwell / 2)
+				if reduce && cropDiff(placeholder.img, v.Image(), skeletonBounds) != 0 {
+					t.Error("减少动态效果时骨架仍在起伏")
+				}
+				select {
+				case publish := <-posted:
+					publish()
+				case <-time.After(10 * time.Second):
+					t.Fatal("未收到首次扫描结果")
+				}
+				v.Frame()
+				if _, ok := v.AccessByRole(ui.RoleStatus, skeleton); !ok {
+					t.Fatal("骨架在达到最短停留时间前撤下")
+				}
+				for {
+					v.Frame()
+					if _, ok := v.AccessByRole(ui.RoleStatus, skeleton); !ok {
+						break
+					}
+					if _, ok := v.AccessNamed("alpha　示例"); ok {
+						t.Fatal("骨架停留期间已显示列表")
+					}
+					if v.Now().Sub(placeholderTime) > uimotion.MinDwell {
+						t.Fatal("扫描完成后骨架未撤下")
+					}
+				}
+				start := v.Now()
+				frames := []motionFrame{sampleFrame(v)}
+				for v.Now().Sub(start) < 160*time.Millisecond {
+					v.Frame()
+					frames = append(frames, sampleFrame(v))
+				}
+				v.Advance(160 * time.Millisecond)
+				last := sampleFrame(v)
+				for _, label := range []string{"alpha　示例", "beta　示例"} {
+					row := last.rect(t, label)
+					blankDiff := cropDistance(blank, last.img, row)
+					if blankDiff == 0 || cropDiff(frames[0].img, last.img, row) < 0.02 {
+						t.Fatalf("%s 缺少从首帧到稳定画面的淡入", label)
+					}
+					for i, frame := range frames {
+						if frame.rect(t, label) != row {
+							t.Errorf("第 %d 帧 %s 位置变化", i, label)
+						}
+						if ratio := cropDistance(frame.img, last.img, row) / blankDiff; ratio >= 0.8 {
+							t.Errorf("第 %d 帧 %s 接近空白，差值达到空底的 %.1f%%", i, label, 100*ratio)
+						}
+					}
+					t.Logf("%s 首帧与最终画面的像素差为空底的 %.1f%%", label, 100*cropDistance(frames[0].img, last.img, row)/blankDiff)
+					if reduce && (cropDiff(frames[3].img, last.img, row) < 0.02 || cropDiff(frames[7].img, last.img, row) > 0.01) {
+						t.Errorf("%s 应在 48 ms 帧仍在淡入，在 112 ms 帧完成 100 ms 淡入", label)
+					}
+					if cropDiff(frames[len(frames)-1].img, last.img, row) > 0.01 {
+						t.Errorf("%s 在 160 ms 后仍未稳定", label)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSkillListSearchFilterAndScopeShowRowsImmediately(t *testing.T) {
+	for _, reduce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduce=%t", reduce), func(t *testing.T) {
+			loc := testkit.New(t)
+			testkit.SourceHosts(t, loc, "codex", "claude")
+			write := func(root, name string) {
+				testkit.Write(t, filepath.Join(root, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: 示例\n---\n正文")
+			}
+			write(filepath.Join(loc.Home, ".agents"), "alpha")
+			write(filepath.Join(loc.Home, ".claude"), "beta")
+			project := filepath.Join(loc.Home, "Atlas")
+			for i := range 5 {
+				write(filepath.Join(project, ".agents"), fmt.Sprintf("project-%d", i))
+			}
+			a := app.Open(loc)
+			defer a.TerminateInFlight()
+			if err := a.AddProject(project); err != nil {
+				t.Fatal(err)
+			}
+			v := ui.NewTesterWith(func() {
+				setTheme()
+				windowContent(a, loc, newWindowState(a), ui.NewSignal(false))
+			}, 860, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduce}})
+			defer v.Close()
+			click := func(label string) {
+				t.Helper()
+				if err := v.Click(label); err != nil {
+					t.Fatal(err, v.Texts())
+				}
+			}
+			check := func(label, absent string) {
+				t.Helper()
+				first := sampleFrame(v)
+				row := first.rect(t, label)
+				// 只比较行标题所在区域，排除右侧筛选菜单和按钮。
+				title := ui.Rect{X: row.X, Y: row.Y, W: min(row.W, 180), H: row.H}
+				for range 11 {
+					frame := sampleFrame(v)
+					if frame.rect(t, label) != row || cropDiff(first.img, frame.img, title) > 0.01 {
+						t.Fatalf("%s 未在首帧完整原位显示", label)
+					}
+					if _, ok := frame.rects[absent]; ok {
+						t.Fatalf("仍显示 %s", absent)
+					}
+					v.Frame()
+				}
+			}
+			click("搜索 7 个技能")
+			v.Type("alpha")
+			check("alpha　示例", "beta　示例")
+			v.Key(ui.Cmd, ui.KeyA)
+			v.Key(0, ui.KeyBackspace)
+			clickAll(t, v, "筛选", "宿主")
+			click("Codex")
+			check("alpha　示例", "beta　示例")
+			v.Key(0, ui.KeyEscape)
+			clickAll(t, v, "清除筛选", "范围：个人")
+			click("全部项目 · 5 个技能")
+			// 最后一行处于范围菜单下方，像素检查不受菜单退场影响。
+			check("project-4　示例", "alpha　示例")
+		})
+	}
+}
+
+func cropDistance(a, b *image.RGBA, r ui.Rect) float64 {
+	scale := float32(a.Bounds().Dx()) / 860
+	var total float64
+	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
+		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+			pa, pb := a.RGBAAt(x, y), b.RGBAAt(x, y)
+			total += math.Abs(float64(pa.R)-float64(pb.R)) + math.Abs(float64(pa.G)-float64(pb.G)) + math.Abs(float64(pa.B)-float64(pb.B))
+		}
+	}
+	return total
+}
 
 // rowMotionWindow 装入同一 kit 下已接管的 alpha 与 beta，展开卡片后返回窗口。
 func rowMotionWindow(t *testing.T) (*app.App, *ui.Tester) {

@@ -353,16 +353,53 @@ func TestSetExposureS5Restore(t *testing.T) {
 	}
 }
 
-// S8：待交接时不能解除。
+// 交接事实随管理记录删除。失联时，旧入口重现会使仅移除记录的回执失效。
 func TestFinishExitHandoffS8(t *testing.T) {
-	l, demo, _, raw := exposureHome(t)
-	handoff := fmt.Sprintf(`"directorySlug":"demo","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"original","stoppedAt":"2026-09-01T01:02:03Z"}`, filepath.Join(l.Home, "entry"))
-	raw = strings.Replace(raw, `"directorySlug":"demo"`, handoff, 1)
-	testkit.Write(t, registryPath(l), raw)
-	r := registry.New(l)
-	before := load(t, r)
-	rejected(t, r, registry.FinishExit(p.ExitScope{ID: id(demo), Claims: claimSlice(before, demo), Release: true}, p.Withdrawal{}), "待交接")
-	checkOnlyRegistry(t, registryPath(l), raw)
+	for _, test := range []string{"available", "lost"} {
+		t.Run(test, func(t *testing.T) {
+			l, demo, other, raw := exposureHome(t)
+			entry := filepath.Join(l.Home, "entry")
+			handoff := fmt.Sprintf(`"directorySlug":"demo","externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"original","stoppedAt":"2026-09-01T01:02:03Z"}`, entry)
+			testkit.Write(t, registryPath(l), strings.Replace(raw, `"directorySlug":"demo"`, handoff, 1))
+			r := registry.New(l)
+			before := load(t, r)
+			proj := projection.New(l, "")
+			scope := p.ExitScope{ID: id(demo), Claims: claimSlice(before, demo), Release: true}
+			if test == "available" {
+				commit(t, r, registry.FinishExit(scope, proj.Withdraw(scope)))
+			} else {
+				stop := p.ExitScope{ID: scope.ID, Claims: scope.Claims}
+				stopped := commit(t, r, registry.FinishExit(stop, proj.Withdraw(stop)))
+				scope.Claims = claimSlice(stopped, demo)
+				if err := os.Remove(filepath.Join(demo, "SKILL.md")); err != nil {
+					t.Fatal(err)
+				}
+				change := registry.FinishRecordOnlyExit(scope, proj.WithdrawReviewed(scope, true))
+				body := filepath.Join(entry, "SKILL.md")
+				testkit.Write(t, body, originalText)
+				kept := disk(t, l)
+				rejected(t, r, change, "Magpie 交接冲突")
+				checkFile(t, registryPath(l), kept)
+				checkFile(t, body, originalText)
+				if err := os.RemoveAll(entry); err != nil {
+					t.Fatal(err)
+				}
+				commit(t, r, change)
+			}
+			want := before
+			want.Managed = slices.DeleteFunc(want.Managed, func(m p.ManagedSkill) bool { return m.ID == scope.ID })
+			want.Claims = claimSlice(before, other)
+			if test == "lost" {
+				want.Originals = slices.DeleteFunc(want.Originals, func(o p.Original) bool { return string(o.Path) == demo })
+			}
+			if got := reopen(t, l); !reflect.DeepEqual(got, want) {
+				t.Fatalf("解除后的登记不符：得到 %+v，期望 %+v", got, want)
+			}
+			if raw := disk(t, l); strings.Contains(raw, `"externalHandoff"`) || !strings.Contains(raw, `"extension":{"big":18446744073709551610}`) {
+				t.Fatalf("解除后交接事实或无关扩展字段不符：%s", raw)
+			}
+		})
+	}
 }
 
 func claimSlice(records p.Records, dir string) []p.Claim {

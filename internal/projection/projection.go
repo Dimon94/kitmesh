@@ -156,11 +156,11 @@ func (s *Projection) PreviewInstallation(selected []p.Registration, catalog p.Ca
 	return s.PreviewInstallationContext(context.Background(), selected, catalog, records)
 }
 
-// PreviewInstallationContext 与 PreviewInstallation 相同，扫描的 Git 子进程随本轮上下文结束。
+// PreviewInstallationContext 的 Git 子进程随本轮上下文结束。仅入库不扫描，仍返回取消错误。
 func (s *Projection) PreviewInstallationContext(ctx context.Context, selected []p.Registration, catalog p.Catalog, records p.Records) (p.Impact, error) {
 	var impact p.Impact
 	if !slices.ContainsFunc(selected, func(item p.Registration) bool { return item.Install != nil }) {
-		return impact, nil
+		return impact, ctx.Err()
 	}
 	var conflicts []error
 	profiles := s.profiles()

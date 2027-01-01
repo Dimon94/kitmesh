@@ -43,6 +43,10 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 		return
 	}
 	v := *m.Preview
+	if v.cancel != nil {
+		v.cancel()
+		v.cancel = nil
+	}
 	v.Selected, v.Targets = slices.Clone(ids), maps.Clone(targets)
 	v.Review, v.Err, v.Reviewing = nil, nil, false
 	m.Preview = &v
@@ -50,14 +54,18 @@ func (a *App) SelectInstall(ids []p.SkillID, targets map[p.Host]p.ExposureLevel)
 		a.model.Set(m)
 		return
 	}
-	v.Reviewing = true
+	ctx, cancel := context.WithCancel(context.Background())
+	v.Reviewing, v.cancel = true, cancel
+	a.previewReads.Add(1)
 	a.model.Set(m)
 	run := func() {
 		next := v
 		next.Profiles, next.BlockedHosts = hostprofile.InstallOptions(a.locations)
-		// 选择预览不占运行槽，退出也不等待它，没有可取消的本轮上下文。确认时在运行槽内用本轮 ctx 复核。
-		next.Review, next.Err = a.reviewInstall(context.Background(), &next, m.Scan)
-		next.Reviewing = false
+		next.Review, next.Err = a.reviewInstall(ctx, &next, m.Scan)
+		next.Reviewing, next.cancel = false, nil
+		cancel()
+		// 退出只等复核回收 Git，不等桌面处理回调。
+		a.previewReads.Done()
 		publish := func() {
 			current := a.model.Peek()
 			if a.exiting || current.Preview != &v {

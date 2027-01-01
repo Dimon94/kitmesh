@@ -403,10 +403,10 @@ func TestRescanQueuedS7S9S14(t *testing.T) {
 func TestInterdiffRejectedQueued(t *testing.T) {
 	for _, consumed := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("已发布%d项", consumed), func(t *testing.T) {
-
 			f := testkit.NewCheckouts(t)
 			t.Setenv("HOME", f.Home)
 			a := Open(f.Locations)
+			// 拒写回放要求重扫前后身份一致。Git 超时会使身份不完整，另由 TestRescanBeforeCommitTimeoutS9S14 覆盖。
 			a.inspectCheckout = behindInspector(t, f)
 			wait := desktop(t, a)
 			a.fetch = testkit.NewTransport(f.Remote).Fetch
@@ -436,8 +436,14 @@ func TestInterdiffRejectedQueued(t *testing.T) {
 			wait(finished)
 			m := a.Model()
 			t.Logf("summary=%+v errors=%d candidates=%d state=%s", m.Summary, len(m.Errors), len(m.Candidates()), m.ByRoot[f.First.Root].State)
+			for _, root := range []p.CanonicalPath{f.First.Root, f.Second.Root} {
+				var rejected *registry.CommitError
+				if !errors.As(m.Errors[root], &rejected) || rejected.Reason != registry.ExternallyModified {
+					t.Errorf("%s 未保留登记外部变更错误，实际 %v", root, m.Errors[root])
+				}
+			}
 			if m.Summary.Failed != 2 || len(m.Errors) != 2 || len(m.Candidates()) != 0 {
-				t.Error("登记拒写后仍有候选")
+				t.Error("拒写后的失败数、错误数或候选数不符", m.CheckView)
 			}
 			got, err := os.ReadFile(file)
 			if err != nil || string(got) != string(data)+"\n" || m.Scope != Personal || m.Query != "demo" {

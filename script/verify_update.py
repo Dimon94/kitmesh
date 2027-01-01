@@ -124,8 +124,14 @@ print(#"{"samples":\#(samples),"frontmost":\#(active)}"#)
 
 
 def build(work):
+    main = ROOT / "cmd/kitmesh/main.go"
+    source = work / "main.go"
+    source.write_text(main.read_text().replace("mygo.App.SetName(",
+                      'mygo.Theme.SetSource(mygo.ThemeSource(os.Getenv("S1_THEME")))\n\tmygo.App.SetName(', 1))
+    overlay = work / "theme.json"
+    save(overlay, {"Replace": {str(main): str(source)}})
     subprocess.run(["bash", "script/build_desktop.sh", "darwin/arm64", "--automation"],
-                   cwd=ROOT, check=True)
+                   env=dict(os.environ, GOFLAGS=f"-overlay={overlay}"), cwd=ROOT, check=True)
     binary = work / "kitmesh"
     shutil.copy2(ROOT / ".build/desktop/darwin/arm64/automation/kitmesh", binary)
     source = work / "seed.go"
@@ -147,8 +153,22 @@ def git(root, *args):
 
 
 def files(root):
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts}
+    hashes = {}
+    for folder, dirs, names in os.walk(root, followlinks=True):
+        if ".git" in dirs:
+            dirs.remove(".git")
+        for name in names:
+            path = Path(folder) / name
+            hashes[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def verify_entry(source, entry):
+    body = (source / "SKILL.md").read_bytes()
+    indexed = body.replace(b"\n---\n", b"\ndisable-model-invocation: true\n---\n", 1)
+    assert (entry / "SKILL.md").read_bytes() == indexed, entry / "SKILL.md"
+    for name in ("scripts/run", "resource.txt"):
+        assert (entry / name).read_bytes() == (source / name).read_bytes(), entry / name
 
 
 class Sample:
@@ -193,6 +213,7 @@ class Sample:
             desktop.commit(upstream, self.env)
             shutil.copytree(src, self.copy)
             self.base = git(upstream, "rev-parse", "HEAD")
+            (src / "SKILL.md").write_text((src / "SKILL.md").read_text() + "新版正文。\n")
             run.write_text("echo new\n")
             (src / "resource.txt").write_text("目标资源\n")
             desktop.commit(upstream, self.env)
@@ -355,11 +376,10 @@ def copy_update(w, s, reopen):
     item, = reg["managedSkills"]
     assert item["skillSourceKey"] == str(s.copy) and item["githubUpstream"]["revision"] == s.target
     assert reg["visibilityClaims"] == s.claims and not reg.get("checkoutObservations")
-    expected = files(s.home / "copy-upstream/probe")
-    for folder in [s.copy, *s.entries]:
-        for name, digest in expected.items():
-            assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest, folder / name
+    source = s.home / "copy-upstream/probe"
+    assert files(s.copy) == files(source), s.copy
     for entry in s.entries:
+        verify_entry(source, entry)
         assert "probe" in (entry.parent / "kitmesh-skill-index/catalog.tsv").read_text()
 
 
@@ -406,18 +426,17 @@ def history(w, s):
 
 
 @contextmanager
-def foreground_monitor(work, reports):
+def foreground_monitor(work, reports, output):
     with subprocess.Popen([work / "monitor"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as observer:
         try:
             assert observer.stdout.readline().strip() == "ready"
             yield observer
-            report = json.loads(observer.stdout.readline())
-            assert observer.wait(timeout=5) == 0
-            reports.append(report)
         finally:
-            if observer.poll() is None:
-                observer.terminate()
+            data, _ = observer.communicate()
+            if observer.returncode == 0:
+                reports.append(json.loads(data))
+            save(output / "monitors.json", reports)
 
 
 def main(argv):
@@ -442,11 +461,10 @@ def main(argv):
             sample = Sample(work, mode, args.background)
             for run in range(2 if mode == "s8" else 1):
                 address = str(sample.home / f"app{run}.sock")
-                env = dict(sample.env, MYGO_AUTOMATION=address)
-                command = [binary, "-AppleInterfaceStyle", args.theme.title()]
+                env = dict(sample.env, MYGO_AUTOMATION=address, S1_THEME=args.theme)
                 with ExitStack() as stack:
-                    observer = stack.enter_context(foreground_monitor(work, monitors)) if args.background else None
-                    with subprocess.Popen(command, cwd=sample.home, env=env) as process:
+                    observer = stack.enter_context(foreground_monitor(work, monitors, output)) if args.background else None
+                    with subprocess.Popen([binary], cwd=sample.home, env=env) as process:
                         try:
                             if observer:
                                 print(process.pid, file=observer.stdin, flush=True)
@@ -466,7 +484,6 @@ def main(argv):
                         finally:
                             if process.poll() is None:
                                 process.terminate()
-                save(output / "monitors.json", monitors)
         if args.background and len(monitors) != 4:
             raise AssertionError(("缺少后台监控", monitors))
         result = summary(SCENES, completed, monitors)

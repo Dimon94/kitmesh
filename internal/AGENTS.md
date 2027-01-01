@@ -217,9 +217,11 @@ repo://internal/personal/update.go 定义 #262 调用约定。App 以 `UpdateSel
 | 场景 | 入口与读回 | 定向命令 |
 | --- | --- | --- |
 | S1–S4、S15 | 搜索、独立全选、阻塞恢复、空/混合范围取消、直达披露与互斥 | `go test -v ./internal/readmodel -run TestHiddenUpdates && go test -v ./internal/app -run 'TestUpdates(S1|S2|S3|S4|Selection|Retain|Changed)' && go test -v ./cmd/kitmesh -run TestUpdateSelection` |
-| S4–S7 | 快进、引用、锁、工作树与逐项结果 | `go test -v ./internal/git ./internal/updaterun -run 'TestFastForward|TestS[15]'` |
-| S8–S11 | 两版完整目录、锚点与失败后原件 | `go test -v ./internal/git ./internal/registry ./internal/updaterun -run 'TestStageCopy|TestReplaceCopy|TestS2S9|TestS11'` |
-| S12、S14 | 刷新入口与索引，运行索引搜索 | `go test -v ./internal/updaterun ./internal/projection -run 'TestS12MixedRefresh|TestS5S12S14'` |
-| S13、S17 | 两轮实际操作、历史与定位 | `go test -v ./internal/audit ./internal/app -run 'TestRecordUpdate|TestUpdatesS13'` |
-| S15、S16 | 进程退出、重开、单次重扫 | `go test -v ./internal/app ./internal/updaterun -run 'TestUpdatesTerminate|TestUpdatesSelection|TestCancelGit'` |
-| S18 | 无窗检查行内、勾选、全部、共享、部分失败和检查进度。三端实窗另验 | `go test -v ./cmd/kitmesh -run 'TestUpdate(Window|Filter|Busy)'` |
+| S4–S7 | 快进、引用、锁、工作树与逐项结果 | `go test -v ./internal/git ./internal/updaterun -run 'TestFastForward|TestS[15]|TestS[67]Runner'` |
+| S8–S11 | 两版完整目录、锚点与失败后原件 | `go test -v ./internal/git ./internal/registry ./internal/updaterun -run 'TestStageCopy|TestReplaceCopy|TestS2S9|TestS(9|10|11)Runner|TestS11'` |
+| S12、S14 | 刷新入口与索引，运行索引搜索 | `go test -v ./internal/updaterun ./internal/projection ./internal/app -run 'TestS12MixedRefresh|TestS5S12S14|TestUpdateFaultsS14|TestUpdatesDualIndexS12S14|TestUpdatesScanFailureS14'` |
+| S13、S17 | 两轮实际操作、历史与定位 | `go test -v ./internal/audit ./internal/app -run 'TestRecordUpdate|TestUpdatesS13|TestFaultHistoryS17'` |
+| S15、S16 | 进程退出、重开、单次重扫 | `go test -v ./internal/app ./internal/updaterun -run 'TestUpdatesTerminate|TestUpdatesSelection|TestCancelGit|TestFaultConcurrentWritesS15'` |
+| S18 | 无窗检查行内、勾选、全部、共享、部分失败和检查进度。三端实窗另验 | `go test -v ./cmd/kitmesh -run 'TestUpdate(Window|Filter|Busy)|TestFault(GitResults|SixRoots|OnlyCopies|CopyFailures|Kept)'` |
+| S8、S13、S18 | 无窗检查场景清单、入口内容与失败监控 | `python3 -m unittest -v script/test_verify_update.py` |
+| S8、S13、S18 | 取得 #190 单窗锁后在 Apple Silicon Mac 串行运行，逐景留存截图、语义树、登记与磁盘证据 | `out=$(mktemp -d) && python3 script/verify_update.py --theme light --out "$out" --background && python3 script/verify_update.py --theme dark --out "$out" --background` |

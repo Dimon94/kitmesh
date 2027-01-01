@@ -179,7 +179,7 @@ func TestBatch3UI06PreviewViewportScopeCountAndButtonColors(t *testing.T) {
 			v.Advance(time.Second)
 
 			// 1. 06 解除确认：首屏同时看到标题、徽标、取消（默认焦点）和红底确认按钮。
-			clickAll(t, v, "更多 alpha", "解除管理")
+			clickAll(t, v, "更多 alpha", "移除")
 			assertInViewport(t, v, "解除 alpha 的管理", 52, 640)
 			assertInViewport(t, v, "解除管理", 52, 640)
 			assertInViewport(t, v, "取消", 52, 640)
@@ -293,7 +293,7 @@ func TestBatch3UI07BlockedDedupEligibleColorAndRecordOnlyOutcome(t *testing.T) {
 	v.Frame()
 
 	// 1. 07 阻断去重：同一索引残留只列 1 条且保留宿主名。
-	clickAll(t, v, "解除管理")
+	clickAll(t, v, "更多 ghost", "移除")
 	joined := strings.Join(v.Texts(), " ")
 	if !strings.Contains(joined, "阻断原因 1") || strings.Contains(joined, "阻断原因 2") {
 		t.Fatalf("同一索引残留不应重复列出两条阻断原因：%v", v.Texts())
@@ -310,7 +310,7 @@ func TestBatch3UI07BlockedDedupEligibleColorAndRecordOnlyOutcome(t *testing.T) {
 	a.Rescan()
 	v.Frame()
 
-	clickAll(t, v, "解除管理")
+	clickAll(t, v, "更多 ghost", "移除")
 	assertInViewport(t, v, "解除失联技能 ghost 的管理", 52, 640)
 	assertInViewport(t, v, "确认仅移除记录", 52, 640)
 	assertButtonStates(t, v, "确认仅移除记录", false, true)

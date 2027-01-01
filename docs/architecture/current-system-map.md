@@ -69,6 +69,8 @@ repo://internal/discovery/projects.go 的 `ScanProjects` 只读宿主项目记�
 
 项目卡、技能行和展开区通过 repo://cmd/kitmesh/exposure.go 选择真实读者支持的档位。repo://internal/app/exposure.go 的 `PreviewExposure` 和 `ConfirmExposure` 与个人改档共用串行队列。项目调和按工作区和宿主调用 `ApplyProject`，全部目标核实后才经 `SetProjectExposure` 一次提交。失败时重读登记和目录，在操作位置报告问题及已经生效的宿主设置。
 
+Go 个人受管技能（含失联项）从 repo://cmd/kitmesh/sourcelist.go 的「更多 → 移除」进入解除管理预览。有操作在途时禁用。repo://cmd/kitmesh/exposure_exit.go 展示影响和中断结果，repo://cmd/kitmesh/window.go 在成功提示中列出逐项读回。预览和结果关闭前不能打开少加载报表。
+
 Go 个人退出由 repo://internal/app/exposure_exit.go 接入改档的一次性确认槽。Projection 核对并撤回已披露的个人实物，Registry 提交停用或解除，App 独立读回结果。失联仅在唯一目录锚点、非空全停且入口、两种索引、独占指引与交接授权确证清空时移除管理和目录记录。中断后保留逐宿主结果。退出预览阻断后，重新检查通过即可用新凭据确认同一动作；执行中断后从新选择继续。
 
 `Resolve` 从同一轮扫描得出可绑定安装和旧映射的核实结果。项目阅读行按实际复制安装采用有效映射，保留各宿主的原见入口。repo://internal/readmodel/mappings.go 的 `MappingTargets` 按安装规范路径从完整目录列出已确认身份的候选。Git origin 读取失败时，相关工作树不提供身份，其他已核实来源仍可选。浏览范围、搜索和展示合组不改变映射资格。
@@ -90,6 +92,8 @@ script/build_desktop.sh darwin/arm64
 script/build_desktop.sh windows/amd64
 script/build_desktop.sh linux/amd64
 ```
+
+取得单窗锁后，用 `python3 script/verify_remove.py --theme light --out .build/remove --background` 采集移除菜单、预览、取消、读回、失联和部分失败。深色传 `--theme dark`。加 `--compare-v1 <目录>` 读取同主题合成样本的第一版 `menu.png`、`result.png`，在主题目录生成 `compare-v1.html`。
 
 用 repo://script/verify_desktop.py 在有图形桌面的目标机验证分组、搜索、同名行原文、滚动与切换文件、读取失败恢复、关闭后保留查询和展开项、重扫和登记恢复。项目场景还会切换范围、增删手动目录、模拟外部修改、重启并对照文件摘要与 Git 状态。映射场景按键盘选择第二处安装、取消、保存、重启、恢复失效项并移除，读回登记、历史和文件。只验映射时在脚本末尾追加 `--mapping`。macOS、Linux 用 Unix 域套接字，Windows 用回环 TCP。仅 `--automation` 产物包含 MyGo 自动化插件，窗口和业务入口与常规构建共用。以 macOS 为例，另两端替换构建目标。
 

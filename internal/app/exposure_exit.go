@@ -46,12 +46,13 @@ const (
 type ExitItemKind string
 
 const (
-	ExitEntry    ExitItemKind = "entry"
-	ExitIndex    ExitItemKind = "index"
-	ExitRule     ExitItemKind = "rule"
-	ExitOriginal ExitItemKind = "original"
-	ExitRegistry ExitItemKind = "registry"
-	ExitHandoff  ExitItemKind = "handoff"
+	ExitEntry         ExitItemKind = "entry"
+	ExitIndex         ExitItemKind = "index"
+	ExitRule          ExitItemKind = "rule"
+	ExitOriginal      ExitItemKind = "original"
+	ExitRegistry      ExitItemKind = "registry"
+	ExitHandoff       ExitItemKind = "handoff"
+	ExitAuthorization ExitItemKind = "authorization"
 )
 
 // ExitItem 每个读者各占一项。宿主为空的项属于原件或登记。
@@ -86,7 +87,7 @@ type ExitReport struct {
 	managed                        p.ManagedSkill
 }
 
-// PreviewExit 与改档共用确认槽。只有单停需要传入宿主。解除披露重现的外部旧入口，并保留该入口。
+// PreviewExit 与改档共用确认槽。只有单停需要传入宿主。解除逐条披露随管理记录失效的旧链接移除授权，不操作旧链接。
 func (a *App) PreviewExit(origin string, id p.SkillID, action ExitAction, host p.Host) *ExposureConfirm {
 	m := a.model.Peek()
 	if a.exiting || m.Loading || m.ExposureRechecking || m.Inspection != nil && m.Inspection.Loading ||
@@ -269,6 +270,9 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 	reg := ExitItem{Kind: ExitRegistry, Status: ExitPreserved, Path: registryFilePath(a.locations), Dir: d.Original}
 	if scope.Release {
 		reg.Status = ExitNotRun
+		for _, link := range m.SharedLinks {
+			d.Items = append(d.Items, ExitItem{Kind: ExitAuthorization, Status: ExitNotRun, Path: link.Path, Dir: d.Original})
+		}
 	}
 	d.Items = append(d.Items, reg)
 	for i := range plan.Impact.Targets {

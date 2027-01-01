@@ -73,7 +73,7 @@ func TestBatch3S7WindowExitEntryPointsAndCancelZeroWrite(t *testing.T) {
 	clickAll(t, v, "取消")
 
 	// 5. 解除管理（更多菜单）。
-	clickAll(t, v, "更多 alpha", "解除管理")
+	clickAll(t, v, "更多 alpha", "移除")
 	if c := a.Model().ExposurePreview; c == nil || c.Exit == nil || c.Exit.Action != app.ExitRelease {
 		t.Fatalf("菜单解除管理应进入解除预览：%+v", c)
 	}
@@ -91,7 +91,7 @@ func TestBatch3S7WindowExitEntryPointsAndCancelZeroWrite(t *testing.T) {
 		t.Fatalf("失联受管技能应在主列表显示原文件失联：%v", v.Texts())
 	}
 	afterLost := treeDigests(t, l.Home, l.ConfigDir)
-	clickAll(t, v, "解除管理")
+	clickAll(t, v, "更多 alpha", "移除")
 	if c := a.Model().ExposurePreview; c == nil || c.Exit == nil || c.Exit.Action != app.ExitRelease || c.ID != 0 {
 		t.Fatalf("失联且有在用入口时解除预览应被阻断：%+v", c)
 	}
@@ -276,7 +276,7 @@ func TestBatch3S7EndToEndStopHostStopAllReleaseAndReTakeover(t *testing.T) {
 	assertPreserved("全部停用")
 
 	// 3. 解除管理（移出登记，保留原件、共享入口与 beta 指引），随后可重新接管。
-	clickAll(t, v, "更多 alpha", "解除管理")
+	clickAll(t, v, "更多 alpha", "移除")
 	for _, want := range []string{"解除 alpha 的管理", "原文件不变，不恢复旧链。", "以后可以重新交给 KitMesh 管理", "确认解除管理"} {
 		if !has(want) {
 			t.Fatalf("解除管理披露缺少 %q：%v", want, v.Texts())
@@ -335,7 +335,7 @@ func TestBatch3S7EndToEndStopHostStopAllReleaseAndReTakeover(t *testing.T) {
 			t.Fatalf("第 %d 次重新接管改动了原件字节", round)
 		}
 		if round == 1 {
-			clickAll(t, v, "更多 alpha", "解除管理", "确认解除管理")
+			clickAll(t, v, "更多 alpha", "移除", "确认解除管理")
 			recs, err = registry.New(l).Load()
 			if err != nil {
 				t.Fatal(err)
@@ -402,7 +402,7 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 		t.Helper()
 		beforeReg, _ := os.ReadFile(regPath)
 		beforeIdx, _ := os.ReadFile(codexIndex)
-		clickAll(t, v, "解除管理")
+		clickAll(t, v, "更多 ghost", "移除")
 		joined := strings.Join(v.Texts(), " ")
 		if !strings.Contains(joined, "无法仅移除失联技能 ghost 的记录") || !strings.Contains(joined, wantReason) {
 			t.Fatalf("%s 未显示预期阻断原因 %q：%v", caseName, wantReason, v.Texts())
@@ -477,7 +477,7 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 	a.Rescan()
 	v.Frame()
 	beforeApprove := treeDigests(t, l.Home, l.ConfigDir)
-	clickAll(t, v, "解除管理")
+	clickAll(t, v, "更多 ghost", "移除")
 	for _, want := range []string{"解除失联技能 ghost 的管理", "已确认清空 · 仅移除记录", "确认后将失去原目录记录和自动维护", "确认仅移除记录"} {
 		if !has(want) {
 			t.Fatalf("合格失联项缺少 %q：%v", want, v.Texts())
@@ -486,7 +486,7 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 	clickAll(t, v, "取消")
 	assertSameDigests(t, "S8 合格取消零写", beforeApprove, treeDigests(t, l.Home, l.ConfigDir))
 
-	clickAll(t, v, "解除管理", "确认仅移除记录")
+	clickAll(t, v, "更多 ghost", "移除", "确认仅移除记录")
 	recs, err := registry.New(l).Load()
 	if err != nil {
 		t.Fatal(err)
@@ -802,7 +802,7 @@ func TestBatch3S7ExitDisclosureRenderAndStale(t *testing.T) {
 		for _, want := range []string{
 			"解除 alpha 的管理",
 			"解除管理",
-			"移出管理记录，只撤回 KitMesh 创建的入口和索引。",
+			"移除该技能的管理记录、各 AI 的档位和旧链接移除授权。",
 			"原文件不变，不恢复旧链。",
 			"以后可以重新交给 KitMesh 管理",
 			"确认解除管理",
@@ -1158,7 +1158,7 @@ func TestExitEntryRecovery(t *testing.T) {
 		name, file, reason, disabled, confirm, success string
 		open                                           []string
 	}{
-		{"缺摘要解除管理", ".kitmesh-managed.json", "入口标记缺少正文摘要，整处保留。", "确认解除（不可用）", "确认解除管理", "已解除 alpha 的管理", []string{"更多 alpha", "解除管理"}},
+		{"缺摘要解除管理", ".kitmesh-managed.json", "入口标记缺少正文摘要，整处保留。", "确认解除（不可用）", "确认解除管理", "已解除 alpha 的管理", []string{"更多 alpha", "移除"}},
 		{"常驻入口含同内容策略停用", "agents/openai.yaml", "常驻入口不应包含此文件，无法确认来源，整处保留。请移走此文件，重新检查或重新预览后再确认。", "确认停用（不可用）", "确认停用", "已停用。", []string{"alpha · Codex"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1288,7 +1288,7 @@ func TestExitEntryReadOnlyRecovery(t *testing.T) {
 		confirm, success string
 	}{
 		{"停用", []string{"alpha · Codex"}, "确认停用", "已停用。"},
-		{"解除管理", []string{"更多 alpha", "解除管理"}, "确认解除管理", "已解除 alpha 的管理"},
+		{"解除管理", []string{"更多 alpha", "移除"}, "确认解除管理", "已解除 alpha 的管理"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := testkit.New(t)

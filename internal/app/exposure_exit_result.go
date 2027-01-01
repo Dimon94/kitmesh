@@ -49,7 +49,7 @@ func (a *App) recordExitWithdrawal(report *ExposureOutcomeReport, w p.Withdrawal
 	matched := make([]bool, len(w.Failed))
 	var items []ExitItem
 	for _, item := range exit.Items {
-		if item.Status == ExitPreserved || item.Kind == ExitOriginal || item.Kind == ExitRegistry {
+		if item.Status == ExitPreserved || item.Kind == ExitOriginal || item.Kind == ExitRegistry || item.Kind == ExitAuthorization {
 			items = append(items, item)
 			continue
 		}
@@ -122,6 +122,14 @@ func (a *App) failExitRegistry(report *ExposureOutcomeReport, err error) {
 func (a *App) readExitResult(plan *ExposureConfirm, report *ExposureOutcomeReport, scan Scan) {
 	exit := report.Exit
 	exit.MayRecreate, exit.RemovalAuthorizationMayPersist = exitRisks(exit.Disclosure, plan.exitManaged, scan)
+	// 授权随管理记录一起移除，不能用同路径的入口撤回回执代替登记读回。
+	if exit.RemovalAuthorizationMayPersist && scan.Blocked == nil {
+		for i := range exit.Items {
+			if exit.Items[i].Kind == ExitAuthorization {
+				exit.Items[i].Status = ExitPreserved
+			}
+		}
+	}
 	if exit.Stage != ExitReadback {
 		return
 	}
@@ -130,7 +138,7 @@ func (a *App) readExitResult(plan *ExposureConfirm, report *ExposureOutcomeRepor
 	} else {
 		for i := range exit.Items {
 			item := &exit.Items[i]
-			if item.Kind == ExitRegistry && item.Status == ExitNotRun {
+			if (item.Kind == ExitRegistry || item.Kind == ExitAuthorization) && item.Status == ExitNotRun {
 				item.Status = ExitPreserved
 				if exit.Disclosure.Action == ExitRelease {
 					item.Status = ExitRemoved

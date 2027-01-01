@@ -65,6 +65,9 @@ func TestSurfaceMenu(t *testing.T) {
 	open := func(name string) {
 		t.Helper()
 		click("更多 " + name)
+		if _, ok := view.AccessNamed("移除"); ok {
+			t.Fatalf("未受管或项目行 %s 不应提供移除", name)
+		}
 		click("使用位置")
 		if !has("使用检查") {
 			t.Fatal(view.Texts())

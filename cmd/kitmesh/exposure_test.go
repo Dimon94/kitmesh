@@ -112,7 +112,7 @@ func TestRowExposure(t *testing.T) {
 					t.Fatal("使用位置未接通", item)
 				}
 				{
-					label := "解除管理"
+					label := "移除"
 					item, ok := view.AccessNamed(label)
 					if !ok || item.Disabled || item.Bounds.W == 0 {
 						t.Fatalf("%s 不可见或未启用：%+v", label, item)

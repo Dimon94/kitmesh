@@ -462,6 +462,7 @@ func library(a *app.App, state *windowState, edit editExposure) {
 }
 
 type releaseNotice struct {
+	report     *app.ExposureOutcomeReport
 	recordOnly bool
 	title      string
 	id         p.SkillID
@@ -496,16 +497,18 @@ func restrictedRoots(m app.SkillReadModel) []p.Issue {
 	return issues
 }
 
-func usageNotices(a *app.App, edit editExposure) {
+func usageNotices(a *app.App, window *windowState, edit editExposure) {
 	ui.Dynamic(func() {
 		m := a.Model()
-		if m.ActiveScope() != app.Personal || !m.Loaded || m.Blocked != nil {
+		if !m.Loaded || m.Blocked != nil {
 			return
 		}
-		if usageFailed(m) {
+		if m.ActiveScope() == app.Personal && usageFailed(m) {
 			ui.Text("用法统计未能更新。"+m.Load.Err.Error()).Role(ui.RoleAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.BreakAll(true)).Selectable()
 		}
-		if notice := edit.release.Get(); notice.title != "" && !slices.ContainsFunc(m.Records.Managed, func(skill p.ManagedSkill) bool { return skill.ID == notice.id }) {
+		if notice := edit.release.Get(); notice.report != nil && m.ExposurePreview == nil && m.ExposureReport == notice.report &&
+			!notice.report.Rechecked && !slices.ContainsFunc(m.Records.Managed, func(skill p.ManagedSkill) bool { return skill.ID == notice.id }) {
+			window.trackModal(ui.NewSignal(true))
 			ui.Row().Style(card, line, s.Padding(12, 14), s.Background(tone(s.Hex("#ecfdf3"), s.Hex("#152c21"))), s.BorderColor(tone(s.Hex("#9ce0bc"), s.Hex("#24573e")))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(6), s.FontSize(12)).Children(func() {
 					ui.Text(notice.title).Role(ui.RoleStatus).Style(s.TextColor(tone(s.Hex("#16794c"), s.Hex("#5fd39a"))), s.FontWeight(s.Semibold), s.BreakAll(true)).Selectable()
@@ -523,8 +526,11 @@ func usageNotices(a *app.App, edit editExposure) {
 					if last && !usageFailed(m) {
 						ui.Text("之前的启动和近 30 天历史仍按当时用法计算，不会被清除。").Style(muted)
 					}
+					ui.ScrollView().Style(s.MaxHeight(148)).Children(func() {
+						renderExitItems(notice.report.Exit.Items, exitReportStatusLabel)
+					})
 				})
-				pill("知道了", false).OnClick(func() { edit.release.Set(releaseNotice{}) })
+				pill("知道了", false).Style(s.AlignSelf(s.End)).Key("dismiss-release").OnClick(func() { edit.release.Set(releaseNotice{}) })
 			})
 		}
 		if issues := restrictedRoots(m); len(issues) > 0 {

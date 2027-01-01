@@ -1,6 +1,10 @@
 package projection
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+
 	p "github.com/Dimon94/kitmesh/internal/personal"
 )
 
@@ -25,4 +29,47 @@ func (s *Projection) ClaimTargets(records p.Records) ([]p.InstallTarget, []p.Iss
 		targets = append(targets, choice(claim, original, m.CheckoutRoot, m.DirectorySlug, profile, records.IndexModes[claim.Host]))
 	}
 	return targets, issues
+}
+
+// MatchEntry 只核对本轮扫描的原件与专属入口。内容或归属不符返回 false，磁盘读取失败保留原始错误。
+func MatchEntry(t p.InstallTarget, original p.Entry) (bool, error) {
+	files, err := filesFor(t, original)
+	if err != nil {
+		return false, err
+	}
+	got, err := readMarker(filepath.Join(t.Path, markerName))
+	if err == nil && got.matches(t) {
+		var missing []artifact
+		missing, err = files.inspectOwned(t, got, "")
+		if err == nil {
+			return len(missing) == 0, nil
+		}
+	}
+	var mismatch issueError
+	if errors.Is(err, os.ErrNotExist) || errors.As(err, &mismatch) {
+		return false, nil
+	}
+	return false, err
+}
+
+// IndexPaths 按登记模式读取表中实际的 SKILL.md 路径。表缺失时按空表处理，读不到或格式错误时不能推断缺行。
+func IndexPaths(root, mode string) (string, map[string]bool, error) {
+	file, _ := dataFiles(mode)
+	path := filepath.Join(root, indexName, file)
+	data, err := readRegular(path)
+	paths := map[string]bool{}
+	if errors.Is(err, os.ErrNotExist) {
+		return path, paths, nil
+	}
+	if err != nil {
+		return path, nil, err
+	}
+	rows, err := parsedRows(&indexDisk{file: path, data: data}, mode)
+	if err != nil {
+		return path, nil, err
+	}
+	for _, row := range rows {
+		paths[row.Path] = true
+	}
+	return path, paths, nil
 }

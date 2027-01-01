@@ -105,6 +105,8 @@ type ExposureConfirm struct {
 }
 
 type ExposureTargetOutcome struct {
+	// OldLinks 列出接管后仍可通过旧链接或未登记的共享入口读取原件的宿主。
+	OldLinks          []readmodel.EntryDiscrepancy
 	Target            p.InstallTarget
 	Workspace         p.CanonicalPath
 	Dir               p.CanonicalPath
@@ -667,6 +669,15 @@ func (a *App) ConfirmExposurePlan(id PreviewID) error {
 		}
 		if report != nil {
 			report.project = plan.Impact.Operation == p.ProjectLevel
+			if report.Kind == ExposureTakeoverConfirm {
+				for i, o := range report.Outcomes {
+					for _, d := range scan.EntryDiscrepancies[o.ID] {
+						if d.Kind == readmodel.OldLinkReadable || d.Kind == readmodel.SharedEntryReadable && d.Level == p.Unselected {
+							report.Outcomes[i].OldLinks = append(report.Outcomes[i].OldLinks, d)
+						}
+					}
+				}
+			}
 		}
 		usage := a.loadAfterExposure(plan.Impact.Operation, report, records, &scan)
 
@@ -1195,10 +1206,12 @@ func (a *App) RecheckExposure() {
 	read := func() {
 		ctx := context.Background()
 		scan := a.scan(ctx, a.registry.Load)
-		if project && scan.Blocked == nil {
-			scan.projectUses = a.readProjectUses(scan, p.SurfaceScope{}, nil)
-		} else if scan.Blocked == nil {
+		if scan.Blocked == nil {
+			scan.EntryDiscrepancies = readmodel.EntryDiscrepancies(scan.home, scan.Records, scan.entries)
 			scan.projectUses = m.projectUses
+			if project {
+				scan.projectUses = a.readProjectUses(scan, p.SurfaceScope{}, nil)
+			}
 		}
 		view := a.inspect(ctx, scan)
 		var latest *ExposureOutcomeReport

@@ -472,6 +472,9 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 		default:
 			summary += " 已改为" + levelNames[o.level] + "。"
 		}
+		if o.outcome != nil {
+			summary += retainedReadersSummary(o.outcome.OldLinks, a.Model().EntryDiscrepancies[o.id])
+		}
 		if o.stoppedAll {
 			summary += retained
 		}
@@ -486,7 +489,7 @@ func renderOutcomeList(a *app.App, items []targetOutcome, standalone bool) {
 						})
 					})
 				} else {
-					ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12))
+					ui.Text(summary).Role(ui.RoleStatus).Style(s.FontSize(12), s.BreakAll(true)).Selectable()
 				}
 				if !o.stoppedAll {
 					ui.Text("新会话调用尚未验证").Style(muted)
@@ -904,9 +907,11 @@ func exposureDialog(a *app.App) editExposure {
 			claimSavedErr := false
 			registryUnknownErr := false
 			var outcomePtr *app.ExposureTargetOutcome
+			if len(o.OldLinks) > 0 {
+				outcomePtr = &o
+			}
 			if o.Err != nil || len(o.Readback.Issues) > 0 || o.Readback.RegistryUnknown {
-				copied := o
-				outcomePtr = &copied
+				outcomePtr = &o
 				registryUnknownErr = o.Readback.RegistryUnknown
 				if report.Exit == nil && !registryUnknownErr && o.Level != p.Disabled && o.ClaimSaved && o.Err != nil {
 					claimSavedErr = true

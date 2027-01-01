@@ -24,6 +24,7 @@ type action struct {
 }
 
 type agentButton struct {
+	difference          readmodel.EntryDifference
 	key                 string
 	edit                editExposure
 	rows                []member
@@ -90,13 +91,34 @@ func agentToggle(v agentButton, project bool, current func() agentButton) {
 		return v.toggle == nil || current().unknown || busy() || v.edit != nil && v.edit.disabled(v.rows)
 	}
 	bg := pop()
+	amber, amberBg, amberBorder := entryColors(false)
+	red, _, redBorder := entryColors(true)
 	border := tone(s.RGBA(0, 0, 0, 46.0/255), s.RGBA(255, 255, 255, 56.0/255))
+	normalFeedback := feedback(v.edit, v.key)
 	b := ui.ButtonBase().Label(v.label).Disabled(v.toggle == nil).AccessDisabled(blocked).Busy(busy).DimDisabled(project).
-		Style(feedback(v.edit, v.key), s.Width(30), s.Height(30), s.Radius(8), s.Dynamic(func() s.Attr {
+		Style(s.Width(30), s.Height(30), s.Radius(8), s.Dynamic(func() s.Attr {
 			a := current()
-			return s.Of(s.When(a.on || a.mixed, s.Background(bg)), s.When(a.on, s.BorderWidth(1), s.BorderColor(border)))
+			if a.difference != 0 {
+				fill, stroke := bg, amberBorder
+				if !a.on {
+					fill = amberBg
+				}
+				if entryError(a.difference) {
+					stroke = redBorder
+				}
+				// 异常框与结果条必须同帧出现，不沿用正常开关的颜色过渡。
+				return s.Of(s.Pressed(s.Opacity(0.65)), s.Background(fill), s.BorderWidth(1), s.BorderColor(stroke))
+			}
+			return s.Of(normalFeedback, s.When(a.on || a.mixed, s.Background(bg)), s.When(a.on, s.BorderWidth(1), s.BorderColor(border)))
 		}), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if kind := current().difference; kind != 0 {
+			dot := amber
+			if entryError(kind) {
+				dot = red
+			}
+			p.Fill(ui.Rect{X: r.X + r.W - 7, Y: r.Y + 1, W: 6, H: 6}, dot(), 3)
+		}
 		if current().mixed {
 			p.Transform(ui.Translation(r.X, r.Y), func() { p.StrokePath(mixedBorder, 1, s.Palette.TextMuted) })
 		}
@@ -156,6 +178,10 @@ func rowTitle(title, detail, badge string, avatar *ui.Signal[*ui.Bitmap], projec
 }
 
 func renderRow(v listRow) {
+	var hints func() []readmodel.EntryDiscrepancy
+	if v.edit != nil && v.skillRow && len(v.rows) == 1 && !v.project && v.rows[0].claims != nil {
+		hints = ui.NewMemoFunc(func() []readmodel.EntryDiscrepancy { return v.edit.a.Model().EntryDiscrepancies[v.rows[0].id] }, slices.Equal).Get
+	}
 	left, height := 47, 46
 	if v.badge == "" && v.open == nil {
 		height = 45
@@ -211,10 +237,19 @@ func renderRow(v listRow) {
 			ui.Row().Style(s.Gap(4)).Children(func() {
 				for i, agent := range v.agents {
 					agentToggle(agent, v.project, func() agentButton {
+						current := agent
 						if v.live != nil {
-							return v.live().agents[i]
+							current = v.live().agents[i]
 						}
-						return agent
+						if hints != nil {
+							for _, d := range hints() {
+								if string(d.Host) == agent.name {
+									current.difference = d.Kind
+									break
+								}
+							}
+						}
+						return current
 					})
 				}
 			})
@@ -235,6 +270,9 @@ func renderRow(v listRow) {
 			projectRowConfig(v.edit.a, v.rows[0])
 		}
 		v.edit.rowOutcomes(v.rows[0].Workspace, v.rows[0].Dir)
+		if hints != nil {
+			ui.Dynamic(func() { rowDiscrepancies(v.edit.a, v.rows[0], hints()) })
+		}
 		inlineTakeoverCard(v.edit.a, v.rows[0])
 		inlineSharedExposureCard(v.edit.a, v.edit, v.rows[0])
 	}

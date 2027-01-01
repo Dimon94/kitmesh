@@ -419,9 +419,15 @@ func TestBatch4Step2BackendFieldsAndNoDuplicate(t *testing.T) {
 		if failedItems[0].RawErr != "" && !strings.Contains(joined, failedItems[0].RawErr) {
 			t.Fatalf("未展示系统原文 %q：%s", failedItems[0].RawErr, joined)
 		}
-		// 2. 共用入口的每个宿主各显示一行「保留」
-		if got := strings.Count(joined, shared); got != len(sharedPreserved) {
-			t.Fatalf("共用入口应按宿主各显示一行保留（预期 %d 次，实际 %d 次）：%s", len(sharedPreserved), got, joined)
+		// 2. 退出报告按宿主列出保留行，技能列表另有一条未登记的共享读者提示。
+		for _, item := range sharedPreserved {
+			row := "保留\n" + item.Host.DisplayName() + " · 入口\n" + shared + "\n"
+			if strings.Count(joined, row) != 1 {
+				t.Fatalf("退出报告应只列一条 %s 的共享入口保留行：%s", item.Host, joined)
+			}
+		}
+		if strings.Count(joined, "Antigravity 未登记，但仍可通过共享入口 "+shared) != 1 || strings.Count(joined, shared) != len(sharedPreserved)+1 {
+			t.Fatalf("除退出报告外应只有 Antigravity 的未登记提示包含共享路径：%s", joined)
 		}
 		// 3. 复制详情包含对象、状态、原因、路径与原文
 		clickAll(t, v, "复制详情")

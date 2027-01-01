@@ -47,6 +47,8 @@ repo://cmd/kitmesh/main.go 从系统用户目录启动 MyGo Native UI。repo://i
 
 个人和项目技能行的「使用位置」打开 repo://cmd/kitmesh/surface.go。repo://internal/app/surface.go 只读重查，向同一 Signal 发布当前选择。repo://internal/readmodel/surface_detail.go 按物理目标分列入口、同名冲突与缺口。项目行和使用检查共享按工作区、物理目录和宿主核实的配置事实，分列登记或默认用法和实际配置。新会话加载仍由独立会话证据确认。所选 AI 受限或读不到它的技能位置时，摘要直接列出原因、路径和处理办法，读不到时不写尚未安装；主列表尚未列出该 AI 且位置可读时，提示先在菜单「重新扫描」。同一来源有多份检出时，个人技能按受管的那份核对。个人技能对所选 AI 停用时，摘要写已停用，并列出残留、仍可读的入口和无法确认的位置；入口另有其他 AI 读取时点名，不显示命令区。项目技能按登记和实际配置写停用，两者不一致或读不到时照实说明，都不给调用命令。关闭后回原菜单。项目核对与确认见 repo://internal/AGENTS.md「按 M06 场景定位档位、索引与用量入口」。
 
+已管理的个人技能行保留登记档位。repo://internal/readmodel/entry_discrepancy.go 按受管检出比对个人入口和宿主索引。repo://cmd/kitmesh/entry_discrepancy.go 在行下显示读者、路径与处理建议，链接到使用位置或技能索引。扫描不调和入口，磁盘可读不代表新会话调用已验证。项目技能继续展示项目登记或默认用法与本机配置的差异。
+
 repo://cmd/kitmesh/filters.go 在技能页顶栏提供来源、宿主和状态筛选。repo://cmd/kitmesh/sourcelist.go 保留「可更新」的来源组判定，只对组内展示行取交集。安装看扫描入口，档位按所选宿主判断，未指定宿主时按技能行的有效档位匹配。切换 MCP 保留选择，清除筛选只重置这三项。阅读和使用检查仍通过原行 ID 取得完整目录记录。
 
 主窗口在 repo://cmd/kitmesh/source.go 预览公开仓库、本机文件夹或已登记行。repo://internal/app/preview.go 在后台调用 Git、Discovery 和 Identity，只向当前会话发布原件与版本。改选、取消和实际退出释放未保留的本轮暂存，在读请求回收不等窗口回调。既有行按身份和实际目录重读，预览不写登记或宿主。

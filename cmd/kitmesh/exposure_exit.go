@@ -158,14 +158,7 @@ func exitBadge(text string, fg, bg, border func() s.Color) {
 }
 
 func exitCallout(title, body string, danger bool) {
-	fg := tone(s.Hex("#9a5b00"), s.Hex("#f5b851"))
-	bg := tone(s.Hex("#fff8eb"), s.Hex("#2e2414"))
-	border := tone(s.Hex("#e8c07a"), s.Hex("#6b4f1d"))
-	if danger {
-		fg = tone(s.Hex("#b42318"), s.Hex("#ff8078"))
-		bg = tone(s.Hex("#fff1f0"), s.Hex("#321a1a"))
-		border = tone(s.Hex("#f0a8a3"), s.Hex("#70302d"))
-	}
+	fg, bg, border := entryColors(danger)
 	ui.Column().Style(
 		s.Padding(6, 10), s.Gap(2), s.Radius(8), s.BorderWidth(1),
 		s.Background(bg), s.BorderColor(border), s.BreakAll(true),

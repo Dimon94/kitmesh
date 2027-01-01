@@ -20,7 +20,9 @@ type magpieSource struct {
 }
 
 type journalEntry struct {
-	Phase                                             string
+	Phase                                             p.DistributionPhase
+	GroupName                                         string
+	GroupHosts                                        []p.Host
 	OriginalSourcePath, RelocatedSourcePath           p.CanonicalPath
 	ManagedSourceKey                                  p.SourceKey
 	ManagedRelativePath, GithubRepository, GithubFile string
@@ -94,7 +96,10 @@ func ReadEvidence(locations p.Locations, scan p.ScanResult, records p.Records) p
 func ReadEvidenceContext(ctx context.Context, locations p.Locations, scan p.ScanResult, records p.Records) p.LocalEvidence {
 	app := filepath.Join(locations.ConfigDir, "com.dimon.kitmesh")
 	e := p.LocalEvidence{History: make(map[p.CanonicalPath][]p.Upstream)}
-	journal := readJSON[struct{ Skills []journalEntry }](filepath.Join(app, "magpie-takeover-journal.json"), &e.Issues)
+	journal := readJSON[struct {
+		Status p.BatchStatus
+		Skills []journalEntry
+	}](filepath.Join(app, "magpie-takeover-journal.json"), &e.Issues)
 	roots := make(map[p.CanonicalPath]p.SourceKey)
 	for _, tree := range scan.Worktrees {
 		roots[tree.Root] = sourceKey(tree)
@@ -111,7 +116,7 @@ func ReadEvidenceContext(ctx context.Context, locations p.Locations, scan p.Scan
 	copies := make(map[p.CanonicalPath]bool)
 	for _, item := range journal.Skills {
 		copyDir, original := item.RelocatedSourcePath, item.OriginalSourcePath
-		if item.Phase != "completed" || copyDir == "" || original == "" {
+		if journal.Status == p.BatchUndone || item.Phase != p.PhaseCompleted || copyDir == "" || original == "" {
 			continue
 		}
 		id := p.SkillID{Source: item.ManagedSourceKey, RelativeDir: item.ManagedRelativePath}
@@ -119,7 +124,10 @@ func ReadEvidenceContext(ctx context.Context, locations p.Locations, scan p.Scan
 			id.Source = p.SourceKey(copyDir)
 		}
 		copyDir, original = dirs.match(copyDir), dirs.match(original)
-		e.Completed = append(e.Completed, p.Takeover{Original: original, Copy: copyDir, ID: id})
+		// 同名组保全的候选也会完成。只有选中项接收原入口，候选仍展示自己的来源。
+		if item.GroupName == "" || len(item.GroupHosts) > 0 {
+			e.Completed = append(e.Completed, p.Takeover{Original: original, Copy: copyDir, ID: id})
+		}
 		if originals[copyDir] != id {
 			continue
 		}
@@ -140,7 +148,8 @@ func ReadEvidenceContext(ctx context.Context, locations p.Locations, scan p.Scan
 		if m.Upstream != nil {
 			e.Associations[dir] = *m.Upstream
 		}
-		if filepath.Dir(string(m.CheckoutRoot)) == filepath.Join(app, "TakeoverSources") {
+		// 新批次在 TakeoverSources 下按批次、仓库分层，后续批次会替换进度文件。
+		if rel, err := filepath.Rel(filepath.Join(app, "TakeoverSources"), string(m.CheckoutRoot)); err == nil && rel != "." && filepath.IsLocal(rel) {
 			copies[dir] = true
 		}
 	}

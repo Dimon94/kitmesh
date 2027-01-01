@@ -152,6 +152,15 @@ func surfacePlaceholder() {
 	})
 }
 
+func inspectionReason(reason string) string {
+	for _, action := range []string{"重新扫描。", "重新检测。"} {
+		if cause, ok := strings.CutSuffix(reason, action); ok {
+			return cause + "点「重查」。"
+		}
+	}
+	return reason
+}
+
 // listed 表示主列表已有该宿主。重查不更新主列表，未列出时须先重新扫描。
 func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool) {
 	host := hostNames([]p.Host{scope.Host})
@@ -239,7 +248,9 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 		title, note, state, mark := projectStopSummary(*u, host)
 		// 受限、同名和未核实的说明接在停用后面；只是找到入口时由停用说明取代。
 		if d.Status != readmodel.SurfacePresent || d.Blocked != nil {
-			note += hint
+			if !strings.HasSuffix(note, hint) {
+				note += hint
+			}
 			state += "；" + status
 		}
 		headline, hint, status, icon = title, note, state, mark
@@ -282,6 +293,7 @@ func surfaceSummary(d readmodel.SurfaceDetail, scope p.SurfaceScope, listed bool
 			cards = append(cards, issueCard{path: issue.Path})
 			i = len(cards) - 1
 		}
+		issue.Reason = inspectionReason(issue.Reason)
 		if !slices.Contains(cards[i].reasons, issue.Reason) {
 			cards[i].reasons = append(cards[i].reasons, issue.Reason)
 		}

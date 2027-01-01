@@ -973,11 +973,9 @@ func renderBatchConfirm(a *app.App, b *batchState, edit editExposure, c *app.Exp
 		ui.Row().Style(line, s.Wrap(true)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 				ui.Text(heading).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-				subtitle := "核对无误后确认执行；取消或重复点击不会产生多余改动，完成后可逐项查看「使用位置」。"
-				if c.Stale {
-					subtitle = "上次确认已失效，执行前请先重新检查并核对最新结果。"
+				if !c.Stale {
+					ui.Text("核对无误后确认执行；取消或重复点击不会产生多余改动，完成后可逐项查看「使用位置」。").Style(muted)
 				}
-				ui.Text(subtitle).Style(muted)
 			})
 			ui.Show(func() bool { return rechecking.Get() || saving.Get() }, func() {
 				ui.Row().Style(line, s.Gap(6)).Children(func() {

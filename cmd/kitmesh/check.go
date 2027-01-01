@@ -10,6 +10,7 @@ import (
 	"github.com/Dimon94/kitmesh/internal/app"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/readmodel"
+	"github.com/Dimon94/kitmesh/internal/registry"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -188,6 +189,11 @@ func checkoutResult(a *app.App, root p.CanonicalPath) {
 func checkFailure(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "检查上游版本超时。请确认网络连接后重新检查。"
+	}
+	var commit *registry.CommitError
+	if errors.As(err, &commit) && commit.Reason == registry.WriteFailed {
+		reason, raw := registry.ErrorDetails(err)
+		return reason + "处理后请重新检查。原文：" + raw
 	}
 	return strings.TrimRight(err.Error(), "。") + "。处理后请重新检查。"
 }

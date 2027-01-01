@@ -450,7 +450,7 @@ func staleBanner(c *app.ExposureConfirm) {
 				readable("已移除读取方　" + r.AsFound + "　" + hostNames(r.Removed))
 			}
 		}
-		ui.Text("上次确认已作废 · 不自动重跑，请重新检查并核对后确认。").Style(muted)
+		ui.Text("不会自动重试。请点「重新检查」，核对后再确认。").Style(muted)
 	})
 }
 

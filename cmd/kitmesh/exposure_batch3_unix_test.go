@@ -46,6 +46,9 @@ func TestBatch3S7WindowExitEntryPointsAndCancelZeroWrite(t *testing.T) {
 	if btn, ok := v.AccessNamed("确认停用"); !ok || btn.Disabled {
 		t.Fatalf("有效单停预览应启用确认停用按钮：ok=%v btn=%+v", ok, btn)
 	}
+	if !has("将撤回") || has("将要撤") || has("单个停用与全部停用共用此确认") {
+		t.Error(v.Texts())
+	}
 	clickAll(t, v, "取消")
 	if a.Model().ExposurePreview != nil {
 		t.Fatalf("取消退出预览后应清空预览槽：%+v", a.Model().ExposurePreview)
@@ -63,6 +66,9 @@ func TestBatch3S7WindowExitEntryPointsAndCancelZeroWrite(t *testing.T) {
 	if c := a.Model().ExposurePreview; c == nil || c.Exit == nil || c.Exit.Action != app.ExitStopAll {
 		t.Fatalf("技能行选停用应进入全停预览：%+v", c)
 	}
+	if !has("将撤回") || has("将要撤") || has("单个停用与全部停用共用此确认") {
+		t.Error(v.Texts())
+	}
 	clickAll(t, v, "取消")
 
 	// 4. 全部停用（更多菜单）。
@@ -76,6 +82,9 @@ func TestBatch3S7WindowExitEntryPointsAndCancelZeroWrite(t *testing.T) {
 	clickAll(t, v, "更多 alpha", "移除")
 	if c := a.Model().ExposurePreview; c == nil || c.Exit == nil || c.Exit.Action != app.ExitRelease {
 		t.Fatalf("菜单解除管理应进入解除预览：%+v", c)
+	}
+	if !has("将撤回") || has("将要撤") || has("单个停用与全部停用共用此确认") {
+		t.Error(v.Texts())
 	}
 	clickAll(t, v, "取消")
 
@@ -823,7 +832,7 @@ func TestBatch3S7ExitDisclosureRenderAndStale(t *testing.T) {
 		if _, ok := v2.AccessNamed("确认解除管理"); ok {
 			t.Fatalf("过期预览不应允许确认：%v", v2.Texts())
 		}
-		if !strings.Contains(strings.Join(v2.Texts(), " "), "上次确认已作废 · 不自动重跑") {
+		if !v2.HasText("请点「重新检查」") || !v2.HasText(stale.StaleReason) {
 			t.Fatalf("过期预览缺少作废提示：%v", v2.Texts())
 		}
 	})
@@ -1449,5 +1458,53 @@ func TestExitEntryReadOnlyBatch(t *testing.T) {
 			assertStopped("alpha")
 			assertStopped("beta")
 		})
+	}
+}
+
+func TestExitStaleNextStep(t *testing.T) {
+	a := app.Open(testkit.New(t))
+	const normal = "请点「重新检查」，核对要移除的入口后再确认。"
+	for _, action := range []app.ExitAction{app.ExitStopHost, app.ExitRelease} {
+		for _, tc := range []struct {
+			name   string
+			reason string
+			want   string
+		}{
+			{"过期", "", normal},
+			{"通用说明", "无法确认要移除哪些入口。请点「重新检查」后再确认。", normal},
+			{"需移走文件", "请移走此文件。", "先处理上述原因，再点「重新检查」，核对要移除的入口后再确认。"},
+		} {
+			t.Run(string(action)+tc.name, func(t *testing.T) {
+				c := &app.ExposureConfirm{Stale: true, SkillName: "alpha", Exit: &app.ExitDisclosure{Action: action, Hosts: []p.Host{p.Pi}}}
+				if tc.reason != "" {
+					c.Err = errors.New(tc.reason)
+				}
+				if tc.name == "需移走文件" {
+					c.Exit.Items = []app.ExitItem{{Kind: app.ExitEntry, Status: app.ExitFailed, Host: p.Pi, Path: "/entry", Reason: tc.reason}}
+					c.Err = nil
+				}
+				v := ui.NewTester(func() { setTheme(); renderExitPreview(a, nil, c) }, 860, 640)
+				defer v.Close()
+				if b, ok := v.AccessNamed("重新检查"); !ok || b.Disabled || !v.HasText(tc.want) || tc.name == "需移走文件" && !v.HasText(tc.reason) {
+					t.Fatal(v.Texts())
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseMissingOnlyForRegisteredHosts(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "pi")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	path := filepath.Join(l.Home, ".codex/skills/alpha")
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	c := a.PreviewExit("alpha", a.Model().Records.Managed[0].ID, app.ExitRelease, "")
+	v := ui.NewTester(func() { setTheme(); renderExitPreview(a, nil, c) }, 860, 640)
+	defer v.Close()
+	if c.Err != nil || strings.Count(strings.Join(v.Texts(), " "), "已缺失") != 1 || !v.HasText(path) || v.HasText(filepath.Join(l.Home, ".pi/agent/skills/alpha")) {
+		t.Fatal(c.Err, v.Texts())
 	}
 }

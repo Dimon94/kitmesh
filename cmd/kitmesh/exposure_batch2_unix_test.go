@@ -159,7 +159,7 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickAll(t, v, "确认（仅改专属）")
-	if !has("上次确认已作废 · 不自动重跑") {
+	if strings.Count(strings.Join(v.Texts(), " "), "上次确认") != 1 || !has("上次确认已失效") || !has("新增读取方") || !has(lateReader) || !has("请点「重新检查」") {
 		t.Fatalf("读取方变化后应提示旧确认失效：%v", v.Texts())
 	}
 	clickAll(t, v, "重新检查")
@@ -218,7 +218,7 @@ func TestBatch2S4WindowSharedReadersStaleAndExclusiveOnly(t *testing.T) {
 		(<-posted)()
 		v2.Advance(time.Second)
 
-		if !has2("上次确认已作废 · 不自动重跑") || !has2("重新检查") {
+		if !has2("上次确认已失效") || has2("已作废") || !has2("重新检查") {
 			t.Fatalf("异步失效后原行未显示作废提示与重新检查：%v", v2.Texts())
 		}
 		if btn, ok := v2.AccessNamed("alpha · Codex 档位 按需搜索"); !ok || btn.Disabled || btn.Busy {
@@ -284,6 +284,9 @@ func TestBatch2S16WindowProjectDiscrepancyAndRecheck(t *testing.T) {
 	clickAll(t, v, "重新检查")
 	if !has("重新检查完成 · 请按当前实际状态重新选择") || !has("上次确认已作废 · 不自动重跑") {
 		t.Fatalf("只读重查后应提示按现状重选且不自动重跑：%v", v.Texts())
+	}
+	if !has("Pi 已应用本机设置（"+skillDir+"）") || !has("Pi 本机实际配置为「仅手动」，登记或默认用法为「常驻自动」。") {
+		t.Error(v.Texts())
 	}
 	if got, _ := os.ReadFile(regPath); !bytes.Equal(got, beforeReg) {
 		t.Fatal("只读重查不得自动改写登记")
@@ -420,4 +423,36 @@ func TestProjectConfigurationReadbackAndTargets(t *testing.T) {
 		}
 		assertSameDigests(t, "拒绝旧确认", drifted, treeDigests(t, l.Home, l.ConfigDir))
 	})
+}
+
+func TestCheckPermissionShowsRegistryPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 忽略目录写权限")
+	}
+	l := testkit.New(t)
+	r := registry.New(l)
+	if _, err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(l.ConfigDir, "com.dimon.kitmesh", "registry.json")
+	root := filepath.Join(l.Home, "Atlas")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Dir(path), 0700)
+	_, err := r.Commit(registry.AddProject(p.RegisteredRoot{Path: p.CanonicalPath(root), AsFound: root}))
+	if err == nil {
+		t.Fatal("应拒写登记")
+	}
+	reason, raw := registry.ErrorDetails(err)
+	msg := checkFailure(err)
+	if !strings.Contains(reason, path) || !strings.Contains(msg, "请恢复配置目录写入权限") || !strings.Contains(msg, "原文："+raw) || !strings.Contains(raw, ".registry-") {
+		t.Fatal(msg)
+	}
 }

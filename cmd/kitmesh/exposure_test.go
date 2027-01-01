@@ -609,10 +609,10 @@ func TestExposureResultInspectPersonalAndProject(t *testing.T) {
 			t.Fatal("只读检查改变了 Pi 项目配置", err)
 		}
 
-		// 失败分支：破坏 Pi 项目配置后改档失败，行内仍可使用只读“使用位置”。
-		testkit.Write(t, piConfig, "{")
+		// 预览后破坏配置，拒写后行内仍可使用只读“使用位置”。
 		click("lint 档位 各不相同")
 		click("仅手动")
+		testkit.Write(t, piConfig, "{")
 		click("确认更改")
 		if !has("未完成") || !has("Pi 项目配置不可解析") {
 			t.Fatal("未显示项目改档失败", view.Texts())

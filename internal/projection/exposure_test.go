@@ -393,3 +393,46 @@ func TestS7S9DisableAndRelease(t *testing.T) {
 		t.Fatal("退出删除了原件或其他技能")
 	}
 }
+
+func TestSharedReaderAlternatives(t *testing.T) {
+	r := newExposureRig(t)
+	shared := filepath.Join(r.x.Locations.Home, ".agents/skills/demo")
+	testkit.Write(t, filepath.Join(shared, "SKILL.md"), "---\nname: demo\ndescription: 另一份\n---\n")
+	catalog := r.catalog(t, r.records)
+	set := r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Pi: p.Direct})
+	for _, alternative := range []bool{true, false} {
+		if !alternative {
+			path, err := exec.LookPath(filepath.Join(r.x.Locations.Home, "bin", "claude"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		impact, err := r.projector.PreviewExposure(set, catalog, r.records)
+		if err != nil || len(impact.Targets) != 0 || !slices.ContainsFunc(impact.Skipped, func(s p.Skip) bool {
+			return s.Path == shared && strings.Contains(s.Reason, "Codex、Pi、Antigravity") && strings.Contains(s.Reason, "先处理原入口") && strings.Contains(s.Reason, "改选") == alternative
+		}) {
+			t.Errorf("可改选=%v：%v %+v", alternative, err, impact.Skipped)
+		}
+	}
+}
+
+func TestEntryFailureLeavesIndexUnchecked(t *testing.T) {
+	r := newExposureRig(t)
+	catalog := r.catalog(t, r.records)
+	impact, err := r.projector.PreviewExposure(r.selection(t, catalog, map[p.Host]p.ExposureLevel{p.Pi: p.Indexed}), catalog, r.records)
+	if err != nil || len(impact.Targets) != 1 {
+		t.Fatal(err, impact.Skipped)
+	}
+	records, err := r.reg.Commit(registry.SetExposure([]p.Claim{impact.Targets[0].Claim}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Write(t, filepath.Join(r.x.MainDir, "SKILL.md"), "---\n[")
+	rb := r.projector.Reconcile(impact, records)
+	if len(rb) != 1 || rb[0].Entry != p.VerificationFailed || rb[0].Index != p.Unchecked || !slices.ContainsFunc(rb[0].Issues, func(i p.Issue) bool { return strings.Contains(i.Reason, "未核对索引") }) {
+		t.Fatalf("%+v", rb)
+	}
+}

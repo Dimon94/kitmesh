@@ -268,6 +268,9 @@ func (a *App) refresh(load func() (p.Records, error), prepare func(*Scan, *Check
 		m.CheckView = view
 		a.applyLoadUpdate(&m, usage)
 		a.publish(m)
+		if v := m.Inspection; v != nil && v.Row.RowID != "" {
+			a.inspectSkill(v.Row, v.Report.Scope, func() Scan { return next })
+		}
 		for _, publish := range a.afterScan {
 			publish()
 		}

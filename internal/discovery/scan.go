@@ -87,6 +87,19 @@ func (s *scan) canceled(path string) {
 	}
 }
 
+func (s *scan) directoryIssue(path string, err error) {
+	var disk *os.PathError
+	if errors.As(err, &disk) {
+		s.readIssue(path, directoryReadFailure, disk)
+		return
+	}
+	s.issue(path, err.Error())
+}
+
+func (s *scan) readIssue(path, reason string, err error) {
+	s.Issues = append(s.Issues, personal.Issue{Path: path, Reason: reason, RawErr: err.Error()})
+}
+
 func (s *scan) issue(path, reason string) {
 	s.Issues = append(s.Issues, personal.Issue{Path: path, Reason: reason})
 }
@@ -121,7 +134,7 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 		link = target
 		info, err := os.Stat(path)
 		if err != nil {
-			r.issue(path, "软链接无法解析，请检查目标后重新扫描。"+err.Error())
+			r.readIssue(path, "软链接无法解析，请检查目标后重新扫描。", err)
 			return false
 		}
 		mode = info.Mode()
@@ -134,7 +147,7 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 	}
 	dir, id, err := directoryIdentity(path, nil)
 	if err != nil {
-		r.issue(path, err.Error())
+		r.directoryIssue(path, err)
 		return false
 	}
 	if r.workspace != "" && !r.enterProject(path, dir, depth, isLink) {
@@ -146,7 +159,7 @@ func (r rootScan) visit(path string, mode os.FileMode, link string, depth int) b
 	r.seen[id] = true
 	children, err := os.ReadDir(dir)
 	if err != nil {
-		r.issue(path, "目录不可读，请检查权限后重新扫描。"+err.Error())
+		r.readIssue(path, "目录不可读，请检查权限后重新扫描。", err)
 		return false
 	}
 	var skill, repository bool
@@ -203,7 +216,7 @@ func (s *scan) original(original personal.Original) bool {
 	}
 	canonical, id, err := directoryIdentity(dir, original.Anchor)
 	if err != nil {
-		s.issue(found, err.Error())
+		s.directoryIssue(found, err)
 		return false
 	}
 	if !pathmatch.Directory(dir, canonical) {

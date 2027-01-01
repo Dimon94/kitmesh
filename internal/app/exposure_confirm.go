@@ -752,7 +752,7 @@ func (a *App) executeExposurePlan(ctx context.Context, plan *ExposureConfirm, re
 	if fresh.Blocked != nil {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
-		stale.StaleReason = "登记无法读取，未改动文件。" + fresh.Blocked.Error()
+		stale.StaleReason = "登记无法读取，上次确认已失效，未改动文件。" + fresh.Blocked.Error()
 		return nil, &stale, nil, nil
 	}
 	if plan.Exit != nil {
@@ -774,7 +774,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 	if baseline.SchemaVersion != fresh.Records.SchemaVersion {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
-		stale.StaleReason = "本机记录在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
+		stale.StaleReason = "本机记录在确认后已变化，上次确认已失效（未改动文件）。"
 		return nil, &stale
 	}
 	if plan.fingerprint != "" {
@@ -788,7 +788,7 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 		if !matched {
 			stale := *plan
 			stale.Saving, stale.Stale, stale.ID = false, true, 0
-			stale.StaleReason = fmt.Sprintf("原件 %s 在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。", plan.SelectedOriginal)
+			stale.StaleReason = fmt.Sprintf("原件 %s 在确认后已变化，上次确认已失效（未改动文件）。", plan.SelectedOriginal)
 			return nil, &stale
 		}
 	}
@@ -807,14 +807,14 @@ func (a *App) executeTakeoverPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale.Impact = nowImpact
 		stale.SharedReaders, stale.HasSharedReadable = nowReaders, nowShared
 		stale.StaleReaders = diffs
-		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。请核对最新列表后重新确认。"
+		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。"
 		return nil, &stale
 	}
 	if !sameImpactTargets(plan.Impact.Targets, nowImpact.Targets) {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.Impact = nowImpact
-		stale.StaleReason = "安装影响在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
+		stale.StaleReason = "安装影响在确认后已变化，上次确认已失效（未改动文件）。"
 		return nil, &stale
 	}
 	committed, err := a.registry.Commit(registry.RegisterOriginals(plan.takeoverItems))
@@ -901,14 +901,14 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		!maps.Equal(baseline.IndexModes, fresh.Records.IndexModes) {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
-		stale.StaleReason = "本机记录在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
+		stale.StaleReason = "本机记录在确认后已变化，上次确认已失效（未改动文件）。"
 		return nil, &stale
 	}
 	nowImpact, err := a.projector().PreviewExposureContext(ctx, p.SelectionSet{Operation: p.PersonalLevel, Items: plan.Items}, fresh.Catalog, fresh.Records)
 	if err != nil {
 		stale := *plan
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
-		stale.StaleReason = "确认前核对失败，未改动文件。" + err.Error()
+		stale.StaleReason = "确认前核对失败，上次确认已失效，未改动文件。" + err.Error()
 		return nil, &stale
 	}
 	nowReaders, nowShared := collectSharedReaders(nowImpact)
@@ -919,7 +919,7 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale.ExitGuidance = collectExitGuidance(nowImpact)
 		stale.SharedReaders, stale.HasSharedReadable = nowReaders, nowShared
 		stale.StaleReaders = diffs
-		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。请核对最新列表后重新确认。"
+		stale.StaleReason = "共享入口的使用方有变化，上次确认已失效（未改动文件）。"
 		return nil, &stale
 	}
 	if !sameImpactTargets(plan.Impact.Targets, nowImpact.Targets) ||
@@ -929,7 +929,7 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 		stale.Saving, stale.Stale, stale.ID = false, true, 0
 		stale.Impact = nowImpact
 		stale.ExitGuidance = collectExitGuidance(nowImpact)
-		stale.StaleReason = "入口或原件在确认后已变化，上次确认已失效（未改动文件）。请重新检查后再确认。"
+		stale.StaleReason = "入口或原件在确认后已变化，上次确认已失效（未改动文件）。"
 		for _, previous := range plan.Impact.Targets {
 			if previous.Work.IndexExit == nil {
 				continue
@@ -937,7 +937,7 @@ func (a *App) executePersonalPlan(ctx context.Context, plan *ExposureConfirm, fr
 			i := slices.IndexFunc(nowImpact.Targets, func(t p.InstallTarget) bool { return t.Path == previous.Path })
 			if i >= 0 && (!reflect.DeepEqual(previous.Work.IndexExit, nowImpact.Targets[i].Work.IndexExit) ||
 				!equalIndexDigest(previous.Work.IndexDigest, nowImpact.Targets[i].Work.IndexDigest)) {
-				stale.StaleReason = previous.IndexPath + " 在确认后已变化。旧确认已失效，未改动文件。请重新检查后再确认。"
+				stale.StaleReason = previous.IndexPath + " 在确认后已变化。上次确认已失效，未改动文件。"
 				break
 			}
 		}
@@ -1279,15 +1279,20 @@ func (a *App) RecheckExposure() {
 }
 
 func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
+	host := o.Host.DisplayName()
 	if o.Workspace != "" {
 		use, found := scan.ProjectUse(o.Workspace, o.Dir, o.Host)
 		if !found || use.Level == p.Unselected {
-			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, o.Host, use.Gap.Path, cmp.Or(use.Gap.Reason, "未找到该项目入口"))
+			return fmt.Sprintf("%s · %s 状态未知（%s %s）。", o.Name, host, use.Gap.Path, cmp.Or(use.Gap.Reason, "未找到该项目入口"))
 		}
-		if use.Level == o.Level && use.Expected() == o.Level {
-			return fmt.Sprintf("%s · %s 磁盘设置与本机记录均已为「%s」，无需重复执行。", o.Name, o.Host, o.Level)
+		level := use.Level.DisplayName()
+		if use.Level != use.Expected() {
+			return fmt.Sprintf("%s · %s 本机实际配置为「%s」，登记或默认用法为「%s」。", o.Name, host, level, use.Expected().DisplayName())
 		}
-		return fmt.Sprintf("%s · %s 本机实际配置为「%s」，登记或默认用法为「%s」。", o.Name, o.Host, use.Level, use.Expected())
+		if use.Level == o.Level {
+			return fmt.Sprintf("%s · %s 磁盘设置与本机记录均已为「%s」，无需重复执行。", o.Name, host, level)
+		}
+		return fmt.Sprintf("%s · %s 当前为「%s」，与登记或默认用法一致。", o.Name, host, level)
 	}
 	records := scan.Records
 
@@ -1303,21 +1308,21 @@ func (a *App) recheckOutcome(o ExposureTargetOutcome, scan Scan) string {
 		_, statErr := os.Lstat(o.Target.Path)
 		switch {
 		case errors.Is(statErr, os.ErrNotExist) && regLevel == p.Disabled:
-			return fmt.Sprintf("%s · %s 入口已撤回且记录已停用，无需重复执行。", o.Name, o.Host)
+			return fmt.Sprintf("%s · %s 入口已撤回且记录已停用，无需重复执行。", o.Name, host)
 		case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
-			return fmt.Sprintf("%s · %s 状态未知，无法核实入口（%s：%v）；请检查后重新选择。", o.Name, o.Host, o.Target.Path, statErr)
+			return fmt.Sprintf("%s · %s 状态未知，无法核实入口（%s：%v）；请检查后重新选择。", o.Name, host, o.Target.Path, statErr)
 		default:
-			return fmt.Sprintf("%s · %s 入口仍存在或记录未停用（%s）；请按当前实际状态重新选择。", o.Name, o.Host, o.Target.Path)
+			return fmt.Sprintf("%s · %s 入口仍存在或记录未停用（%s）；请按当前实际状态重新选择。", o.Name, host, o.Target.Path)
 		}
 	}
 	rb := a.projector().InspectInstallation(o.Target)
 	if regLevel == o.Level && Installed(rb) {
-		return fmt.Sprintf("%s · %s 入口、索引与记录均已核实一致，无需重复执行。", o.Name, o.Host)
+		return fmt.Sprintf("%s · %s 入口、索引与记录均已核实一致，无需重复执行。", o.Name, host)
 	}
 	if len(rb.Issues) > 0 {
-		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, o.Host, rb.Issues[0].Path, rb.Issues[0].Detail())
+		return fmt.Sprintf("%s · %s 磁盘状态与记录不一致或缺失（%s：%s）；请按当前实际状态重新选择。", o.Name, host, rb.Issues[0].Path, rb.Issues[0].Detail())
 	}
-	return fmt.Sprintf("%s · %s 入口或记录缺失/未核实（%s）；请按当前实际状态重新选择。", o.Name, o.Host, o.Target.Path)
+	return fmt.Sprintf("%s · %s 入口或记录缺失/未核实（%s）；请按当前实际状态重新选择。", o.Name, host, o.Target.Path)
 }
 
 func sameImpactTargets(a, b []p.InstallTarget) bool {

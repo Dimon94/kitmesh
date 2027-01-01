@@ -307,7 +307,7 @@ func TestBatchS6ConfirmSkippedAllHostsStaleCountsContrastNarrowAndInterrupt(t *t
 		defer v.Close()
 		v.Advance(time.Second)
 		joined := strings.Join(v.Texts(), " ")
-		if !strings.Contains(joined, "上次确认已失效") || !strings.Contains(joined, "上次确认已作废 · 不自动重跑") {
+		if strings.Count(joined, "上次确认") != 1 || !strings.Contains(joined, "上次确认已失效") || !strings.Contains(joined, "请点「重新检查」") {
 			t.Fatalf("过期预览缺少失效提示：%v", v.Texts())
 		}
 		if _, ok := v.AccessNamed("确认批量调整（2 个技能，4 处改动）"); ok {

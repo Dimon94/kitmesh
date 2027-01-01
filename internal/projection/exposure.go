@@ -87,7 +87,7 @@ func (s *Projection) PreviewExposureContext(ctx context.Context, selection p.Sel
 			if entry, err := x.origins.entry(o, m.CheckoutRoot, m.ID); err != nil {
 				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
 				continue
-			} else if t.Preserved, err = entrances(t, entry.Name, profile, x.scan, catalog, true); err != nil {
+			} else if t.Preserved, err = entrances(t, entry.Name, x.profiles, x.scan, catalog, true); err != nil {
 				impact.Skipped = append(impact.Skipped, p.Skip{Host: profile.Host, Issue: issue(t.Path, err)})
 				continue
 			} else if files, err := filesFor(t, entry); err != nil {
@@ -232,7 +232,7 @@ func (x *exposureRun) levelTarget(item p.Selection, catalog p.Catalog, records p
 	if err := outsideSources(t, records, catalog); err != nil {
 		return t, indexRow{}, err
 	}
-	if t.Preserved, err = entrances(t, entry.Name, profile, x.scan, catalog, true); err != nil {
+	if t.Preserved, err = entrances(t, entry.Name, x.profiles, x.scan, catalog, true); err != nil {
 		return t, indexRow{}, err
 	}
 	if t.Claim.Level == p.Disabled {
@@ -759,7 +759,7 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 					checkIndex(r, indexRow{Path: filepath.Join(t.Path, "SKILL.md")}, disk, err)
 					continue
 				}
-				fail(r, &r.Index, t.IndexPath, blocked(t.Path, "入口未完成，未核对索引。请处理入口后重新确认。"))
+				r.Issues = append(r.Issues, p.Issue{Path: t.Path, Reason: "入口未完成，未核对索引。请处理入口后重新确认。"})
 				if t.RulePath != "" {
 					checkRule(r, nil)
 				}
@@ -801,7 +801,7 @@ func (s *Projection) reconcile(ctx context.Context, approved p.Impact, committed
 
 // reconcileEntry 复核目标并返回待执行的入口写入；复核失败时不返回写入。
 func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, updating bool, level p.ExposureLevel) (indexRow, func(*p.Readback) error, error) {
-	profile, err := x.committedTarget(t, committed, level)
+	_, err := x.committedTarget(t, committed, level)
 	if err != nil {
 		return indexRow{}, nil, err
 	}
@@ -810,7 +810,7 @@ func (x *exposureRun) reconcileEntry(t p.InstallTarget, committed p.Records, upd
 		return indexRow{}, nil, err
 	}
 	row := rowFor(t, entry)
-	preserved, err := entrances(t, entry.Name, profile, x.scan, p.Catalog{}, true)
+	preserved, err := entrances(t, entry.Name, x.profiles, x.scan, p.Catalog{}, true)
 	before := t.Preserved
 	if updating {
 		// 另一宿主的专属入口手改只影响它自己的刷新。

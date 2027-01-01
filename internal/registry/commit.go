@@ -319,7 +319,7 @@ func CommitStateUnknown(err error) bool {
 func (r *Registry) writeError(err error) error {
 	reason := fmt.Sprintf("无法保存登记 %s。请检查磁盘空间和目录权限后重试。", r.path)
 	if errors.Is(err, os.ErrPermission) {
-		reason = "无法保存登记。请恢复配置目录写入权限后重试。"
+		reason = fmt.Sprintf("无法保存登记 %s。请恢复配置目录写入权限后重试。", r.path)
 	}
 	return &CommitError{WriteFailed, errorDetail{reason, err}}
 }

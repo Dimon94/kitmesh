@@ -125,7 +125,7 @@ func projectConfigBaselines(plan *ExposureConfirm, chain []codexTransition, piCh
 func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm, codex *projection.CodexConfigSnapshot, pi *projection.PiConfigSnapshot) (projection.ProjectTarget, p.Issue, error) {
 	for _, t := range plan.Impact.Targets {
 		if !slices.Contains(fresh.InstalledHosts, t.Claim.Host) {
-			return projection.ProjectTarget{}, p.Issue{}, fmt.Errorf("%s 无可用的宿主程序。上次确认已失效，请恢复程序后重新选择。", t.Claim.Host)
+			return projection.ProjectTarget{}, p.Issue{}, fmt.Errorf("%s 无可用的宿主程序。上次确认已失效，请恢复程序后重新选择。", t.Claim.Host.DisplayName())
 		}
 	}
 	projector := a.projector()
@@ -137,13 +137,10 @@ func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm, codex *project
 		got, ok := (*current)[key]
 		blocked := got.BlocksConfirmation()
 		if blocked || !ok || got != plan.ProjectUses[key] {
-			err := fmt.Errorf("%s · %s 的项目入口、登记或实际配置已变化。上次确认已失效，请重新选择。", key.Dir, key.Host)
+			host := key.Host.DisplayName()
+			err := fmt.Errorf("%s 的项目入口、登记或实际配置已变化。上次确认已失效，请重新选择。", host)
 			if blocked {
 				if got.Malformed() {
-					host := "Codex"
-					if key.Host == p.Pi {
-						host = "Pi"
-					}
 					got.Gap.Reason = host + " " + got.Gap.Reason + "。请修复或移走该文件后重试。"
 					if plan.ProjectUses[key].Malformed() {
 						err = errProjectConfigAlreadyMalformed
@@ -152,10 +149,6 @@ func (a *App) projectPlanDrift(fresh Scan, plan *ExposureConfirm, codex *project
 				return key, got.Gap, err
 			}
 			if got.Gap.Reason != "" {
-				host := "Codex"
-				if key.Host == p.Pi {
-					host = "Pi"
-				}
 				err = fmt.Errorf("%s　%s %s。%w", got.Gap.Path, host, got.Gap.Detail(), err)
 			}
 			return key, p.Issue{}, err

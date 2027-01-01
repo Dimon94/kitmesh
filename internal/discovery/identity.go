@@ -18,10 +18,12 @@ func DirectoryID(path string) (personal.FileID, error) {
 	return id, err
 }
 
+const directoryReadFailure = "无法打开技能目录，请恢复目录并重新扫描。"
+
 func directoryIdentity(path string, anchor *personal.DirectoryAnchor) (string, personal.FileID, error) {
 	file, err := openDirectory(path)
 	if err != nil {
-		return "", "", fmt.Errorf("无法打开技能目录，请恢复目录并重新扫描。%w", err)
+		return "", "", fmt.Errorf(directoryReadFailure+"%w", err)
 	}
 	defer file.Close()
 	id, err := openedID(file, anchor)

@@ -139,7 +139,7 @@ func TestCommitWriteFailureSeparatesPermissionGuidanceAndRawError(t *testing.T) 
 		name, want string
 		cause      error
 	}{
-		{"permission", "无法保存登记。请恢复配置目录写入权限后重试。", os.ErrPermission},
+		{"permission", "请恢复配置目录写入权限后重试。", os.ErrPermission},
 		{"other", "请检查磁盘空间和目录权限后重试。", errors.New("disk full \t\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestCommitWriteFailureSeparatesPermissionGuidanceAndRawError(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw := &os.PathError{Op: "rename", Path: r.path, Err: tc.cause}
+			raw := &os.PathError{Op: "rename", Path: filepath.Join(filepath.Dir(r.path), ".registry-12345"), Err: tc.cause}
 			r.replace = func(string, string) (bool, error) { return false, raw }
 			_, err = r.Commit(AddProject(root))
 			var commit *CommitError
@@ -164,7 +164,7 @@ func TestCommitWriteFailureSeparatesPermissionGuidanceAndRawError(t *testing.T) 
 				t.Fatalf("登记失败原因或错误链不符：%v", err)
 			}
 			reason, original := ErrorDetails(err)
-			if !strings.Contains(reason, tc.want) || original != raw.Error() || !strings.Contains(err.Error(), original) {
+			if !strings.Contains(reason, r.path) || strings.Contains(reason, ".registry-") || !strings.Contains(reason, tc.want) || original != raw.Error() || !strings.Contains(err.Error(), original) {
 				t.Fatalf("登记文案或系统原文不符：%q %q", reason, original)
 			}
 		})

@@ -778,7 +778,7 @@ func TestBatch2ReviewOwnershipRecheckQueueAndExit(t *testing.T) {
 		}
 		a.RecheckExposure()
 		summary := strings.Join(a.Model().ExposureReport.RecheckSummary, " ")
-		if strings.Contains(summary, "已写入") {
+		if !strings.Contains(summary, "Pi 当前为「常驻自动」，与登记或默认用法一致。") || strings.Count(summary, "常驻自动") != 1 || strings.Contains(summary, "已写入") {
 			t.Fatalf("Pi 设置已删后 RecheckExposure 仍误报已写入：%s", summary)
 		}
 	})

@@ -226,7 +226,7 @@ func TestProjectSettingsS4S5S6S8S9(t *testing.T) {
 		}
 		var pathErr *os.PathError
 		if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || filepath.Dir(pathErr.Path) != filepath.Dir(reg) ||
-			!strings.HasPrefix(err.Error(), "无法保存登记。请恢复配置目录写入权限后重试。") ||
+			!strings.HasPrefix(err.Error(), "无法保存登记 "+reg+"。请恢复配置目录写入权限后重试。") ||
 			len(a.Model().Projects.Manual) != 1 || !reflect.DeepEqual(before, disk(t, l)) {
 			t.Fatal(err, a.Model())
 		}

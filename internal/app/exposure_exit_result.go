@@ -110,7 +110,7 @@ func (a *App) failExitRegistry(report *ExposureOutcomeReport, err error) {
 			item.Status = ExitFailed
 			item.Reason, item.RawErr = registry.ErrorDetails(err)
 			var disk *os.PathError
-			if errors.As(err, &disk) {
+			if errors.As(err, &disk) && !errors.Is(err, os.ErrPermission) {
 				item.FailedPath = disk.Path
 			}
 			return
@@ -229,10 +229,18 @@ func (a *App) recheckExit(report *ExposureOutcomeReport, scan Scan) {
 		report.RecheckSummary = []string{"无法读取登记，当前状态未知：" + scan.Blocked.Error()}
 		return
 	}
+	remaining := a.exitDiskReadback(d, exit.managed, scan)
 	if err := exitRegistryReadback(d, scan); err != nil {
-		report.RecheckSummary = append(report.RecheckSummary, err.Error())
+		message := err.Error()
+		if d.Action != ExitRelease && (exit.Stage == ExitWithdraw || exit.Stage == ExitCommit && !exit.RegistryUnknown) {
+			message = "停用未完成，本次没有改动登记。请重新选择。"
+			if len(remaining) > 0 {
+				message = "停用未完成，本次没有改动登记。请查看下方列出的位置，再重新选择。"
+			}
+		}
+		report.RecheckSummary = append(report.RecheckSummary, message)
 	}
-	for _, item := range a.exitDiskReadback(d, exit.managed, scan) {
+	for _, item := range remaining {
 		report.RecheckSummary = append(report.RecheckSummary, fmt.Sprintf("%s：%s", item.Path, item.Reason+item.RawErr))
 	}
 	if len(report.RecheckSummary) == 0 {

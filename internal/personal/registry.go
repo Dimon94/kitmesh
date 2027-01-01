@@ -19,6 +19,10 @@ const (
 	Antigravity Host = "antigravity"
 )
 
+func (h Host) DisplayName() string {
+	return map[Host]string{Claude: "Claude Code", Codex: "Codex", Pi: "Pi", Antigravity: "Antigravity"}[h]
+}
+
 type SkillID struct {
 	Source      SourceKey
 	RelativeDir string
@@ -111,6 +115,10 @@ const (
 	ManualOnly ExposureLevel = "manualOnly"
 	Disabled   ExposureLevel = "disabled"
 )
+
+func (l ExposureLevel) DisplayName() string {
+	return map[ExposureLevel]string{Indexed: "按需搜索", Direct: "常驻自动", ManualOnly: "仅手动", Disabled: "停用"}[l]
+}
 
 type Claim struct {
 	ID                   SkillID

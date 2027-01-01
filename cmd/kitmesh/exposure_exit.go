@@ -294,6 +294,8 @@ func exitItemDetail(item app.ExitItem) string {
 	return item.Reason + item.RawErr
 }
 
+const exitUnknownReason = "无法确认要移除哪些入口。请点「重新检查」后再确认。"
+
 func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	type dedupKey struct {
 		path   string
@@ -332,7 +334,7 @@ func exitBlockedReasons(c *app.ExposureConfirm) []string {
 	}
 	reasons = appendUniqueErrorEntries(reasons, c.Err, covered)
 	if len(reasons) == 0 && !c.Stale {
-		reasons = append(reasons, "无法确认要移除哪些入口。请点「重新检查」后再确认。")
+		reasons = append(reasons, exitUnknownReason)
 	}
 	return reasons
 }
@@ -399,15 +401,19 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 			})
 			hairline()
 			ui.ScrollView().Style(s.MaxHeight(340), s.Gap(8), s.Padding(0, scrollbarGutter, 0, 0)).Children(func() {
-				for i, reason := range exitBlockedReasons(c) {
+				reasons := exitBlockedReasons(c)
+				for i, reason := range reasons {
 					exitFactRow(fmt.Sprintf("阻断原因 %d", i+1), reason, true, false)
 				}
 				exitFactRow("保留内容", "已保留原管理记录和完整索引表，未删除任何文件。", false, false)
+				next := "处理上述原因后，点「重新检查」。"
 				if c.Stale {
-					exitFactRow("下一步", "请点「重新检查」，核对要移除的入口后再确认。", false, false)
-				} else {
-					exitFactRow("下一步", "处理上述原因后，点「重新检查」。", false, false)
+					next = "请点「重新检查」，核对要移除的入口后再确认。"
+					if slices.ContainsFunc(reasons, func(reason string) bool { return reason != exitUnknownReason }) {
+						next = "先处理上述原因，再点「重新检查」，核对要移除的入口后再确认。"
+					}
 				}
+				exitFactRow("下一步", next, false, false)
 			})
 			hairline()
 			ui.Row().Style(line, s.Justify(s.End)).Children(func() {
@@ -446,21 +452,23 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 			exitConfirmActions(a, edit, c, "确认仅移除记录", true)
 
 		default:
-			badgeText, confirmLabel, subtitle := "全部停用", "确认停用", "单个停用与全部停用共用此确认"
+			badgeText, confirmLabel := "全部停用", "确认停用"
 			bFg, bBg, bBd := amberFg, amberBg, amberBd
 			destructive := false
 			switch ex.Action {
 			case app.ExitStopHost:
 				badgeText = "单个停用"
 			case app.ExitRelease:
-				badgeText, confirmLabel, subtitle = "解除管理", "确认解除管理", "移出 KitMesh 管理记录，不删除原文件"
+				badgeText, confirmLabel = "解除管理", "确认解除管理"
 				bFg, bBg, bBd = redFg, redBg, redBd
 				destructive = true
 			}
 			ui.Row().Style(line, s.Wrap(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 					ui.Text(exitActionTitle(ex.Action, name, ex.Hosts, false)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-					ui.Text(subtitle).Style(muted)
+					if ex.Action == app.ExitRelease {
+						ui.Text("移出 KitMesh 管理记录，不删除原文件").Style(muted)
+					}
 				})
 				exitBadge(badgeText, bFg, bBg, bBd)
 			})

@@ -446,20 +446,32 @@ func TestBatch3S8EndToEndLostOriginalBlockedAndRecordOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 阻断 3：存在未结束的旧链移除授权（Handoff）。
+	// 已完成交接允许仅移除记录。旧入口重现时须保留旧链并列出冲突路径。
 	cleanReg, err := os.ReadFile(regPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withHandoff := strings.Replace(string(cleanReg), `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, filepath.Join(l.Home, ".agents/skills/ghost")), 1)
+	oldEntry := filepath.Join(l.Home, ".agents/skills/ghost")
+	withHandoff := strings.Replace(string(cleanReg), `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, oldEntry), 1)
 	if withHandoff == string(cleanReg) {
-		t.Fatal("未找到 externalHandoff 字段以注入待交接阻断")
+		t.Fatal("未找到 externalHandoff 字段以注入交接事实")
 	}
 	testkit.Write(t, regPath, withHandoff)
+	if err := os.MkdirAll(filepath.Dir(oldEntry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ghostDir, oldEntry); err != nil {
+		t.Fatal(err)
+	}
 	a.Rescan()
 	v.Frame()
-	assertBlocked("未结束旧链交接", "未结束的旧链接移除授权")
-	testkit.Write(t, regPath, string(cleanReg))
+	assertBlocked("旧入口重现", "Magpie 交接："+oldEntry+"：Magpie 交接冲突")
+	if target, err := os.Readlink(oldEntry); err != nil || target != ghostDir {
+		t.Fatalf("冲突旧链变化：%q %v", target, err)
+	}
+	if err := os.Remove(oldEntry); err != nil {
+		t.Fatal(err)
+	}
 
 	// 合格态：清空全部阻断并重扫 -> 仅此时披露“只去登记”及损失 -> 取消零写 -> 确认只删 ghost 登记，保留 keep。
 	a.Rescan()
@@ -568,12 +580,14 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 			restore()
 
 			wantStage := "撤回入口时中断"
+			wantRisk := "旧登记尚未改写 · 后续更新或再次改档可能重建入口"
 			if phase == app.ExitCommit {
 				wantStage = "记录尚未保存"
+				wantRisk = "保存中断 · 后续更新或再次改档可能重建入口"
 			}
 			for _, want := range []string{
 				wantStage,
-				"请注意两项风险：后续更新或再次改档可能重建入口，旧移除授权仍可能生效",
+				wantRisk,
 				"已撤回（",
 				"保留（",
 				"缺失（",
@@ -583,6 +597,9 @@ func TestBatch3S9EndToEndThreeStageInterruptRecheckAndRecover(t *testing.T) {
 				if !has(want) {
 					t.Fatalf("阶段 %s 缺少 %q：%v", phase, want, v.Texts())
 				}
+			}
+			if has("旧移除授权仍可能生效") {
+				t.Fatalf("只登记交接事实时不应提示移除授权：%v", v.Texts())
 			}
 			if phase == app.ExitWithdraw && !has("未执行（") {
 				t.Fatalf("撤回阶段中断应展示未执行项：%v", v.Texts())

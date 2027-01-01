@@ -86,7 +86,7 @@ type ExitReport struct {
 	managed                        p.ManagedSkill
 }
 
-// PreviewExit 与改档共用确认槽。只有单停需要传入宿主。
+// PreviewExit 与改档共用确认槽。只有单停需要传入宿主。解除披露重现的外部旧入口，并保留该入口。
 func (a *App) PreviewExit(origin string, id p.SkillID, action ExitAction, host p.Host) *ExposureConfirm {
 	m := a.model.Peek()
 	if a.exiting || m.Loading || m.ExposureRechecking || m.Inspection != nil && m.Inspection.Loading ||
@@ -146,10 +146,6 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 	if !lost && (sourceErr != nil || !info.Mode().IsRegular()) {
 		fail(ExitOriginal, "", source, "无法核实原件。请恢复文件和读取权限后重查。")
 	}
-	if scope.Release && m.Handoff != nil {
-		fail(ExitHandoff, m.Handoff.Host, m.Handoff.EntryPath, "存在未结束的旧链接移除授权。请先完成交接后重查。")
-	}
-
 	proj := a.projector()
 	switch {
 	case lost && !scope.Release:
@@ -173,7 +169,6 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 				d.Items[len(d.Items)-1].RawErr = issue.RawErr
 			}
 		}
-		d.RecordOnly = len(d.Items) == 0
 	case sourceErr == nil && info.Mode().IsRegular():
 		contents, err := os.ReadFile(source)
 		if err != nil {
@@ -223,6 +218,19 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 			}
 		}
 	}
+	if h := m.Handoff; scope.Release && h != nil {
+		// 接管可复用同一个路径。预检核实过的投影可撤回；仅返回目录本身表示没有受管标记。
+		owned := slices.ContainsFunc(plan.Impact.Targets, func(t p.InstallTarget) bool {
+			return t.Path == h.EntryPath && len(t.Work.EntryFiles) != 0 && !slices.Contains(t.Work.EntryFiles, t.Path)
+		})
+		if !owned {
+			if issue := registry.HandoffEntryIssue(h.EntryPath); issue != nil {
+				fail(ExitHandoff, h.Host, issue.Path, issue.Reason)
+				d.Items[len(d.Items)-1].RawErr = issue.RawErr
+			}
+		}
+	}
+	d.RecordOnly = scope.Release && lost && len(d.Items) == 0
 	var kept []SharedReaderImpact
 	for _, entry := range scan.entries {
 		if entry.Projection != nil && entry.Projection.ID == id && entry.Workspace == "" {

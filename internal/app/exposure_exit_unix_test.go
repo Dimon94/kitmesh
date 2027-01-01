@@ -126,7 +126,7 @@ func TestBatch3S7ExitConfirmation(t *testing.T) {
 }
 
 func TestBatch3S8LostOnlyRegistry(t *testing.T) {
-	for _, kind := range []string{"clean", "other-rows", "empty", "enabled", "anchor", "missing-local-anchor", "project-only", "entry", "catalog", "cli", "rule", "handoff", "grant", "gap", "unreadable", "late"} {
+	for _, kind := range []string{"clean", "other-rows", "empty", "enabled", "anchor", "missing-local-anchor", "project-only", "entry", "catalog", "cli", "rule", "handoff-absent", "handoff-dangling", "grant", "gap", "unreadable", "late"} {
 		t.Run(kind, func(t *testing.T) {
 			l := testkit.New(t)
 			testkit.SourceHosts(t, l, "codex", "antigravity")
@@ -147,6 +147,7 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 			regPath := filepath.Join(support(l), "registry.json")
 			root := filepath.Join(l.Home, ".codex", "skills")
 			table := filepath.Join(root, "kitmesh-skill-index", "catalog.tsv")
+			old := filepath.Join(l.Home, ".agents", "skills", "ghost")
 			watched := map[string][]byte{}
 			write := func(path, value string) { t.Helper(); testkit.Write(t, path, value); watched[path] = []byte(value) }
 			switch kind {
@@ -201,9 +202,17 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 				write(filepath.Join(filepath.Dir(table), "index.json"), fmt.Sprintf(`[{"name":"ghost","description":"x","skill_md_path":%q}]`, filepath.Join(root, "ghost", "SKILL.md")))
 			case "rule":
 				write(filepath.Join(l.Home, ".gemini", "GEMINI.md"), "<!-- kitmesh:skill-discovery:start -->\n未知规则段\n")
-			case "handoff":
+			case "handoff-absent", "handoff-dangling":
 				raw := string(readFile(t, regPath))
-				write(regPath, strings.Replace(raw, `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, filepath.Join(root, "ghost")), 1))
+				testkit.Write(t, regPath, strings.Replace(raw, `"externalHandoff":null`, fmt.Sprintf(`"externalHandoff":{"host":"codex","entryPath":%q,"distributor":"magpie","entryID":"ghost","stoppedAt":"2026-09-01T01:02:03Z"}`, old), 1))
+				if kind == "handoff-dangling" {
+					if err := os.MkdirAll(filepath.Dir(old), 0755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(string(orig.Path), old); err != nil {
+						t.Fatal(err)
+					}
+				}
 			case "grant":
 				raw := string(readFile(t, regPath))
 				write(regPath, strings.Replace(raw, `"confirmedSharedLinks":[]`, fmt.Sprintf(`"confirmedSharedLinks":[{"path":%q,"device":1,"inode":1,"creationSeconds":1,"creationNanoseconds":0}]`, filepath.Join(l.Home, ".agents", "skills", "ghost")), 1))
@@ -216,7 +225,7 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 			}
 			before := readFile(t, regPath)
 			c := a.PreviewExit("ghost", sk.ID, app.ExitRelease, "")
-			if kind == "clean" || kind == "other-rows" || kind == "late" {
+			if kind == "clean" || kind == "other-rows" || kind == "handoff-absent" || kind == "late" {
 				if c.ID == 0 || c.Err != nil || !c.Exit.RecordOnly {
 					t.Fatalf("失联且干净的登记应可仅解除：%+v", c)
 				}
@@ -242,6 +251,19 @@ func TestBatch3S8LostOnlyRegistry(t *testing.T) {
 				}
 			} else if c.ID != 0 || c.Err == nil {
 				t.Fatalf("可确认失联解除 %s：%+v", kind, c)
+			}
+			if kind == "handoff-dangling" {
+				if !slices.ContainsFunc(c.Exit.Items, func(item app.ExitItem) bool {
+					return item.Status == app.ExitFailed && item.Kind == app.ExitHandoff && item.Path == old && strings.Contains(item.Reason, "Magpie 交接冲突")
+				}) {
+					t.Fatalf("断链仍占据交接路径，预览应披露冲突：%+v", c.Exit.Items)
+				}
+				if target, err := os.Readlink(old); err != nil || target != string(orig.Path) {
+					t.Fatalf("冲突旧链变化：%q %v", target, err)
+				}
+			}
+			if kind == "grant" && !strings.Contains(c.Err.Error(), "旧链接移除授权") {
+				t.Fatalf("应披露旧链接移除授权：%v", c.Err)
 			}
 			if !bytes.Equal(before, readFile(t, regPath)) {
 				t.Fatal("拒绝时登记变更")
@@ -330,7 +352,7 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 			}
 			reset()
 			report := a.Model().ExposureReport.Exit
-			if report == nil || report.Stage != phase || !report.MayRecreate || !report.RemovalAuthorizationMayPersist {
+			if report == nil || report.Stage != phase || !report.MayRecreate || report.RemovalAuthorizationMayPersist {
 				t.Fatalf("中断阶段或风险有误：%+v", report)
 			}
 			exitItem(t, report.Items, app.ExitMissing, p.Claude, claude)

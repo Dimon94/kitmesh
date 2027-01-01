@@ -197,7 +197,7 @@ func (a *App) exitDiskReadback(d ExitDisclosure, m p.ManagedSkill, scan Scan) []
 
 func exitRisks(d ExitDisclosure, old p.ManagedSkill, scan Scan) (recreate, authorization bool) {
 	if scan.Blocked != nil {
-		return true, old.Handoff != nil || len(old.SharedLinks) != 0
+		return true, len(old.SharedLinks) != 0
 	}
 	for _, c := range scan.Records.Claims {
 		if c.ID == d.ID && c.Level != p.Disabled && (d.Action == ExitRelease || slices.Contains(d.Hosts, c.Host)) {
@@ -205,7 +205,7 @@ func exitRisks(d ExitDisclosure, old p.ManagedSkill, scan Scan) (recreate, autho
 		}
 	}
 	for _, m := range scan.Records.Managed {
-		if m.ID == d.ID && (m.Handoff != nil || len(m.SharedLinks) != 0) {
+		if m.ID == d.ID && len(m.SharedLinks) != 0 {
 			authorization = true
 		}
 	}

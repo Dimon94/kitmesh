@@ -106,7 +106,7 @@ func exitItemKindLabel(kind app.ExitItemKind) string {
 	case app.ExitRegistry:
 		return "管理记录"
 	case app.ExitHandoff:
-		return "旧链移除授权"
+		return "Magpie 交接"
 	default:
 		return string(kind)
 	}
@@ -366,7 +366,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 			if lostBlocked {
 				title = "无法仅移除失联技能 " + name + " 的记录"
 				badgeText = "仍有残留或无法核实 · 已保留"
-				subtitle = "只要还有在用入口、索引条目、未结束交接或目录无法读取，就拒绝直接移除记录，防止残留失控。"
+				subtitle = "仅在核实原目录登记、全部宿主已停用，且入口、索引、独占指引与旧链接移除授权均已清空后，才可移除记录。"
 				disabledLabel = "确认解除（不可用）"
 			} else if ex.Action == app.ExitRelease {
 				title = "无法解除 " + name + " 的管理"
@@ -417,7 +417,7 @@ func renderExitPreview(a *app.App, edit editExposure, c *app.ExposureConfirm) {
 					"原文件 "+origText+" 已找不到。本次只移除 KitMesh 记录，之后不再跟踪原路径或提示残留。",
 					false,
 				)
-				exitFactRow("已核实清空", "仅存一条原目录记录 · 所有 AI 均已停用 · 无待撤入口、索引条目、独占指引或待交接旧链。", false, true)
+				exitFactRow("已核实清空", "仅存一条原目录记录 · 所有 AI 均已停用 · 无待撤入口、索引条目、独占指引或旧链接移除授权。", false, true)
 				exitFactRow("保留内容", "独立旧入口（如有）保持原样，不修改任何磁盘目录或 AI 配置。", false, false)
 				exitFactRow("下一步", "确认不再需要维护请点「确认仅移除记录」；若只是目录移走，请先恢复原目录再重查。", false, false)
 				if len(ex.Items) > 0 {

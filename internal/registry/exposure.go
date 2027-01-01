@@ -50,7 +50,8 @@ func SetIndexMode(host p.Host, mode p.IndexMode) Change {
 	return Change{exposure: &exposureChange{host: host, mode: mode}}
 }
 
-// FinishExit 只接受已完成的撤回结果。Release 为假时统一停用所列槽，为真时移除接管关系和全部主张，保留原件登记。
+// FinishExit 只接受已完成的撤回结果。停用只改所列宿主槽。
+// 解除时移除管理记录（含交接事实）和全部主张，保留原件登记。
 func FinishExit(approved p.ExitScope, result p.Withdrawal) Change {
 	return Change{exposure: &exposureChange{exit: &approved, withdrawal: result}}
 }
@@ -341,15 +342,17 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 		disabled = disabled && c.Level == p.Disabled
 	}
 	if scope.Release {
-		switch {
-		case len(approved) != len(owned):
+		if len(approved) != len(owned) {
 			return false, fmt.Errorf("解除须包含 %s 的全部宿主主张。请重新预览后确认。", id.Source)
-		case managed.Handoff != nil:
-			return false, fmt.Errorf("%s 有待交接的分发记录。请先完成交接后再解除。", id.Source)
 		}
 		if _, err := os.Stat(filepath.Join(string(managed.CheckoutRoot), filepath.FromSlash(id.RelativeDir), "SKILL.md")); errors.Is(err, os.ErrNotExist) {
 			if len(managed.Links) > 0 {
-				return false, fmt.Errorf("%s 仍留有旧链接移除授权。请先处理交接。", managed.CheckoutRoot)
+				return false, fmt.Errorf("%s 仍留有旧链接移除授权。请核对旧链接与授权记录后重查。", managed.CheckoutRoot)
+			}
+			if h := managed.Handoff; h != nil {
+				if issue := HandoffEntryIssue(h.EntryPath); issue != nil {
+					return false, fmt.Errorf("%s：%s", issue.Path, issue.Detail())
+				}
 			}
 			if err := lostRelease(managed.CheckoutRoot, len(owned), disabled, len(scope.Targets), roots); err != nil {
 				return false, err
@@ -394,7 +397,20 @@ func (s *installRecords) finishExit(scope p.ExitScope, w p.Withdrawal, roots []j
 	return true, nil
 }
 
-// CheckLostExit 与提交共用失联约束。实物和待交接证据由退出调用方核对。
+// HandoffEntryIssue 核对已完成交接记载的旧入口。仅 Lstat 确认缺失可作为失联解除的证据，断链仍算占用。
+func HandoffEntryIssue(path string) *p.Issue {
+	_, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return &p.Issue{Path: path, Reason: "无法核实 Magpie 交接记录中的旧入口。请恢复访问权限后重查。", RawErr: err.Error()}
+	default:
+		return &p.Issue{Path: path, Reason: "Magpie 交接冲突：旧入口重新出现，已保留。请处理该入口后重查。"}
+	}
+}
+
+// CheckLostExit 与提交共用失联登记约束。退出调用方还须核对宿主残留和交接路径。
 func CheckLostExit(records p.Records, scope p.ExitScope, managed p.ManagedSkill) error {
 	original := exitOriginalPath(managed.CheckoutRoot, scope.ID)
 	if !slices.ContainsFunc(records.Originals, func(o p.Original) bool {
@@ -403,7 +419,7 @@ func CheckLostExit(records p.Records, scope p.ExitScope, managed p.ManagedSkill)
 		return fmt.Errorf("%s 缺少可核实的个人原件登记。请核对登记后重查。", original)
 	}
 	if len(managed.SharedLinks) != 0 {
-		return fmt.Errorf("%s 仍留有旧链接移除授权。请先处理交接。", managed.CheckoutRoot)
+		return fmt.Errorf("%s 仍留有旧链接移除授权。请核对旧链接与授权记录后重查。", managed.CheckoutRoot)
 	}
 	for _, other := range records.Managed {
 		if other.ID != managed.ID && exitAnchorUnder(managed.CheckoutRoot, other.CheckoutRoot) {

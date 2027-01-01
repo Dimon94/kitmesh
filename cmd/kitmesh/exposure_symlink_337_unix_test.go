@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
-	"github.com/Dimon94/kitmesh/internal/hostprofile"
 	p "github.com/Dimon94/kitmesh/internal/personal"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -67,8 +66,8 @@ func TestExposure337ReopenWithLinkedEntryAfterStop(t *testing.T) {
 	}
 	reopened.open("alpha")
 	reopened.pick(p.Codex)
-	reopened.expect([]string{"已在 Codex 停用，但仍可读到这个技能", filepath.Join(root, "alpha"), hostprofile.RootNotDirectory},
-		[]string{"入口已撤回"})
+	reopened.expect([]string{"已在 Codex 停用，但仍可读到这个技能", filepath.Join(root, "alpha"), "此位置需要实际目录。请移走占位或恢复目录后点「重查」。"},
+		[]string{"入口已撤回", "重新检测"})
 	assertLinkedEntry337(t, l, root, realRoot, original)
 	if !bytes.Equal(saved, registryBytes(t, l)) {
 		t.Fatal("重开或使用检查改写了停用登记")

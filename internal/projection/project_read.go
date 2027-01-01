@@ -191,9 +191,9 @@ func (s *Projection) codexProjectReader(expected *CodexConfigSnapshot) func(Proj
 	}
 	levels, err := parseCodexProjectConfig(snap.Path, snap.Data)
 	if err != nil {
-		return func(ProjectTarget, string) ProjectConfig {
-			return projectConfigGap(snap.Path, malformedProjectConfig)
-		}
+		gap := issue(snap.Path, err)
+		gap.Reason = malformedProjectConfig
+		return func(ProjectTarget, string) ProjectConfig { return ProjectConfig{Gap: gap} }
 	}
 	if expected != nil && !snap.Equal(*expected) {
 		return func(ProjectTarget, string) ProjectConfig { return projectConfigGap(snap.Path, changedProjectConfig) }
@@ -216,7 +216,7 @@ func parseCodexProjectConfig(path string, data []byte) (map[string]ProjectConfig
 		} `toml:"skills"`
 	}
 	if err := toml.Unmarshal(data, &doc); err != nil {
-		return nil, blocked(path, "Codex 项目配置不可解析。请修复后重新选择。")
+		return nil, issueError{Path: path, Reason: "Codex 项目配置不可解析。请修复后重新选择。", RawErr: err.Error()}
 	}
 	levels := map[string]ProjectConfig{}
 	for _, config := range doc.Skills.Config {

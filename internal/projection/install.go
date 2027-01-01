@@ -145,7 +145,7 @@ func (s *Projection) installTarget(t p.InstallTarget, records p.Records, profile
 	if err != nil {
 		return entry, err
 	}
-	if _, err := entrances(t, entry.Name, profiles[t.Claim.Host], scan, p.Catalog{}, false); err != nil {
+	if _, err := entrances(t, entry.Name, profiles, scan, p.Catalog{}, false); err != nil {
 		return entry, err
 	}
 	return entry, installMissing(t, entry)

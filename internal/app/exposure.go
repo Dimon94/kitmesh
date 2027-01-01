@@ -408,7 +408,7 @@ func (a *App) applyProject(impact p.Impact, records p.Records, codexSnap *projec
 
 func projectFailure(applied []p.ProjectClaim, err error) error {
 	for _, c := range applied {
-		err = fmt.Errorf("%s 已应用本机设置（%s），请核对登记。%w", c.Host, c.Path, err)
+		err = fmt.Errorf("%s 已应用本机设置（%s），请核对登记。%w", c.Host.DisplayName(), c.Path, err)
 	}
 	return err
 }

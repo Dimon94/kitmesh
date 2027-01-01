@@ -285,7 +285,10 @@ func TestSurfaceSamePathOneCardF1(t *testing.T) {
 	if d.Blocked == nil || len(d.Unread) == 0 || w.count(root) != 1 || w.count("复制路径") != 1 {
 		t.Fatalf("同一路径应只出一张卡 blocked=%+v unread=%+v\n%s", d.Blocked, d.Unread, panel)
 	}
-	for _, reason := range append([]string{d.Blocked.Reason}, d.Unread[0].Reason) {
+	if strings.Contains(panel, "重新检测") || strings.Contains(panel, "重新扫描") || strings.Count(panel, root) != 1 {
+		t.Error(panel)
+	}
+	for _, reason := range []string{"请恢复目录的写入权限后点「重查」", "请恢复目录并点「重查」"} {
 		if !strings.Contains(panel, reason) {
 			t.Errorf("合并后应保留原因「%s」\n%s", reason, panel)
 		}
@@ -312,5 +315,43 @@ func TestSurfaceEntryUnreadCaseF1(t *testing.T) {
 				t.Errorf("路径应按磁盘上的 Alpha 显示\n%s", panel)
 			}
 		})
+	}
+}
+
+func TestSurfaceRescanAndRecheck(t *testing.T) {
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex", "claude")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	path := filepath.Join(l.Home, ".claude/skills/alpha")
+	restore := dangleLink(t, path)
+	a.Rescan()
+	w := openSurfaceWindow(t, a, l)
+	w.open("alpha")
+	w.pick(p.Claude)
+	panel := w.unread(path)
+	if strings.Count(panel, path) != 1 || strings.Contains(panel, "重新扫描") || strings.Contains(panel, "stat ") || !strings.Contains(panel, "请检查目标后点「重查」") {
+		t.Error(panel)
+	}
+	w.click("查看技术详情")
+	if !w.view.HasText("原文") || !w.view.HasText("stat "+path) {
+		t.Error(w.view.Texts())
+	}
+	w.click("收起技术详情")
+	restore()
+	w.click("重查")
+	w.missing(p.Claude)
+	if a.Model().Outcome != p.Partial || len(a.Model().Issues) == 0 || !strings.Contains(a.Model().Issues[0].Reason, "重新扫描") {
+		t.Fatal("局部重查应保留主列表扫描结果", a.Model().Issues)
+	}
+	restore = dangleLink(t, path)
+	rescanFromMenu(w.view)
+	if !strings.Contains(w.panel(), unreadTitle) {
+		t.Error("重扫后未发现新断链", w.panel())
+	}
+	restore()
+	rescanFromMenu(w.view)
+	w.missing(p.Claude)
+	if a.Model().Outcome != p.Complete || strings.Contains(w.panel(), path) {
+		t.Error(w.panel(), a.Model().Issues)
 	}
 }

@@ -151,6 +151,14 @@ func TestSurfaceProjectDisabled(t *testing.T) {
 // 停用与其他情形同时存在时，两类信息都保留。
 func TestSurfaceProjectDisabledCombined(t *testing.T) {
 	for _, host := range []p.Host{p.Pi, p.Codex} {
+		c := projectStop{host: host, registered: p.Disabled, badConfig: true, noProgram: true}
+		w, l := c.open(t)
+		panel := w.expect([]string{"登记为停用，但读不到实际配置。", "未检测到该宿主程序", c.config(l.Home), "安装宿主后点「重查」"}, []string{"复制命令"})
+		if strings.Count(panel, unreadNext) != 1 {
+			t.Error(panel)
+		}
+	}
+	for _, host := range []p.Host{p.Pi, p.Codex} {
 		name := hostNames([]p.Host{host})
 		for _, tt := range []struct {
 			label         string

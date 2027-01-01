@@ -32,8 +32,14 @@ func surfaceFacts(a *app.App, v *app.Inspection, lost *readmodel.SurfacePath, fo
 			}
 		}
 		heading("检查依据")
+		for _, issue := range d.Unread {
+			if issue.RawErr != "" {
+				ui.Text("原文").Style(muted)
+				ui.Text(issue.RawErr).Selectable()
+			}
+		}
 		if b := d.Blocked; b != nil {
-			ui.Text(b.Reason).Selectable()
+			ui.Text(inspectionReason(b.Reason)).Selectable()
 			surfacePath(b.Path)
 		} else {
 			ui.Text("宿主版本未知，请在宿主中核对版本。")
@@ -265,7 +271,7 @@ func surfaceRoutes(report readmodel.SurfaceReport, entry p.Installation) {
 				ui.Text(route.Support.Limit).Selectable()
 			}
 			if b := route.Blocked; b != nil {
-				ui.Text("个人安装受限 · " + b.Reason).Selectable()
+				ui.Text("个人安装受限 · " + inspectionReason(b.Reason)).Selectable()
 				surfacePath(b.Path)
 			} else if route.Kind == p.ReachCandidate {
 				ui.Text("项目入口写入权限未知。").Style(muted)

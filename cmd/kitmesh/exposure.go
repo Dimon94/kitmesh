@@ -1066,7 +1066,16 @@ func exposureDialog(a *app.App) editExposure {
 				}, func() {
 					ui.PrimaryButton("确认更改").Style(disabledButton()).Disabled(func() bool {
 						m := a.Model()
-						return m.ExposurePreview == nil || m.ExposurePreview.ID == 0 || m.Loading || m.Progress != nil
+						c := m.ExposurePreview
+						if c == nil || c.ID == 0 || m.Loading || m.Progress != nil {
+							return true
+						}
+						for _, use := range c.ProjectUses {
+							if use.BlocksConfirmation() {
+								return true
+							}
+						}
+						return false
 					}).OnClick(func() {
 						err := e.confirm(preview())
 						if err != nil {

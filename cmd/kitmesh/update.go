@@ -329,6 +329,8 @@ func verificationText(v p.Verification) string {
 		return "不适用"
 	case p.VerificationFailed:
 		return "失败"
+	case p.Unchecked:
+		return "未核对"
 	}
 	return "未确认"
 }

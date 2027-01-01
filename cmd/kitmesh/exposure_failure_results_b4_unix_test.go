@@ -533,6 +533,9 @@ func TestBatch4Step2BackendFieldsAndNoDuplicate(t *testing.T) {
 		}
 		cardSaved := failureCardFromOutcome(oSaved, "c1", nil)
 		cardUnknown := failureCardFromOutcome(oUnknown, "c2", nil)
+		if !strings.Contains(cardSaved.chips, "入口 失败 · 索引 未核对") {
+			t.Error(cardSaved.chips)
+		}
 		if cardSaved.statusLabel != "已登记、未生效" || len(cardSaved.rawErrors) != 1 || cardSaved.rawErrors[0] != "permission denied" {
 			t.Fatalf("Saved 卡片字段异常：%+v", cardSaved)
 		}

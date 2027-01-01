@@ -126,7 +126,7 @@ func TestS8RegistrationRejected(t *testing.T) {
 					var pathErr *os.PathError
 					return errors.Is(err, os.ErrPermission) && errors.As(err, &pathErr) && filepath.Dir(pathErr.Path) == dir &&
 						strings.Contains(err.Error(), dir) &&
-						strings.HasPrefix(err.Error(), "无法保存登记。请恢复配置目录写入权限后重试。")
+						strings.HasPrefix(err.Error(), "无法保存登记 "+f.path+"。请恢复配置目录写入权限后重试。")
 				}
 				if err := os.Chmod(dir, 0500); err != nil {
 					t.Fatal(err)

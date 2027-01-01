@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	p "github.com/Dimon94/kitmesh/internal/personal"
+	"github.com/Dimon94/kitmesh/internal/projection"
+	"github.com/Dimon94/kitmesh/internal/readmodel"
 	"github.com/Dimon94/kitmesh/internal/registry"
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
@@ -92,5 +94,28 @@ func TestExposureRegistryUnknownDistinguishesCommitCauses(t *testing.T) {
 				t.Fatalf("登记失败状态不符：%+v %+v", outcome, report.Exit)
 			}
 		})
+	}
+}
+
+func TestRecheckPersonalAndProjectLabels(t *testing.T) {
+	l := testkit.New(t)
+	a := Open(l)
+	path := filepath.Join(l.Home, "codex", "pi", "direct")
+	o := ExposureTargetOutcome{Host: p.Codex, Name: "lint", Level: p.Disabled, Target: p.InstallTarget{Path: path, Claim: p.Claim{Host: p.Codex, Level: p.Disabled}}}
+	scan := Scan{Records: p.Records{Claims: []p.Claim{{Host: p.Codex, Level: p.Disabled}}}}
+	if got := a.recheckOutcome(o, scan); !strings.Contains(got, "lint · Codex 入口已撤回且记录已停用") {
+		t.Error(got)
+	}
+	o.Level = p.Direct
+	o.Target.Claim.Level = p.Direct
+	if got := a.recheckOutcome(o, scan); !strings.HasPrefix(got, "lint · Codex ") || !strings.Contains(got, path) {
+		t.Error(got)
+	}
+	o.Workspace = p.CanonicalPath(l.Home)
+	o.Dir = p.CanonicalPath(path)
+	key := projection.ProjectTarget{SurfaceScope: p.SurfaceScope{Host: o.Host, Workspace: o.Workspace}, Dir: o.Dir}
+	scan.projectUses = &readmodel.ProjectUses{key: {ProjectConfig: projection.ProjectConfig{Level: p.Direct}}}
+	if got := a.recheckOutcome(o, scan); !strings.Contains(got, "Codex") || !strings.Contains(got, "无需重复执行") || strings.Count(got, "常驻自动") != 1 || strings.Contains(got, "direct") {
+		t.Error(got)
 	}
 }

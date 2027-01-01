@@ -96,12 +96,18 @@ func entryPlaces(row p.Row, scope p.SurfaceScope, routes []p.Profile, m Scan) re
 
 // InspectSkill 在独立的只读扫描中定位原行。等待期间不发布上一次的路径或证据。
 func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
+	a.inspectSkill(row, scope, func() Scan {
+		return a.scan(context.Background(), registry.New(a.locations).Load)
+	})
+}
+
+func (a *App) inspectSkill(row p.Row, scope p.SurfaceScope, scan func() Scan) {
 	current := a.model.Peek()
 	prev := current.Inspection
 	baseUses := current.projectUses
 	pending := &Inspection{Row: row, Loading: true, Report: readmodel.SurfaceReport{Scope: scope}}
 	a.readInspection(pending, func() *Inspection {
-		m := a.scan(context.Background(), registry.New(a.locations).Load)
+		m := scan()
 		next := &Inspection{Row: row, catalog: m.Catalog, Report: readmodel.SurfaceReport{Scope: scope}}
 		if m.Blocked != nil {
 			next.Detail.Problem = "登记无法读取。请关闭面板，检查登记后重新扫描。"
@@ -135,7 +141,10 @@ func (a *App) InspectSkill(row p.Row, scope p.SurfaceScope) {
 				}
 				facts.Blocked = append(facts.Blocked, b)
 			}
-			facts.ProjectUses = *a.readProjectUses(m, scope, nil)
+			if m.projectUses == nil {
+				m.projectUses = a.readProjectUses(m, scope, nil)
+			}
+			facts.ProjectUses = *m.projectUses
 		}
 		for _, profile := range routes {
 			facts.Support[profile.Host] = hostprofile.Support(profile, scope)

@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var levelNames = map[p.ExposureLevel]string{p.Indexed: "按需搜索", p.Direct: "常驻自动", p.ManualOnly: "仅手动", p.Disabled: "停用"}
+var levelNames = map[p.ExposureLevel]string{p.Indexed: p.Indexed.DisplayName(), p.Direct: p.Direct.DisplayName(), p.ManualOnly: p.ManualOnly.DisplayName(), p.Disabled: p.Disabled.DisplayName()}
 
 func installChoices(a *app.App, v *app.SourcePreview) {
 	for _, blocked := range v.BlockedHosts {

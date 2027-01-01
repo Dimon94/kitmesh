@@ -195,8 +195,6 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 			if skip.Reason != "" {
 				fail(exitIssueKind(skip.Path), skip.Host, skip.Path, skip.Reason)
 				d.Items[len(d.Items)-1].RawErr = skip.RawErr
-			} else {
-				d.Items = append(d.Items, ExitItem{Kind: ExitEntry, Host: skip.Host, Path: skip.Path, Dir: d.Original, Status: ExitMissing})
 			}
 		}
 		for _, t := range plan.Impact.Targets {
@@ -204,7 +202,9 @@ func (a *App) reviewExit(origin string, id p.SkillID, action ExitAction, host p.
 			if len(t.Work.EntryFiles) != 0 {
 				item.Status = ExitNotRun
 			}
-			d.Items = append(d.Items, item)
+			if item.Status != ExitMissing || slices.Contains(d.Hosts, t.Claim.Host) {
+				d.Items = append(d.Items, item)
+			}
 			for _, table := range t.Work.IndexFiles {
 				d.Items = append(d.Items, ExitItem{Host: t.Claim.Host, Dir: d.Original, Path: table, Kind: ExitIndex, Status: ExitNotRun,
 					IndexRow: filepath.Join(t.Path, "SKILL.md")})

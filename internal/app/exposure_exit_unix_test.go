@@ -393,6 +393,12 @@ func TestBatch3S9InterruptedExit(t *testing.T) {
 			if r := m.ExposureReport; !r.Rechecked || len(r.RecheckSummary) == 0 || m.ExposurePreview != nil {
 				t.Fatalf("重查未只读刷新：%+v", m)
 			}
+			if phase == app.ExitWithdraw {
+				summary := strings.Join(m.ExposureReport.RecheckSummary, " ")
+				if !strings.Contains(summary, "停用未完成，本次没有改动登记。请查看下方列出的位置，再重新选择。") || !strings.Contains(summary, pi) || strings.Contains(summary, "请检查登记") {
+					t.Error(summary)
+				}
+			}
 			assertStopFiles(t, watched)
 			if err := a.ConfirmExposurePlan(c.ID); err != nil || !bytes.Equal(before, readFile(t, reg)) {
 				t.Fatal("旧确认重放")

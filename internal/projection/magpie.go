@@ -179,7 +179,7 @@ func (s *Projection) previewMagpie(a MagpieSlot, records p.Records, x *exposureR
 		return t, p.Entry{}, blocked(filepath.Join(s.hostRoot(a.Host), string(a.legacy().SkillName)), "原入口仍在分发。请先核实停发。")
 	}
 
-	profile, ok := x.profiles[a.Host]
+	_, ok := x.profiles[a.Host]
 	for _, bad := range x.unavailable {
 		if bad.Host == a.Host {
 			return t, p.Entry{}, issueError(bad.Issue)
@@ -203,7 +203,7 @@ func (s *Projection) previewMagpie(a MagpieSlot, records p.Records, x *exposureR
 	// 只有本次核实过的共享旧库链接可保留。普通改档仍只接受同一原件。
 	reader := t
 	reader.Original.Path = a.legacy().OriginalSourcePath
-	t.Preserved, err = entrances(reader, entry.Name, profile, x.scan, p.Catalog{}, true)
+	t.Preserved, err = entrances(reader, entry.Name, x.profiles, x.scan, p.Catalog{}, true)
 	if err != nil {
 		return t, p.Entry{}, err
 	}

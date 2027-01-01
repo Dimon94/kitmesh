@@ -49,7 +49,7 @@ func (x *exposureRun) updateTarget(item p.Selection, catalog p.Catalog, records 
 	if err != nil {
 		return t, err
 	}
-	if t.Preserved, err = entrances(t, entry.Name, profile, x.scan, catalog, true); err != nil {
+	if t.Preserved, err = entrances(t, entry.Name, x.profiles, x.scan, catalog, true); err != nil {
 		return t, err
 	}
 	files, err := filesFor(t, entry)

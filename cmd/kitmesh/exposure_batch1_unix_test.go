@@ -536,7 +536,7 @@ func TestProjectDialogRead(t *testing.T) {
 	}{
 		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "!", "{}\n", "invalid character '!' looking for beginning of value"},
 		{p.Pi, ".pi/agent/kitmesh-project-skills.json", "", "{}\n", "unexpected end of JSON input"},
-		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n", ""},
+		{p.Codex, ".codex/config.toml", "[skills.\n", "# 外部修复\n", `toml: line 2: expected '.' or ']' to end table name, but got '\n' instead`},
 	} {
 		name := string(tc.host)
 		if tc.broken == "" {
@@ -625,7 +625,7 @@ func TestProjectDialogRead(t *testing.T) {
 			if tc.broken == "" {
 				gap += "，文件为空"
 			}
-			for _, drift := range []bool{true, false} {
+			for _, drift := range []bool{false, true} {
 				if drift {
 					testkit.Write(t, config, tc.fixed)
 				} else {
@@ -638,8 +638,13 @@ func TestProjectDialogRead(t *testing.T) {
 						t.Fatal(v.Texts())
 					}
 					testkit.Write(t, config, tc.broken)
-				} else if b, ok := v.AccessNamed("确认更改"); !ok || b.Disabled || !v.HasExactText("实际配置：未知（"+gap+"）") {
-					t.Fatal(v.Texts())
+				} else {
+					b, ok := v.AccessNamed("确认更改")
+					if !ok || !b.Disabled || !v.HasExactText("实际配置：未知（"+gap+"）") || !v.HasText("修复") || !v.HasText("重新选择") || !v.HasText(config) || !v.HasText(tc.raw) {
+						t.Error("配置已损坏，应禁用确认并给出修复办法", v.Texts())
+					}
+					clickAll(t, v, "取消")
+					continue
 				}
 				before := treeDigests(t, l.Home, l.ConfigDir)
 				clickAll(t, v, "确认更改")
@@ -658,23 +663,13 @@ func TestProjectDialogRead(t *testing.T) {
 				clickAll(t, v, "复制详情")
 				detail := v.Clipboard()
 				status := "上次确认已失效，请重新选择。"
-				if !drift {
-					status = "本次未执行，配置和登记均未改动。"
-					if strings.Contains(detail, "已变化") || v.HasText("已变化") {
-						t.Error(detail)
-					}
-				}
 				if strings.Count(text, status) != 1 || strings.Count(detail, status) != 1 {
 					t.Error(v.Texts(), detail)
 				}
 				if !strings.Contains(detail, "路径："+config) || strings.Count(detail, config) != 1 || strings.Count(detail, reason) != 1 {
 					t.Error(detail)
 				}
-				if tc.raw == "" {
-					if v.HasExactText("原文") || strings.Contains(detail, "原文：") {
-						t.Error(detail)
-					}
-				} else if !v.HasExactText("原文") || !v.HasExactText(tc.raw) || strings.Count(text, tc.raw) != 1 || !strings.Contains(detail, "原文："+tc.raw) || strings.Count(detail, tc.raw) != 1 {
+				if !v.HasExactText("原文") || !v.HasExactText(tc.raw) || strings.Count(text, tc.raw) != 1 || !strings.Contains(detail, "原文："+tc.raw) || strings.Count(detail, tc.raw) != 1 {
 					t.Error(text, detail)
 				}
 			}
@@ -861,10 +856,10 @@ func TestProjectDialogMixedFailure(t *testing.T) {
 			}
 		}
 	}
-	for _, tc := range []struct{ path, broken, host, other, raw string }{
-		{pi, "!", "Pi", "Codex", "invalid character '!' looking for beginning of value"},
-		{pi, "", "Pi", "Codex", "unexpected end of JSON input"},
-		{codex, "[skills.\n", "Codex", "Pi", ""},
+	for _, tc := range []struct{ path, broken, raw string }{
+		{pi, "!", "invalid character '!' looking for beginning of value"},
+		{pi, "", "unexpected end of JSON input"},
+		{codex, "[skills.\n", `toml: line 2: expected '.' or ']' to end table name, but got '\n' instead`},
 	} {
 		disable()
 		if !v.HasText("上次操作 · lint · Codex 已停用。") {
@@ -876,27 +871,10 @@ func TestProjectDialogMixedFailure(t *testing.T) {
 		}
 		testkit.Write(t, tc.path, tc.broken)
 		preview("停用", "常驻自动")
-		reject()
-		reason := tc.host + " 项目配置不可解析"
-		if tc.broken == "" {
-			reason += "，文件为空"
+		if b, ok := v.AccessNamed("确认更改"); !ok || !b.Disabled || !v.HasText(tc.path) || !v.HasText(tc.raw) || !v.HasText("修复") || !v.HasText("重新选择") {
+			t.Error("混选有一份损坏时整批不可确认", v.Texts())
 		}
-		reason += "。请修复或移走该文件后重试。"
-		skipped := tc.host + " 项目配置不可解析，本次未执行 " + tc.other + "。请修复 " + tc.host + " 配置后重新选择。"
-		text := strings.Join(v.Texts(), "\n")
-		for _, want := range []string{reason, skipped, "本次未执行，配置和登记均未改动。"} {
-			if strings.Count(text, want) != 1 {
-				t.Fatal(text)
-			}
-		}
-		if v.HasText("已变化") || !v.HasExactText("路径") || !v.HasExactText(tc.path) || v.HasExactText("原文") != (tc.raw != "") || tc.raw != "" && strings.Count(text, tc.raw) != 1 {
-			t.Fatal(text)
-		}
-		for _, o := range a.Model().ExposureReport.Outcomes {
-			if hostNames([]p.Host{o.Host}) == tc.other && o.Err.Error() != skipped {
-				t.Fatal(o)
-			}
-		}
+		clickAll(t, v, "取消")
 		testkit.Write(t, tc.path, string(original))
 		preview("停用", "常驻自动")
 		confirm()

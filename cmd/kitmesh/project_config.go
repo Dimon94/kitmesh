@@ -88,6 +88,11 @@ func renderProjectExposure(a *app.App, c *app.ExposureConfirm) {
 			})
 		} else {
 			projectConfigText(u, "实际配置："+actual)
+			if u.Malformed() {
+				readable("请修复项目配置后重新选择。")
+				readable("路径　" + u.Gap.Path)
+				readable("原文　" + u.Gap.RawErr)
+			}
 		}
 		readable("目标用法：" + levelNames[t.Claim.Level])
 	}

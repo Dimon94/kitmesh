@@ -81,10 +81,9 @@ func hostNames(hosts []p.Host) string {
 	if len(hosts) == 0 {
 		return "未安装"
 	}
-	labels := map[p.Host]string{p.Claude: "Claude Code", p.Codex: "Codex", p.Pi: "Pi", p.Antigravity: "Antigravity"}
 	var names []string
 	for _, host := range hosts {
-		names = append(names, labels[host])
+		names = append(names, host.DisplayName())
 	}
 	return strings.Join(names, " · ")
 }
@@ -543,7 +542,7 @@ func rootPermissionDenied(issue p.Issue) bool {
 	for _, op := range []string{"open", "lstat", "stat"} {
 		for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
 			denied := os.PathError{Op: op, Path: issue.Path, Err: errno}
-			if strings.HasSuffix(issue.Reason, denied.Error()) {
+			if strings.HasSuffix(issue.Detail(), denied.Error()) {
 				return true
 			}
 		}

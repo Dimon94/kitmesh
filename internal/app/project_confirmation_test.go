@@ -36,7 +36,7 @@ func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
 			}{
 				{"PiEmpty", "", "unexpected end of JSON input", p.Pi},
 				{"PiMalformed", "{]", "invalid character ']' looking for beginning of object key string", p.Pi},
-				{"CodexMalformed", "[skills.\n", "", p.Codex},
+				{"CodexMalformed", "private = \"DO_NOT_SHOW\"\n[skills.\n", `toml: line 3: expected '.' or ']' to end table name, but got '\n' instead`, p.Codex},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					l := testkit.New(t)
@@ -101,6 +101,9 @@ func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
 						}
 					}
 					assertExpired(report.Err)
+					if msg := report.Err.Error(); strings.Contains(msg, dir) || !strings.Contains(msg, hostName+" 的项目入口") || strings.Contains(msg, "DO_NOT_SHOW") {
+						t.Errorf("漂移说明未使用界面名称或重复路径：%s", msg)
+					}
 					for _, outcome := range report.Outcomes {
 						assertExpired(outcome.Err)
 						if outcome.AppliedProject {
@@ -124,7 +127,7 @@ func TestProjectConfigDriftSeparatesFailureDetails(t *testing.T) {
 					}
 					rechecked := a.Model().ExposureReport
 					summary := strings.Join(rechecked.RecheckSummary, "\n")
-					if !rechecked.Rechecked || !strings.Contains(summary, "状态未知") ||
+					if !rechecked.Rechecked || !strings.Contains(summary, hostName+" 状态未知") ||
 						!strings.Contains(summary, "项目配置不可解析") || tc.raw != "" && strings.Contains(summary, tc.raw) {
 						t.Errorf("重查的未知状态只应显示原因：%s", summary)
 					}
@@ -155,7 +158,7 @@ func TestProjectConfirmPreservesInvalidConfig(t *testing.T) {
 				{name: "Malformed", beforeScan: malformed, wantRaw: syntaxError},
 				{name: "MalformedMixedBeforeScan", beforeScan: malformed, mixed: true, wantRaw: syntaxError},
 				{name: "MalformedMixedAfterScan", beforeScan: "{}", afterScan: new(malformed), mixed: true, wantRaw: syntaxError},
-				{name: "CodexMalformedMixedBeforeScan", beforeScan: "[skills.\n", mixed: true, badHost: p.Codex},
+				{name: "CodexMalformedMixedBeforeScan", beforeScan: "[skills.\n", mixed: true, badHost: p.Codex, wantRaw: `toml: line 2: expected '.' or ']' to end table name, but got '\n' instead`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					l := testkit.New(t)

@@ -112,8 +112,18 @@ func (patch exitTargetPatch) apply(w *p.Withdrawal) error {
 }
 
 func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill, records p.Records, rule exitRulePolicy) (p.InstallTarget, exitTargetPatch, error) {
-	index, err := s.indexTarget(c.Host, p.StaticIndex)
 	t := choice(c, o, m.CheckoutRoot, m.DirectorySlug, p.Profile{Host: c.Host, Root: s.hostRoot(c.Host)}, records.IndexModes[c.Host])
+	var err error
+	if t.Work.EntryFiles, err = removeEntry(t, false); err != nil {
+		return t, exitTargetPatch{}, err
+	}
+	return s.prepareExitArtifacts(t, records, rule, nil)
+}
+
+// 交回后的原位属于外部分发。只按原入口路径定位索引行，不再对原位执行入口删除。
+func (s *Projection) prepareExitArtifacts(t p.InstallTarget, records p.Records, rule exitRulePolicy, expected *p.Entry) (p.InstallTarget, exitTargetPatch, error) {
+	c := t.Claim
+	index, err := s.indexTarget(c.Host, p.StaticIndex)
 	var patch exitTargetPatch
 	if err != nil {
 		return t, patch, err
@@ -132,9 +142,6 @@ func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill
 			return t, patch, blocked(path, "无法核实该索引的宿主及归属。请恢复受管索引标记后重新选择。")
 		}
 	}
-	if t.Work.EntryFiles, err = removeEntry(t, false); err != nil {
-		return t, patch, err
-	}
 	hasTable := false
 	for _, mode := range []string{catalogMode, cliMode} {
 		name, _ := dataFiles(mode)
@@ -143,7 +150,14 @@ func (s *Projection) prepareExitTarget(c p.Claim, o p.Original, m p.ManagedSkill
 			return t, patch, err
 		}
 		hasTable = hasTable || disk.data != nil
-		cut, err := exitIndexRow(disk, mode, filepath.Join(t.Path, "SKILL.md"))
+		var cut exitIndexCut
+		if expected != nil {
+			target := t
+			target.IndexMode = mode
+			cut, err = selectedIndexCut(target, disk, rowFor(target, *expected))
+		} else {
+			cut, err = exitIndexRow(disk, mode, filepath.Join(t.Path, "SKILL.md"))
+		}
 		if err != nil {
 			return t, patch, err
 		}

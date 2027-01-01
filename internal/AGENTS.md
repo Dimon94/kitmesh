@@ -234,6 +234,10 @@ repo://internal/personal/magpie.go 定义 #268 共享签名。#261 的 Selection
 
 撤销用 `FinishMagpieExit(scope, result, restored, unchangedAdded)` 复用 `FinishExit`。Takeover 核实原分发后传 restored，只列本批新增槽，仅新增管理关系传 Release。repo://internal/registry/exit_original.go 核对撤回回执，解除时只清除 Takeover 确认本批新增且内容未变、锚点匹配且无其他引用的本组扫描登记。Registry 不删除实物。运行 `go test -race -count=1 ./internal/registry -run Magpie`，由 repo://internal/registry/magpie_test.go 核对 S3、S4、S7、S9–S12、S14。
 
+#272 由 repo://internal/projection/magpie.go 接收 Takeover 的 `MagpieSlot`。Takeover 持有确认、批次、官方命令和最新名单，逐槽传入选中分发、原件、原名和保留链接文字。同名组宿主原属另一条记录时，`Prior` 指向该记录，`Agents` 和 `Retained` 对应原分发。`Agents` 为 nil 表示未知，非 nil 空名单表示已核实无余项。`InspectMagpie` 核实名单、原入口、保留链接与内容，区分已交出、仍分发、未知。`PreviewMagpie` 复用个人档位的宿主、读者与原件核对，旧投影可先用 `InspectInstallation` 只读核对。`ReconcileMagpie` 只补稳定提交的已选生效槽，复用 repo://internal/projection/install.go 的入口、索引、规则分项读回。停用、占位、非唯一版本均不写。
+
+repo://internal/projection/magpie_exit.go 的 `StageMagpie` 仅在 undoing 时核实批内身份、宿主、实际根与标记，把入口移至专属根外。repo://internal/projection/magpie_move_darwin.go、repo://internal/projection/magpie_move_linux.go 和 repo://internal/projection/magpie_move_windows.go 排他移动目录。`RestoreMagpie` 只在确证未交回且原位仍空时放回。已交回时传本批新增槽给 `WithdrawMagpie`，复用 repo://internal/projection/exit.go 的索引与规则撤回，保留外部入口。旧投影未登记时只核对实物，有登记时完整回执供 `FinishMagpieExit` 使用。普通改档不提供暂存。运行 `go test -race -count=1 -v ./internal/projection -run Magpie` 复跑 repo://internal/projection/magpie_test.go，按实际平台记录链接、权限及磁盘读回，不代表实窗验收。
+
 repo://internal/testkit/magpie.go 的 `NewMagpie(t)` 设置临时 Home、配置与独立 PATH。repo://internal/testkit/testdata/magpie.go 编译为隔离替身，只提供样本涉及的 `magpie library` 技能列表和 `library skill agents <name> <a,b|none>`、`rm <name>`、`take-over <name>`。完整名单读 Manifest，变更调用读 Calls。每次用新样本调用 `Checkpoint(t, phase)`，依次可选 planned、originalSecured、legacyRevoked、projectionInstalled。completed 样本已进入 undoing。Journal、备份、入口和 registry.json 均在测试临时目录。
 
 运行 `go test -count=1 -v ./internal/personal ./internal/testkit -run Magpie`。下表列 #261 行为票的公开入口。末列是 #268 可重跑的输入或签名检查，取对应名称替换命令中的 Magpie。行为结果、官方进程和三端实窗需另验。

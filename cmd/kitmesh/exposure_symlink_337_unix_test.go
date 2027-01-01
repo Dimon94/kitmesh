@@ -7,8 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Dimon94/kitmesh/internal/app"
@@ -17,84 +15,126 @@ import (
 	"github.com/Dimon94/kitmesh/internal/testkit"
 )
 
-func TestExposure337StopWithLinkedRoot(t *testing.T) {
-	l := testkit.New(t)
-	testkit.SourceHosts(t, l, "codex")
-	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
-	root := filepath.Join(l.Home, ".codex", "skills")
-	realRoot := root + ".real"
-	entry := filepath.Join(root, "alpha")
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, err := os.Stat(filepath.Join(entry, "SKILL.md"))
-	must(err)
-	source := filepath.Join(l.Home, "alpha", "SKILL.md")
-	sourceBefore, err := os.ReadFile(source)
-	must(err)
+const linkedRootAlert337 = "个人技能目录为符号链接"
 
+func TestExposure337StopWithLinkedRoot(t *testing.T) {
+	l, a, root := linkedRootFixture337(t)
+	realRoot := root + ".real"
+	before := registryBytes(t, l)
 	w := openSurfaceWindow(t, a, l)
 	w.click("alpha · Codex")
 	if plan := a.Model().ExposurePreview; plan == nil || plan.Err != nil || plan.ID == 0 {
 		t.Fatalf("缺少可确认的停用预览：%+v", plan)
 	}
-	must(os.Rename(root, realRoot))
-	must(os.Symlink(realRoot, root))
+
+	requireExposure337(t, os.Rename(root, realRoot))
+	requireExposure337(t, os.Symlink(realRoot, root))
+	entry := filepath.Join(realRoot, "alpha")
+	original := treeDigests(t, entry)
 	w.click("确认停用")
-	report := a.Model().ExposureReport
-	if report == nil || report.Err == nil || report.Exit == nil || report.Exit.Stage != app.ExitReadback ||
-		!slices.ContainsFunc(report.Exit.Items, func(item app.ExitItem) bool {
-			return item.Status == app.ExitRemoved && item.Kind == app.ExitEntry && item.Host == p.Codex && item.Path == entry
-		}) {
-		t.Fatalf("应先撤回受管入口，随后报告读回失败：%+v", report)
+	plan := a.Model().ExposurePreview
+	if plan == nil || !plan.Stale || plan.ID != 0 || !w.view.HasText("此位置不是实际目录") || !w.view.HasText(root) {
+		t.Errorf("确认未按技能目录问题阻断：%v", w.view.Texts())
 	}
-	rejected := strings.Join(w.view.Texts(), "\n")
-	if !strings.Contains(rejected, "读回核实未完成") ||
-		!strings.Contains(rejected, "此位置不是实际目录") || !w.view.HasExactText(root) {
-		t.Fatalf("确认未指出技能目录变为符号链接：%s", rejected)
+	if !bytes.Equal(before, registryBytes(t, l)) {
+		t.Error("阻断停用时改写了登记")
 	}
-	target, err := os.Readlink(root)
-	must(err)
-	if target != realRoot {
-		t.Fatalf("技能目录链接目标已变化：%q，预期 %q", target, realRoot)
-	}
-	if _, err := os.Lstat(filepath.Join(target, "alpha")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("读回失败时链接目标内的受管入口应已撤回：%v", err)
-	}
-	sourceAfter, err := os.ReadFile(source)
-	must(err)
-	if !bytes.Equal(sourceBefore, sourceAfter) {
-		t.Fatal("停用改动了技能原件")
-	}
-	t.Log("确认后读回报错；技能目录链接目标未变，目标目录中的受管入口已撤回，技能原件字节不变")
+	assertLinkedEntry337(t, l, root, realRoot, original)
+	t.Log("停用确认失效，登记字节、入口文件与资源链接目标均保留")
+
+	requireExposure337(t, os.Remove(root))
+	requireExposure337(t, os.Rename(realRoot, root))
+	w.click("重新检查", "确认停用")
+	assertStopped337(t, l, root)
+	t.Log("恢复实际目录并重新确认后，重开登记为停用，磁盘无入口")
+}
+
+func TestExposure337ReopenWithLinkedEntryAfterStop(t *testing.T) {
+	l, a, root := linkedRootFixture337(t)
+	realRoot := root + ".real"
+	requireExposure337(t, os.Rename(root, realRoot))
+	stopAlpha(t, a, p.Codex)
+	saved := registryBytes(t, l)
+	requireExposure337(t, os.Symlink(realRoot, root))
+	original := treeDigests(t, filepath.Join(realRoot, "alpha"))
 
 	reopened := openSurfaceWindow(t, app.Open(l), l)
-	claims := reopened.a.Model().Records.Claims
-	if len(claims) != 1 || claims[0].Host != p.Codex || claims[0].Level != p.Disabled {
-		t.Fatalf("重开后的登记未停用 Codex：%+v", claims)
-	}
 	if _, ok := reopened.view.AccessNamed("alpha 档位 停用"); !ok {
-		t.Fatalf("重开列表未显示停用：%v", reopened.view.Texts())
+		t.Fatalf("重开列表未显示停用登记：%v", reopened.view.Texts())
+	}
+	if !reopened.view.HasExactText(linkedRootAlert337) || !reopened.view.HasText("登记可能与实际入口不一致") || !reopened.view.HasText(root) {
+		t.Errorf("重开主窗未披露符号链接目录及入口不一致风险：%v", reopened.view.Texts())
 	}
 	reopened.open("alpha")
 	reopened.pick(p.Codex)
-	reopened.expect([]string{"已在 Codex 停用，但部分位置无法确认", "Codex 受限", root, hostprofile.RootNotDirectory},
+	reopened.expect([]string{"已在 Codex 停用，但仍可读到这个技能", filepath.Join(root, "alpha"), hostprofile.RootNotDirectory},
 		[]string{"入口已撤回"})
-	t.Log("重开：登记和列表均为停用，使用检查提示部分位置无法确认、Codex 受限，并指出技能目录")
+	assertLinkedEntry337(t, l, root, realRoot, original)
+	if !bytes.Equal(saved, registryBytes(t, l)) {
+		t.Fatal("重开或使用检查改写了停用登记")
+	}
+	t.Log("重开主窗告警，使用检查显示 Codex 仍可读到入口，登记字节和原入口都保留")
 
-	savedRegistry := registryBytes(t, l)
-	must(os.Remove(root))
-	must(os.Rename(realRoot, root))
-	reopened.click("重查")
-	if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("恢复目录后受管入口仍在或读回失败：%v", err)
+	requireExposure337(t, os.Remove(root))
+	requireExposure337(t, os.Rename(realRoot, root))
+	claims := reopened.a.Model().Records.Claims
+	if len(claims) != 1 || claims[0].Host != p.Codex || claims[0].Level != p.Disabled {
+		t.Fatalf("重开后的登记应为停用：%+v", claims)
 	}
-	if !bytes.Equal(savedRegistry, registryBytes(t, l)) {
-		t.Fatal("使用检查重查改写了停用登记")
+	retry := reopened.a.PreviewExit("337-retry", claims[0].ID, app.ExitStopHost, p.Codex)
+	if retry.Err != nil || retry.ID == 0 {
+		t.Fatalf("恢复实际目录后无法重试停用：%+v", retry)
 	}
-	reopened.clean("Codex")
-	t.Log("恢复实际目录后只需重查；登记仍为停用、磁盘无入口，使用检查确认入口已撤回")
+	requireExposure337(t, reopened.a.ConfirmExposurePlan(retry.ID))
+	if !bytes.Equal(saved, registryBytes(t, l)) {
+		t.Fatal("重试改写了已停用的登记")
+	}
+	assertStopped337(t, l, root)
+	t.Log("恢复实际目录并重试撤回后，登记保持停用，磁盘无入口，重开告警消失")
+}
+
+func linkedRootFixture337(t *testing.T) (p.Locations, *app.App, string) {
+	t.Helper()
+	l := testkit.New(t)
+	testkit.SourceHosts(t, l, "codex")
+	testkit.Write(t, filepath.Join(l.Home, "alpha", "example.txt"), "合成资源\n")
+	a := installAlpha(t, l, map[p.Host]p.ExposureLevel{p.Codex: p.Direct})
+	return l, a, filepath.Join(l.Home, ".codex", "skills")
+}
+
+func assertLinkedEntry337(t *testing.T, l p.Locations, root, realRoot string, before map[string]string) {
+	t.Helper()
+	target, err := os.Readlink(root)
+	requireExposure337(t, err)
+	if target != realRoot {
+		t.Fatalf("技能目录链接目标已变化：%q，预期 %q", target, realRoot)
+	}
+	entry := filepath.Join(realRoot, "alpha")
+	target, err = os.Readlink(filepath.Join(entry, "example.txt"))
+	requireExposure337(t, err)
+	if target != filepath.Join(l.Home, "alpha", "example.txt") {
+		t.Fatalf("入口资源的链接目标已变化：%q", target)
+	}
+	assertSameDigests(t, "受管入口", before, treeDigests(t, entry))
+}
+
+func assertStopped337(t *testing.T, l p.Locations, root string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Join(root, "alpha")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("停用后受管入口仍在或读回失败：%v", err)
+	}
+	w := openSurfaceWindow(t, app.Open(l), l)
+	if w.view.HasExactText(linkedRootAlert337) {
+		t.Fatalf("入口撤回后仍有目录告警：%v", w.view.Texts())
+	}
+	w.open("alpha")
+	w.pick(p.Codex)
+	w.clean("Codex")
+}
+
+func requireExposure337(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }

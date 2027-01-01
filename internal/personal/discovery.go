@@ -38,6 +38,8 @@ type ScanResult struct {
 type RootReport struct {
 	Path    string
 	Missing bool
+	// LinkedHostRoot 只标记单宿主的专属技能根。扫描仍读取其目标。
+	LinkedHostRoot bool
 }
 
 type Issue struct {

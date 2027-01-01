@@ -127,13 +127,6 @@ func (a *Audit) read() (document, []Item, error) {
 
 type storedRecord struct {
 	record
-	Takeover *struct {
-		ToolName   string `json:"toolName"`
-		Succeeded  *int   `json:"succeededCount"`
-		Failed     *int   `json:"failedCount"`
-		BackupPath string `json:"backupPath"`
-		IsUndo     *bool  `json:"isUndo"`
-	} `json:"takeoverSummary"`
 }
 
 func (r storedRecord) item() (Item, bool) {

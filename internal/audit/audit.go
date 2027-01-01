@@ -36,6 +36,14 @@ type mappingTarget struct {
 	RelativeDir *string            `json:"repositoryRelativePath"`
 }
 
+type takeoverSummary struct {
+	ToolName   string `json:"toolName"`
+	Succeeded  *int   `json:"succeededCount"`
+	Failed     *int   `json:"failedCount"`
+	BackupPath string `json:"backupPath"`
+	IsUndo     *bool  `json:"isUndo"`
+}
+
 type record struct {
 	Noop         bool          `json:"updateRunNoop,omitzero"`
 	RunID        string        `json:"updateRunID,omitzero"`
@@ -49,6 +57,7 @@ type record struct {
 	Action     string                 `json:"action"`
 	Outcome    string                 `json:"outcome,omitzero"`
 	Scope      *checkRunScope         `json:"checkRunScope,omitzero"`
+	Takeover   *takeoverSummary       `json:"takeoverSummary,omitzero"`
 	Path       personal.CanonicalPath `json:"installationCanonicalPath,omitzero"`
 	Target     *mappingTarget         `json:"target,omitzero"`
 }
